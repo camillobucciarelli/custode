@@ -16,7 +16,7 @@ dependencies:
   # pick a path, then write through DatabaseFileRepository / DatabasePathMutex
   # / the safe writer; adopting 12+ needs a design for that, not a bump.
   file_picker: ^11.0.3
-  flutter_bloc: ^9.1.1
+  flutter_bloc: ^9.1.2
   # Held at 10.x: every 11.x needs win32 ^6 (via flutter_secure_storage_windows
   # 4.2.2), which only file_picker >=12 accepts. Moves together with file_picker.
   flutter_secure_storage: ^10.3.4
