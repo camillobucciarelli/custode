@@ -34,6 +34,8 @@ import 'package:password_manager/features/password_manager/presentation/coordina
 import 'package:password_manager/features/password_manager/domain/usecases/link_database_to_remote_usecase.dart';
 import 'package:password_manager/features/password_manager/domain/usecases/sync_database_now_usecase.dart';
 
+import '../../../../support/fake_google_sign_in_gateway.dart';
+
 void main() {
   _autoSyncAfterMutationTests();
 
@@ -509,6 +511,7 @@ void main() {
       ),
       googleTokenDataSource: storedTokens,
       desktopOAuthPkceService: DesktopOAuthPkceService(httpClient: httpClient),
+      googleSignInGateway: FakeGoogleSignInGateway(),
       isDesktopOverride: true,
     );
     final api = GoogleDriveApiService(
