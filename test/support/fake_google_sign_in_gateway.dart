@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:password_manager/features/password_manager/data/services/google_sign_in_gateway.dart';
 
 const fakeGoogleSessionUser = GoogleSessionUser(
@@ -18,6 +20,14 @@ class FakeGoogleSignInGateway implements GoogleSignInGateway {
   GoogleSessionUser? session;
   String? grantedToken;
 
+  /// Thrown by [restoreSession] when set, standing in for the stale-credential
+  /// failure the iOS plugin propagates instead of returning null.
+  Object? restoreSessionError;
+
+  /// When set, [restoreSession] waits on it before answering, so a test can
+  /// land a probe after a later call has already changed the session.
+  Completer<void>? restoreSessionGate;
+
   int restoreSessionCalls = 0;
   int authenticateCalls = 0;
   int authorizeCalls = 0;
@@ -29,7 +39,16 @@ class FakeGoogleSignInGateway implements GoogleSignInGateway {
   @override
   Future<GoogleSessionUser?> restoreSession() async {
     restoreSessionCalls += 1;
-    return session;
+    final error = restoreSessionError;
+    if (error != null) {
+      throw error;
+    }
+    final gate = restoreSessionGate;
+    final answer = session;
+    if (gate != null) {
+      await gate.future;
+    }
+    return answer;
   }
 
   @override

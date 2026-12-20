@@ -45,6 +45,12 @@ class DriveAuthService {
   GoogleSessionUser? _cachedSession;
   DateTime? _cachedSessionAt;
   Future<GoogleSessionUser?>? _sessionProbeInFlight;
+
+  /// Bumped every time the session this service speaks for changes: a
+  /// disconnect, a silent lookup that came up empty, or a fresh sign-in. A
+  /// probe started under an older generation no longer describes the current
+  /// session, so its result is dropped instead of cached.
+  int _sessionGeneration = 0;
   Future<void>? _connectInFlight;
 
   static const _requiredDriveScope = 'https://www.googleapis.com/auth/drive';
@@ -97,13 +103,25 @@ class DriveAuthService {
     // Silent path: an existing session that still holds the Drive grant is
     // already a connection. Authenticating here instead would present a
     // sign-in sheet for a connection that needs nothing.
-    final restored = await _currentSession(forceRefresh: true);
-    if (restored != null) {
-      final token = await _existingDriveScopeToken(restored);
-      if (token != null && token.isNotEmpty) {
-        _cacheAccessToken(token);
-        return;
+    //
+    // A stale credential makes the silent path *throw* rather than return
+    // null: the iOS plugin propagates every restore failure but
+    // `noAuthInKeychain`, and refreshing an authorization can fail the same
+    // way. Connecting is the one call whose job is to repair that, and the
+    // reconnect action in `DatabaseSessionCoordinator` reaches it without
+    // disconnecting first, so a silent failure here must fall through to the
+    // interactive flow rather than reach the caller as an error.
+    try {
+      final restored = await _currentSession(forceRefresh: true);
+      if (restored != null) {
+        final token = await _existingDriveScopeToken(restored);
+        if (token != null && token.isNotEmpty) {
+          _cacheAccessToken(token);
+          return;
+        }
       }
+    } catch (_) {
+      _clearCachedSession();
     }
 
     // Interactive path: no session, or the Drive grant is gone.
@@ -143,6 +161,10 @@ class DriveAuthService {
     await _googleTokenDataSource.clearDesktopCredentialsJson();
     await _ensureGoogleSignInInitialized();
     await _gateway.disconnect();
+    // Again, and deliberately: a reader that began its probe while the lines
+    // above were awaiting holds the session this call is signing out of, and
+    // only a bump after the gateway has answered discards it.
+    _clearCachedSession();
   }
 
   Future<bool> isConnected() async {
@@ -270,9 +292,19 @@ class DriveAuthService {
       return inFlight;
     }
 
+    // A probe speaks only for the session that was current when it started.
+    // `disconnect()` clears the cache but cannot cancel a lookup already in
+    // flight, and `switchRemoteAccount()` runs one connect right after a
+    // disconnect, so without this check a probe that lands late would write
+    // the signed-out account back over the new one and every read would
+    // report it for the whole cache window.
+    final generation = _sessionGeneration;
     late final Future<GoogleSessionUser?> probe;
     probe = Future.sync(_gateway.restoreSession)
         .then((user) {
+          if (generation != _sessionGeneration) {
+            return null;
+          }
           if (user == null) {
             _clearCachedSession();
           } else {
@@ -383,11 +415,13 @@ class DriveAuthService {
   void _cacheSession(GoogleSessionUser user) {
     _cachedSession = user;
     _cachedSessionAt = DateTime.now();
+    _sessionGeneration += 1;
   }
 
   void _clearCachedSession() {
     _cachedSession = null;
     _cachedSessionAt = null;
+    _sessionGeneration += 1;
   }
 
   static const _desktopNotConfiguredHint =

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:google_sign_in/google_sign_in.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:password_manager/features/password_manager/data/datasources/google_token_data_source.dart';
@@ -394,6 +395,50 @@ void main() {
         expect(gateway.authenticateCalls, 1);
       },
     );
+
+    test(
+      'a silent lookup that throws still reaches the interactive flow',
+      () async {
+        // PR #294 review: a stale credential makes the iOS plugin throw from
+        // the silent restore rather than return null. Connecting is the call
+        // that repairs that, so the failure must not reach the caller in
+        // place of the sign-in sheet.
+        final gateway = FakeGoogleSignInGateway()
+          ..restoreSessionError = const GoogleSignInException(
+            code: GoogleSignInExceptionCode.unknownError,
+            description: 'stale keychain credential',
+          );
+        final service = mobileService(gateway);
+
+        await service.connect();
+
+        expect(gateway.authenticateCalls, 1);
+        expect(
+          await service.getValidAccessToken(),
+          'interactively-granted-access-token',
+        );
+      },
+    );
+
+    test('a probe that lands after disconnect does not restore the old '
+        'session', () async {
+      final gateway = FakeGoogleSignInGateway(
+        session: fakeGoogleSessionUser,
+        grantedToken: 'granted-access-token',
+      );
+      final service = mobileService(gateway);
+      final gate = Completer<void>();
+      gateway.restoreSessionGate = gate;
+
+      // Starts a probe that cannot answer yet, then signs out underneath it.
+      final pending = service.isConnected();
+      await service.disconnect();
+      gate.complete();
+      await pending;
+
+      gateway.restoreSessionGate = null;
+      expect(await service.isConnected(), isFalse);
+    });
   });
 }
 
