@@ -431,6 +431,7 @@ class FakeDatabaseSyncRepository implements DatabaseSyncRepository {
   Future<SyncNowResult> syncNow(
     String databasePath, {
     SyncConflictResolution? resolution,
+    SyncConflict? shownConflict,
   }) async => const SyncNowSuccess();
 
   Object? accountError;

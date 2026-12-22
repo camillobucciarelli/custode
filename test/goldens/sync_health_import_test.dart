@@ -68,10 +68,15 @@ class _ScenarioSyncRepository extends FakeDatabaseSyncRepository {
   Future<SyncNowResult> syncNow(
     String databasePath, {
     SyncConflictResolution? resolution,
+    SyncConflict? shownConflict,
   }) {
     switch (syncNowBehavior) {
       case _SyncNowBehavior.success:
-        return super.syncNow(databasePath, resolution: resolution);
+        return super.syncNow(
+          databasePath,
+          resolution: resolution,
+          shownConflict: shownConflict,
+        );
       case _SyncNowBehavior.hang:
         return Completer<SyncNowResult>().future;
       case _SyncNowBehavior.offline:

@@ -147,6 +147,7 @@ class _BackgroundReconnectSyncRepository extends FakeDatabaseSyncRepository {
   Future<SyncNowResult> syncNow(
     String databasePath, {
     SyncConflictResolution? resolution,
+    SyncConflict? shownConflict,
   }) async {
     syncCalls += 1;
     if (syncCalls == 1) {

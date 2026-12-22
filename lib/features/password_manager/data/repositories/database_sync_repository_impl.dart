@@ -107,10 +107,12 @@ class DatabaseSyncRepositoryImpl implements DatabaseSyncRepository {
   Future<SyncNowResult> syncNow(
     String databasePath, {
     SyncConflictResolution? resolution,
+    SyncConflict? shownConflict,
   }) {
     return _databaseSyncOrchestrator.syncNow(
       databasePath,
       resolution: resolution,
+      shownConflict: shownConflict,
     );
   }
 }

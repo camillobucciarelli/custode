@@ -55,8 +55,12 @@ abstract class DatabaseSyncRepository {
     String? remoteFileName,
   });
 
+  /// [shownConflict] is the conflict the user decided on. `keepLocal` uploads
+  /// only while the remote still matches it; otherwise, or when it is missing,
+  /// the current conflict is returned and nothing is written.
   Future<SyncNowResult> syncNow(
     String databasePath, {
     SyncConflictResolution? resolution,
+    SyncConflict? shownConflict,
   });
 }
