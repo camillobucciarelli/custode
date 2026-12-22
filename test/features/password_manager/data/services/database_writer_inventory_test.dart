@@ -729,13 +729,17 @@ const _baseline = <String, List<String>>{
   // pointed them at a real vault would still have to come through this
   // baseline.
   //
-  // Why they take no database lock: neither ever receives a user's vault path.
+  // Why they take no database lock: none ever receives a user's vault path.
   // `safe_vault_writer_harness.dart` drives `SafeVaultFileWriter` against
   // throwaway files it creates itself inside a scratch workspace, which is the
   // whole point of a harness — it must exercise the writer without a database
   // in the room. `file_safety_evidence.dart` writes only under
-  // `build/safety-evidence/`. Neither is reachable from the app: `tool/` is
+  // `build/safety-evidence/`. `dropbox_live_probe.dart` (issue #296, T003)
+  // writes only sanitized evidence JSON under `specs/010-multi-cloud-storage/`;
+  // its vaults are generated in memory and its one path argument, the
+  // dart-define file, is only read. None is reachable from the app: `tool/` is
   // not compiled into any build, and nothing in `lib/` imports them.
+  'tool/dropbox_live_probe.dart': ['create', 'writeAsString'],
   'tool/file_safety_evidence.dart': ['copy', 'create', 'writeAsString'],
   'tool/safe_vault_writer_harness.dart': [
     'create',
