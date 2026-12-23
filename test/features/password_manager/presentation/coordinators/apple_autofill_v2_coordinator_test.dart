@@ -148,6 +148,11 @@ void main() {
       test('surfaces when the platform only reports it', () async {
         client.clearResult = result(cleared: false);
         await expectLater(coordinator.clearCredentials(), surfaced);
+        client.clearResult = result(
+          cleared: false,
+          warnings: ['cache_files_not_cleared'],
+        );
+        await expectLater(coordinator.clearCredentials(), surfaced);
         client.clearResult = result(key: false);
         await expectLater(coordinator.clearCredentials(), surfaced);
         client
@@ -155,6 +160,22 @@ void main() {
           ..extensionEnabled = true;
         await expectLater(coordinator.clearCredentials(), surfaced);
       });
+
+      test(
+        'surfaces pending associations left by a database mismatch',
+        () async {
+          client.clearResult = result(
+            cleared: false,
+            identities: false,
+            key: false,
+            warnings: [
+              'database_id_mismatch',
+              'pending_associations_not_cleared',
+            ],
+          );
+          await expectLater(coordinator.clearCredentials(), surfaced);
+        },
+      );
 
       test('is no failure where there was nothing to remove', () async {
         client.clearResult = const AppleAutofillV2ClearResult.unsupported();
