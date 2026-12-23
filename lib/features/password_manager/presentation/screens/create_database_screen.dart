@@ -15,7 +15,6 @@ import '../../../../core/widgets/kv_tag.dart';
 import '../../../../injection_container.dart' as di;
 import '../../data/datasources/biometric_data_source.dart';
 import '../../domain/models/create_database_step.dart';
-import '../../domain/models/database_sync_mapping.dart';
 import '../../domain/models/storage_account_summary.dart';
 import '../../domain/models/vault_encryption.dart';
 import '../../domain/utils/password_strength.dart';
@@ -23,12 +22,14 @@ import '../bloc/database_selection/database_selection_bloc.dart';
 import '../bloc/database_selection/database_selection_event.dart';
 import '../bloc/database_selection/database_selection_state.dart';
 import '../coordinators/database_session_coordinator.dart';
+import '../utils/sync_provider_presentation.dart';
 import '../utils/vault_encryption_format.dart';
 import '../widgets/database/database_source_sheet.dart';
 import '../widgets/database/source_chip.dart';
 import '../widgets/database/source_option_card.dart';
 import '../widgets/entry/strength_strip.dart';
 import '../widgets/key_file_picker.dart';
+import '../widgets/sync/pending_sign_in.dart';
 
 /// Spec 025 FR-C1..C8 create-database wizard, two steps: "Name and place" then
 /// "Protect it". The screen owns ephemeral `TextEditingController`s (including
@@ -69,9 +70,11 @@ class _CreateDatabaseScreenState extends State<CreateDatabaseScreen> {
   VaultEncryption _encryption = VaultEncryption.defaults;
 
   // Step 1: where the database lives. Ephemeral, never in BLoC state.
-  DatabaseSource _source = DatabaseSource.device;
-  StorageAccountSummary? _account;
-  bool _connecting = false;
+  DatabaseSource _source = (providerId: null);
+  late final List<SyncProviderPresentation> _providers;
+  final Map<String, StorageAccountSummary?> _accounts = {};
+  String? _connectingId;
+  bool _signInCancelled = false;
   String? _connectError;
 
   @override
@@ -79,11 +82,15 @@ class _CreateDatabaseScreenState extends State<CreateDatabaseScreen> {
     super.initState();
     _coordinator = di.sl<DatabaseSessionCoordinator>();
     context.read<DatabaseSelectionBloc>().add(const StartCreateDatabaseFlow());
-    _coordinator.connectedAccountOrNull(providerId: googleDriveProviderId).then(
-      (account) {
-        if (mounted) setState(() => _account = account);
-      },
+    _providers = offeredSyncProviders(
+      _coordinator.databaseSyncRepository.availableProviderIds,
     );
+    for (final SyncProviderPresentation(:id) in _providers) {
+      _coordinator.connectedAccountOrNull(providerId: id).then((account) {
+        // A slow answer must not replace the account of a sign-in since.
+        if (mounted) setState(() => _accounts[id] ??= account);
+      });
+    }
     di.sl<BiometricDataSource>().isBiometricAvailable().then((available) {
       if (mounted) setState(() => _biometricAvailable = available);
     });
@@ -91,30 +98,40 @@ class _CreateDatabaseScreenState extends State<CreateDatabaseScreen> {
 
   @override
   void dispose() {
+    // Nobody is left to use a sign-in that ends after the wizard.
+    if (_connectingId case final id?) _coordinator.cancelSignIn(id);
     _databaseNameCtrl.dispose();
     _passwordCtrl.dispose();
     _confirmCtrl.dispose();
     super.dispose();
   }
 
-  Future<void> _connect() async {
+  Future<void> _connect(SyncProviderPresentation provider) async {
+    _signInCancelled = false;
     setState(() {
-      _connecting = true;
+      _connectingId = provider.id;
       _connectError = null;
     });
     final account = await _coordinator.connectRemoteAccount(
-      providerId: googleDriveProviderId,
+      providerId: provider.id,
     );
     if (!mounted) return;
     setState(() {
-      _connecting = false;
-      _account = account;
-      if (account == null) {
-        _connectError = 'Could not connect to Google Drive.';
-      } else {
-        _source = DatabaseSource.remote;
+      _connectingId = null;
+      _accounts[provider.id] = account;
+      if (account != null) {
+        _source = (providerId: provider.id);
+      } else if (!_signInCancelled) {
+        _connectError = 'Could not connect to ${provider.name}.';
       }
     });
+  }
+
+  void _cancelSignIn() {
+    final id = _connectingId;
+    if (id == null) return;
+    _signInCancelled = true;
+    _coordinator.cancelSignIn(id);
   }
 
   /// The empty row offers both ways to get a key; a filled row reopens the
@@ -243,9 +260,9 @@ class _CreateDatabaseScreenState extends State<CreateDatabaseScreen> {
         keyFilePath: _keyFileMode == KeyFileMode.select ? _keyFilePath : null,
         biometricProtectionEnabled: _biometricProtectionEnabled,
         generateKeyFile: _keyFileMode == KeyFileMode.generate,
-        createOnProviderId: _source == DatabaseSource.remote && _account != null
-            ? googleDriveProviderId
-            : null,
+        createOnProviderId: _accounts[_source.providerId] == null
+            ? null
+            : _source.providerId,
         encryption: _encryption,
       ),
     );
@@ -307,25 +324,38 @@ class _CreateDatabaseScreenState extends State<CreateDatabaseScreen> {
                         Expanded(
                           child: SingleChildScrollView(
                             child: switch (step) {
-                              CreateDatabaseStep.nameAndStorage => _NameStep(
-                                controller: _databaseNameCtrl,
-                                enabled: !submitting,
-                                error: _nameError,
-                                fileName: _fileName,
-                                source: _source,
-                                account: _account,
-                                connecting: _connecting,
-                                connectError: _connectError,
-                                onSelectDevice: () => setState(
-                                  () => _source = DatabaseSource.device,
+                              CreateDatabaseStep.nameAndStorage =>
+                                StreamBuilder<String?>(
+                                  stream: _coordinator.pendingSignInChanges,
+                                  initialData: _coordinator.pendingSignIn,
+                                  builder: (context, pending) => _NameStep(
+                                    controller: _databaseNameCtrl,
+                                    enabled: !submitting,
+                                    error: _nameError,
+                                    fileName: _fileName,
+                                    source: _source,
+                                    providers: _providers,
+                                    accounts: _accounts,
+                                    connectingId: _connectingId,
+                                    pendingSignInId: pending.data,
+                                    onOpenBrowserAgain: () => _coordinator
+                                        .openSignInAgain('$_connectingId'),
+                                    onCancelSignIn: _cancelSignIn,
+                                    connectError: _connectError,
+                                    onSelectDevice: () => setState(
+                                      () => _source = (providerId: null),
+                                    ),
+                                    onSelectRemote: (provider) =>
+                                        _accounts[provider.id] == null
+                                        ? _connect(provider)
+                                        : setState(
+                                            () => _source = (
+                                              providerId: provider.id,
+                                            ),
+                                          ),
+                                    onChanged: () => setState(() {}),
+                                  ),
                                 ),
-                                onSelectRemote: _account == null
-                                    ? _connect
-                                    : () => setState(
-                                        () => _source = DatabaseSource.remote,
-                                      ),
-                                onChanged: () => setState(() {}),
-                              ),
                               CreateDatabaseStep.credentials =>
                                 _CredentialsStep(
                                   passwordCtrl: _passwordCtrl,
@@ -480,8 +510,12 @@ class _NameStep extends StatelessWidget {
     required this.error,
     required this.fileName,
     required this.source,
-    required this.account,
-    required this.connecting,
+    required this.providers,
+    required this.accounts,
+    required this.connectingId,
+    required this.pendingSignInId,
+    required this.onOpenBrowserAgain,
+    required this.onCancelSignIn,
     required this.connectError,
     required this.onSelectDevice,
     required this.onSelectRemote,
@@ -493,23 +527,24 @@ class _NameStep extends StatelessWidget {
   final String? error;
   final String fileName;
   final DatabaseSource source;
-  final StorageAccountSummary? account;
-  final bool connecting;
+  final List<SyncProviderPresentation> providers;
+  final Map<String, StorageAccountSummary?> accounts;
+  final String? connectingId;
+
+  /// The one of [connectingId] whose sign-in waits for the user, if any: after
+  /// it, only the account is read.
+  final String? pendingSignInId;
+  final VoidCallback onOpenBrowserAgain;
+  final VoidCallback onCancelSignIn;
   final String? connectError;
   final VoidCallback onSelectDevice;
-  final VoidCallback onSelectRemote;
+  final ValueChanged<SyncProviderPresentation> onSelectRemote;
   final VoidCallback onChanged;
 
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).extension<CustodeColors>()!;
-    final selectable = enabled && !connecting;
-    final remoteSubtitle = connecting
-        ? 'Connecting…'
-        : account == null
-        ? 'Not connected'
-        : account!.email ?? account!.displayLabel;
-    final showConnect = account == null;
+    final selectable = enabled && connectingId == null;
     final check = KvIcon(
       glyph: AppGlyph.check,
       size: 18,
@@ -520,29 +555,53 @@ class _NameStep extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         kvFieldLabel('Where it lives', colors),
-        SourceOptionCard(
-          onSheet: false,
-          glyph: databaseSourceGlyph(remote: false),
-          title: 'This device',
-          subtitle: "Stays in Custode's storage",
-          selected: source == DatabaseSource.device,
-          trailing: source == DatabaseSource.device ? check : const SizedBox(),
-          onTap: selectable ? onSelectDevice : null,
-        ),
-        const SizedBox(height: 8),
-        SourceOptionCard(
-          onSheet: false,
-          glyph: databaseSourceGlyph(remote: true),
-          title: 'Google Drive',
-          subtitle: remoteSubtitle,
-          selected: source == DatabaseSource.remote,
-          actionLabel: showConnect ? 'Connect' : null,
-          trailing: showConnect
-              ? null
-              : source == DatabaseSource.remote
-              ? check
-              : const SizedBox(),
-          onTap: selectable ? onSelectRemote : null,
+        KeepFocus(
+          view: (connectingId, pendingSignInId),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              SourceOptionCard(
+                onSheet: false,
+                glyph: databaseSourceGlyph(remote: false),
+                title: 'This device',
+                subtitle: "Stays in Custode's storage",
+                selected: source.providerId == null,
+                trailing: source.providerId == null ? check : const SizedBox(),
+                onTap: selectable ? onSelectDevice : null,
+              ),
+              for (final provider in providers) ...[
+                const SizedBox(height: 8),
+                SourceOptionCard(
+                  onSheet: false,
+                  glyph: provider.glyph,
+                  title: provider.name,
+                  subtitle: connectingId == provider.id
+                      ? 'Connecting…'
+                      : syncAccountSubtitle(accounts[provider.id]),
+                  note: providers.length > 1 ? provider.safetyLine : null,
+                  selected: source.providerId == provider.id,
+                  actionLabel: accounts[provider.id] == null ? 'Connect' : null,
+                  trailing: accounts[provider.id] == null
+                      ? null
+                      : source.providerId == provider.id
+                      ? check
+                      : const SizedBox(),
+                  onTap: selectable ? () => onSelectRemote(provider) : null,
+                ),
+                if (provider.canCancelSignIn &&
+                    connectingId == provider.id &&
+                    pendingSignInId == provider.id)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    child: PendingSignIn(
+                      provider: provider,
+                      onOpenAgain: onOpenBrowserAgain,
+                      onCancel: onCancelSignIn,
+                    ),
+                  ),
+              ],
+            ],
+          ),
         ),
         if (connectError != null) ...[
           const SizedBox(height: 8),

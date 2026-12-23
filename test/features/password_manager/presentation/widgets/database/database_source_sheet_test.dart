@@ -1,4 +1,6 @@
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart' show Text;
 import 'package:password_manager/core/theme/app_glyph.dart';
 import 'package:password_manager/core/widgets/kv_icon.dart';
 import 'package:password_manager/features/password_manager/domain/models/storage_account_summary.dart';
@@ -107,19 +109,87 @@ void main() {
   });
 
   for (final entry in {
-    'This device': DatabaseSource.device,
-    'Google Drive': DatabaseSource.remote,
+    'This device': null,
+    'Google Drive': 'google_drive',
+    'Dropbox': 'dropbox',
   }.entries) {
-    testWidgets('${entry.key} resolves to ${entry.value.name}', (tester) async {
+    testWidgets('${entry.key} resolves to ${entry.value}, without a sign-in', (
+      tester,
+    ) async {
       final results = <DatabaseSource?>[];
-      await open(tester, results);
+      final sync = TwoProviderSyncRepository();
+      await open(tester, results, sync: sync);
 
       await tester.tap(find.text(entry.key));
       await tester.pumpAndSettle();
 
-      expect(results, [entry.value]);
+      expect(results, [(providerId: entry.value)]);
+      expect(sync.connects, isEmpty);
     });
   }
+
+  testWidgets('only the providers of the build are offered, and the safety '
+      'line comes with a choice', (tester) async {
+    await open(tester, []);
+    expect(find.text('Dropbox'), findsNothing);
+    expect(find.textContaining('If two devices'), findsNothing);
+  });
+
+  testWidgets('each provider is one button with its account and safety line, '
+      'and works by keyboard', (tester) async {
+    final handle = tester.ensureSemantics();
+    final results = <DatabaseSource?>[];
+    final sync = TwoProviderSyncRepository()
+      ..connected = true
+      ..account = const StorageAccountSummary(
+        displayLabel: 'mara@example.com',
+        email: 'mara@example.com',
+      );
+    await open(tester, results, sync: sync);
+
+    expect(
+      find.bySemanticsLabel(
+        'Google Drive, mara@example.com. If two devices save at the same '
+        'moment, one save can replace the other until the device that made it '
+        'connects again.',
+      ),
+      findsOneWidget,
+    );
+    final dropbox = find.bySemanticsLabel(
+      'Dropbox, Not connected. If two devices save at the same moment, Dropbox '
+      'refuses the second save, so nothing is replaced silently.',
+    );
+    expect(
+      tester.getSemantics(dropbox),
+      isSemantics(isButton: true, isFocusable: true, hasTapAction: true),
+    );
+
+    // This device, Google Drive, Dropbox.
+    for (var i = 0; i < 3; i++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    }
+    await tester.pump();
+    expect(tester.getSemantics(dropbox), isSemantics(isFocused: true));
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(results, [(providerId: 'dropbox')]);
+    handle.dispose();
+  });
+
+  testWidgets('the safety lines are whole at text scale 2, 320 wide', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(320, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await open(tester, [], sync: TwoProviderSyncRepository());
+    expect(tester.takeException(), isNull);
+    final lines = tester.widgetList<Text>(find.textContaining('If two'));
+    expect(lines, hasLength(2));
+    expect(lines.map((line) => line.maxLines), everyElement(isNull));
+  });
 
   testWidgets('dismissal resolves to null', (tester) async {
     final results = <DatabaseSource?>[];

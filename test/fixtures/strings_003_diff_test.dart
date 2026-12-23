@@ -176,6 +176,9 @@ const _approvedSupersededLiterals = <String>{
   // key names (GOOGLE_WEB_CLIENT_ID / GOOGLE_IOS_CLIENT_ID).
   'Android Google Sign-In is not configured. Check GOOGLE_ANDROID_SERVER_CLIENT_ID.',
   'iOS Google Sign-In is not configured. Check GOOGLE_MOBILE_CLIENT_ID.',
+  // Issue #296 T019: the sheet opens for the chosen provider, and its title is
+  // built from the name. Google Drive reads as before.
+  'Open from Google Drive',
   // Approved post-spec reconnect UX: the Drive surface stays open and exposes
   // an inline Reconnect CTA, so telling the user to open the surface again is
   // stale. The frozen pre-spec fixture remains unchanged as evidence.

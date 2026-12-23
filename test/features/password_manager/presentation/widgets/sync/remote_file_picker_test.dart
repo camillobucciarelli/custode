@@ -66,8 +66,10 @@ void main() {
   /// Hosts `pickRemoteFile` behind a button so the real DI path is used.
   Future<List<RemoteFile?>> open(
     WidgetTester tester,
-    FakeDatabaseSyncRepository sync,
-  ) async {
+    FakeDatabaseSyncRepository sync, {
+    String providerId = 'google_drive',
+    VoidCallback? onSignInCancelled,
+  }) async {
     await pumpableSelectionScreen(syncRepository: sync);
     final results = <RemoteFile?>[];
     await tester.pumpWidget(
@@ -75,7 +77,13 @@ void main() {
         theme: AppTheme.lightTheme,
         home: Builder(
           builder: (context) => TextButton(
-            onPressed: () async => results.add(await pickRemoteFile(context)),
+            onPressed: () async => results.add(
+              await pickRemoteFile(
+                context,
+                providerId: providerId,
+                onSignInCancelled: onSignInCancelled,
+              ),
+            ),
             child: const Text('open'),
           ),
         ),
@@ -263,6 +271,72 @@ void main() {
 
     expect(sync.connectCalls, 1);
     expect(find.text('Family.kdbx'), findsOneWidget);
+  });
+
+  group('Dropbox', () {
+    testWidgets('the sign-in can be opened again, and ends in the files', (
+      tester,
+    ) async {
+      final sync = TwoProviderSyncRepository()
+        ..remoteFiles = const [
+          RemoteFile(providerId: 'dropbox', id: 'id:1', name: 'Box.kdbx'),
+        ];
+      await open(tester, sync, providerId: 'dropbox');
+      await pumpFrames(tester);
+
+      expect(find.text('Open from Dropbox'), findsOneWidget);
+      expect(find.textContaining('Waiting for Dropbox'), findsOneWidget);
+      await tester.tap(find.text('Open browser again'));
+      await pumpFrames(tester);
+      expect(sync.connects, ['dropbox', 'dropbox']);
+
+      sync.finishDropbox();
+      await tester.pumpAndSettle();
+      expect(find.text('Box.kdbx'), findsOneWidget);
+      expect(find.textContaining('Waiting for'), findsNothing);
+      expect(sync.cancelledProviderIds, isEmpty);
+    });
+
+    testWidgets('Cancel closes the sheet and says it was cancelled', (
+      tester,
+    ) async {
+      final sync = TwoProviderSyncRepository();
+      var cancelled = 0;
+      final results = await open(
+        tester,
+        sync,
+        providerId: 'dropbox',
+        onSignInCancelled: () => cancelled++,
+      );
+      await pumpFrames(tester);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+
+      expect(sync.cancelledProviderIds, ['dropbox']);
+      expect(results, [null]);
+      expect(cancelled, 1);
+      expect(find.text('Open from Dropbox'), findsNothing);
+    });
+
+    testWidgets('closing the sheet gives up the sign-in, not as Cancel', (
+      tester,
+    ) async {
+      final sync = TwoProviderSyncRepository();
+      var cancelled = 0;
+      final results = await open(
+        tester,
+        sync,
+        providerId: 'dropbox',
+        onSignInCancelled: () => cancelled++,
+      );
+      await pumpFrames(tester);
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pumpAndSettle();
+
+      expect(results, [null]);
+      expect(sync.cancelledProviderIds, ['dropbox']);
+      expect(cancelled, 0);
+    });
   });
 
   testWidgets('a mapping lookup failure never blocks choosing a file', (

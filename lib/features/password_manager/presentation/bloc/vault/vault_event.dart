@@ -441,6 +441,17 @@ class CloudReconnectFailed extends VaultEvent {
   List<Object?> get props => [providerId, remoteFiles, duringRemoteLoad];
 }
 
+/// The provider chosen for an unlinked vault, without a sign-in; null goes back
+/// to before the choice. A linked vault keeps its own.
+class CloudProviderSelected extends VaultEvent {
+  const CloudProviderSelected(this.providerId);
+
+  final String? providerId;
+
+  @override
+  List<Object?> get props => [providerId];
+}
+
 class DisconnectCloudAccount extends VaultEvent {
   const DisconnectCloudAccount({required this.providerId});
 

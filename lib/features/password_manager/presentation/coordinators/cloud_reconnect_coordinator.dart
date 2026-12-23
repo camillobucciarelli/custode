@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart' show ValueListenable, ValueNotifier;
+
 import '../../domain/models/database_sync_mapping.dart';
 import '../../domain/repositories/database_sync_repository.dart';
 import '../bloc/vault/vault_bloc.dart';
@@ -19,12 +21,49 @@ class CloudReconnectCoordinator {
   final DatabaseSyncRepository databaseSyncRepository;
   final Map<(Object, String), Future<void>> _ownerInFlight = {};
   final Map<String, Future<void>> _authInFlight = {};
+  final ValueNotifier<Set<String>> _pendingSignIns = ValueNotifier(const {});
+
+  /// The providers whose sign-in has not ended yet, whoever started it.
+  ValueListenable<Set<String>> get pendingSignIns => _pendingSignIns;
+
+  /// The supported providers this device is signed in to.
+  Future<Set<String>> connectedProviderIds() async => {
+    for (final id in databaseSyncRepository.availableProviderIds)
+      if (await _isConnected(id)) id,
+  };
+
+  Future<bool> _isConnected(String providerId) async {
+    try {
+      return await databaseSyncRepository.isConnected(providerId: providerId);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// The user's choice of [providerId] for [bloc]'s vault: selects it as it is
+  /// when this device is already signed in to it, else signs in.
+  Future<void> choose({
+    required VaultBloc bloc,
+    required String providerId,
+  }) async {
+    if (!await _isConnected(providerId)) {
+      return connect(bloc: bloc, providerId: providerId);
+    }
+    if (!bloc.isClosed) bloc.add(CloudProviderSelected(providerId));
+  }
 
   /// First sign-in to [providerId], which becomes [bloc]'s provider unless the
   /// vault is linked through another one. A second call while it waits for the
   /// browser opens the page again, where the provider can.
   Future<void> connect({required VaultBloc bloc, required String providerId}) =>
       _once(bloc, providerId, () => _connect(bloc, providerId));
+
+  /// Opens the page of a pending sign-in of [providerId] again, if there is one.
+  void openAgain(String providerId) {
+    if (_authInFlight.containsKey(providerId)) {
+      _authenticate(providerId).ignore();
+    }
+  }
 
   /// Gives up a pending sign-in of [providerId]. Does nothing for Google.
   Future<void> cancel(String providerId) =>
@@ -57,9 +96,7 @@ class CloudReconnectCoordinator {
     final key = (owner, providerId);
     final inFlight = _ownerInFlight[key];
     if (inFlight != null) {
-      if (_authInFlight.containsKey(providerId)) {
-        _authenticate(providerId).ignore();
-      }
+      openAgain(providerId);
       return inFlight;
     }
 
@@ -91,9 +128,11 @@ class CloudReconnectCoordinator {
         ).whenComplete(() {
           if (identical(_authInFlight[providerId], operation)) {
             _authInFlight.remove(providerId);
+            _pendingSignIns.value = _authInFlight.keys.toSet();
           }
         });
     _authInFlight[providerId] = operation;
+    _pendingSignIns.value = _authInFlight.keys.toSet();
     return operation;
   }
 

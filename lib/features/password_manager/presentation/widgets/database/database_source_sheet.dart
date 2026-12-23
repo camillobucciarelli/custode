@@ -4,13 +4,15 @@ import '../../../../../core/theme/app_text_styles.dart';
 import '../../../../../core/theme/custode_colors.dart';
 import '../../../../../core/widgets/kv_bottom_sheet.dart';
 import '../../../../../injection_container.dart' as di;
-import '../../../domain/models/database_sync_mapping.dart';
 import '../../../domain/models/storage_account_summary.dart';
 import '../../coordinators/database_session_coordinator.dart';
+import '../../utils/sync_provider_presentation.dart';
 import 'source_chip.dart';
 import 'source_option_card.dart';
 
-enum DatabaseSource { device, remote }
+/// Where a database is: on this device when [providerId] is null, else with that
+/// sync provider.
+typedef DatabaseSource = ({String? providerId});
 
 /// Spec 025 FR-O2: "Where is your database?" for the Open path only (Create
 /// picks its source inside the wizard). Null when dismissed.
@@ -19,40 +21,45 @@ Future<DatabaseSource?> showDatabaseSourceSheet(BuildContext context) {
   return KvBottomSheet.show<DatabaseSource>(
     context: context,
     builder: (_) => _DatabaseSourceSheet(
+      providers: offeredSyncProviders(
+        coordinator.databaseSyncRepository.availableProviderIds,
+      ),
       // Never opens a sign-in: only reads an account that is already connected.
-      loadAccount: () =>
-          coordinator.connectedAccountOrNull(providerId: googleDriveProviderId),
+      loadAccount: (id) => coordinator.connectedAccountOrNull(providerId: id),
     ),
   );
 }
 
 class _DatabaseSourceSheet extends StatefulWidget {
-  const _DatabaseSourceSheet({required this.loadAccount});
+  const _DatabaseSourceSheet({
+    required this.providers,
+    required this.loadAccount,
+  });
 
-  final Future<StorageAccountSummary?> Function() loadAccount;
+  final List<SyncProviderPresentation> providers;
+  final Future<StorageAccountSummary?> Function(String providerId) loadAccount;
 
   @override
   State<_DatabaseSourceSheet> createState() => _DatabaseSourceSheetState();
 }
 
 class _DatabaseSourceSheetState extends State<_DatabaseSourceSheet> {
-  StorageAccountSummary? _account;
+  final Map<String, StorageAccountSummary> _accounts = {};
 
   @override
   void initState() {
     super.initState();
-    widget.loadAccount().then((account) {
-      if (mounted) setState(() => _account = account);
-    });
+    for (final provider in widget.providers) {
+      widget.loadAccount(provider.id).then((account) {
+        if (!mounted || account == null) return;
+        setState(() => _accounts[provider.id] = account);
+      });
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).extension<CustodeColors>()!;
-    final account = _account;
-    final remoteSubtitle = account == null
-        ? 'Not connected'
-        : account.email ?? account.displayLabel;
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(18, 18, 18, 30),
@@ -77,16 +84,19 @@ class _DatabaseSourceSheetState extends State<_DatabaseSourceSheet> {
             glyph: databaseSourceGlyph(remote: false),
             title: 'This device',
             subtitle: 'Pick a .kdbx file',
-            onTap: () => Navigator.of(context).pop(DatabaseSource.device),
+            onTap: () => Navigator.of(context).pop((providerId: null)),
           ),
-          const SizedBox(height: 8),
-          SourceOptionCard(
-            glyph: databaseSourceGlyph(remote: true),
-            title: 'Google Drive',
-            subtitle: remoteSubtitle,
-            actionLabel: account == null ? 'Connect' : null,
-            onTap: () => Navigator.of(context).pop(DatabaseSource.remote),
-          ),
+          for (final provider in widget.providers) ...[
+            const SizedBox(height: 8),
+            SourceOptionCard(
+              glyph: provider.glyph,
+              title: provider.name,
+              subtitle: syncAccountSubtitle(_accounts[provider.id]),
+              note: widget.providers.length > 1 ? provider.safetyLine : null,
+              actionLabel: _accounts[provider.id] == null ? 'Connect' : null,
+              onTap: () => Navigator.of(context).pop((providerId: provider.id)),
+            ),
+          ],
           const SizedBox(height: 14),
           const SourcePrivacyLine(),
         ],
@@ -94,3 +104,7 @@ class _DatabaseSourceSheetState extends State<_DatabaseSourceSheet> {
     );
   }
 }
+
+/// The account line of a provider's card.
+String syncAccountSubtitle(StorageAccountSummary? account) =>
+    account == null ? 'Not connected' : account.email ?? account.displayLabel;

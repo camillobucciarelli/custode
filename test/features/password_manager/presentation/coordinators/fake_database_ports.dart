@@ -10,6 +10,7 @@ import 'dart:typed_data';
 import 'package:kdbx/kdbx.dart';
 import 'package:password_manager/features/password_manager/domain/entities/database_record.dart';
 import 'package:password_manager/features/password_manager/domain/entities/database_security_profile.dart';
+import 'package:password_manager/features/password_manager/domain/models/cloud_storage_error.dart';
 import 'package:password_manager/features/password_manager/domain/models/database_import_result.dart';
 import 'package:password_manager/features/password_manager/domain/models/database_import_transaction.dart';
 import 'package:password_manager/features/password_manager/domain/models/database_sync_mapping.dart';
@@ -495,6 +496,52 @@ class FakeDatabaseSyncRepository implements DatabaseSyncRepository {
     final error = accountError;
     if (error != null) throw error;
     return accountAnswers[providerId] ?? account;
+  }
+}
+
+/// Both providers. A Dropbox sign-in waits, as for the browser, until
+/// [finishDropbox] or a cancel; every call is recorded.
+class TwoProviderSyncRepository extends FakeDatabaseSyncRepository {
+  TwoProviderSyncRepository() {
+    availableProviderIds = {googleDriveProviderId, dropboxProviderId};
+  }
+
+  final List<String> connects = [];
+  final List<String> disconnects = [];
+  Object? disconnectError;
+  Completer<void>? _browser;
+
+  void finishDropbox() => _browser!.complete();
+
+  @override
+  Future<void> connect({required String providerId}) async {
+    connects.add(providerId);
+    if (providerId == dropboxProviderId) {
+      final browser = _browser ??= Completer<void>();
+      try {
+        await browser.future;
+      } finally {
+        _browser = null;
+      }
+    }
+    await super.connect(providerId: providerId);
+  }
+
+  @override
+  Future<void> cancelConnect({required String providerId}) async {
+    await super.cancelConnect(providerId: providerId);
+    if (providerId == dropboxProviderId) {
+      _browser?.completeError(
+        const CloudStorageException(CloudStorageErrorCode.cancelled),
+      );
+    }
+  }
+
+  @override
+  Future<void> disconnect({required String providerId}) async {
+    disconnects.add(providerId);
+    if (disconnectError case final error?) throw error;
+    await super.disconnect(providerId: providerId);
   }
 }
 

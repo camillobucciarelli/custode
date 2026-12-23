@@ -367,6 +367,33 @@ void main() {
       expect(find.text('Google Drive'), findsOneWidget);
     });
 
+    testWidgets('Dropbox: Cancel returns to the source sheet, and a second '
+        'try downloads from it', (tester) async {
+      final sync = TwoProviderSyncRepository()
+        ..remoteFiles = const [
+          RemoteFile(providerId: 'dropbox', id: 'id:1', name: 'Box.kdbx'),
+        ];
+      final result = await pumpableSelectionScreen(syncRepository: sync);
+      await tester.pumpWidget(result.widget);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Open a database'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Dropbox'));
+      await pumpFrames(tester);
+      expect(sync.connects, ['dropbox']);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(find.text('Where is your database?'), findsOneWidget);
+
+      await tester.tap(find.text('Dropbox'));
+      await pumpFrames(tester);
+      sync.finishDropbox();
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Box.kdbx'));
+      await tester.pumpAndSettle();
+      expect(sync.downloadProviderIds, ['dropbox']);
+    });
+
     testWidgets('choosing a Drive file opens it and lands on Unlock with no '
         'snackbar', (tester) async {
       final sync = FakeDatabaseSyncRepository()

@@ -8,8 +8,10 @@ import '../../../../../core/theme/custode_colors.dart';
 import '../../../../../core/widgets/kv_icon.dart';
 
 /// One tappable choice in a database flow: circular glyph, title, one-line
-/// subtitle, then [trailing], a text [actionLabel] or a chevron. Shared by the
-/// Source sheet, the Create wizard's "Where it lives" and the Conflict sheet.
+/// subtitle, then [trailing], a text [actionLabel] or a chevron, and an
+/// optional [note] below. Shared by the
+/// Source sheet, the Create wizard's "Where it lives", the Conflict sheet and
+/// the Sync destination's provider choice.
 ///
 /// A null [onTap] is the disabled state; the caller passes the reason as
 /// [subtitle], so the widget tree is the same whether or not a capability is
@@ -23,6 +25,7 @@ class SourceOptionCard extends StatelessWidget {
     this.onTap,
     this.actionLabel,
     this.trailing,
+    this.note,
     this.selected = false,
     this.onSheet = true,
   });
@@ -38,6 +41,9 @@ class SourceOptionCard extends StatelessWidget {
   /// Overrides the chevron and [actionLabel] (a `KvTag`, a check mark).
   final Widget? trailing;
   final bool selected;
+
+  /// A sentence under the row, as wide as the card and never cut.
+  final String? note;
 
   /// Sheets are drawn on `surface`, so their cards step to `surfaceNested`;
   /// on a plain screen (`ground`) the card is `surface` instead.
@@ -72,8 +78,7 @@ class SourceOptionCard extends StatelessWidget {
       button: true,
       enabled: enabled,
       selected: selected,
-      label: '$title, $subtitle',
-      excludeSemantics: true,
+      label: note == null ? '$title, $subtitle' : '$title, $subtitle. $note',
       onTap: onTap,
       child: Opacity(
         opacity: enabled ? 1 : 0.55,
@@ -86,6 +91,8 @@ class SourceOptionCard extends StatelessWidget {
                 : BorderSide.none,
           ),
           child: InkWell(
+            // The card's own node speaks; the ink adds only the focus to it.
+            excludeFromSemantics: true,
             onTap: onTap,
             borderRadius: BorderRadius.circular(AppRadii.rowCompact),
             child: ConstrainedBox(
@@ -95,49 +102,67 @@ class SourceOptionCard extends StatelessWidget {
                   horizontal: 16,
                   vertical: 13,
                 ),
-                child: Row(
-                  children: [
-                    Container(
-                      width: 38,
-                      height: 38,
-                      alignment: Alignment.center,
-                      decoration: BoxDecoration(
-                        color: selected ? AppColors.accent300 : bubble,
-                        shape: BoxShape.circle,
-                      ),
-                      child: KvIcon(
-                        glyph: glyph,
-                        size: 18,
-                        color: selected
-                            ? AppColors.accent900
-                            : colors.textSecondary,
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisSize: MainAxisSize.min,
+                child: ExcludeSemantics(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
                         children: [
-                          Text(
-                            title,
-                            style: AppTextStyles.rowTitle.copyWith(
-                              color: foreground,
+                          Container(
+                            width: 38,
+                            height: 38,
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              color: selected ? AppColors.accent300 : bubble,
+                              shape: BoxShape.circle,
+                            ),
+                            child: KvIcon(
+                              glyph: glyph,
+                              size: 18,
+                              color: selected
+                                  ? AppColors.accent900
+                                  : colors.textSecondary,
                             ),
                           ),
-                          const SizedBox(height: 2),
-                          Text(
-                            subtitle,
-                            style: AppTextStyles.secondary.copyWith(
-                              color: secondary,
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  title,
+                                  style: AppTextStyles.rowTitle.copyWith(
+                                    color: foreground,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  subtitle,
+                                  style: AppTextStyles.secondary.copyWith(
+                                    color: secondary,
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
+                          const SizedBox(width: 8),
+                          end,
                         ],
                       ),
-                    ),
-                    const SizedBox(width: 8),
-                    end,
-                  ],
+                      if (note != null) ...[
+                        const SizedBox(height: 8),
+                        Text(
+                          note!,
+                          style: AppTextStyles.secondary.copyWith(
+                            color: secondary,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
                 ),
               ),
             ),

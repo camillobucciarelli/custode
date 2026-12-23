@@ -108,6 +108,11 @@ class DesktopOAuthPkceService {
   final DesktopOAuthProvider _provider;
   final Duration _callbackTimeout;
   Completer<HttpRequest>? _cancellation;
+  Uri? _waitingPage;
+
+  /// The page [interactiveSignIn] waits for the user to complete, null when
+  /// it does not wait.
+  Uri? get waitingPage => _waitingPage;
 
   Future<DesktopOAuthTokenSet> interactiveSignIn({
     required String clientId,
@@ -125,6 +130,7 @@ class DesktopOAuthPkceService {
         redirectUri: redirectUri,
       );
       await openBrowser(request.uri);
+      _waitingPage = request.uri;
 
       final callback =
           await Future.any([
@@ -136,6 +142,7 @@ class DesktopOAuthPkceService {
               CloudStorageErrorCode.timeout,
             ),
           );
+      _waitingPage = null;
       final code = callback.uri.queryParameters['code'];
       final returnedState = callback.uri.queryParameters['state'];
 
@@ -165,6 +172,7 @@ class DesktopOAuthPkceService {
         codeVerifier: request.codeVerifier,
       );
     } finally {
+      _waitingPage = null;
       for (final server in servers) {
         await server.close(force: true);
       }

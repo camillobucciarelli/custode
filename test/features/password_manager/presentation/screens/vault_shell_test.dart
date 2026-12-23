@@ -645,6 +645,9 @@ class _PlatformClient implements AppleAutofillV2Client {
 }
 
 class _LinkedSyncRepository implements DatabaseSyncRepository {
+  @override
+  Set<String> get availableProviderIds => const {'google_drive'};
+
   int syncNowCalls = 0;
   Completer<void>? syncGate;
 

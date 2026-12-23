@@ -253,7 +253,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Shared.kdbx'), findsNothing);
 
-      await tester.tap(find.text('Google Drive'));
+      expect(find.text('Google Drive'), findsNothing);
+      await tester.tap(find.text('Dropbox'));
       await tester.pumpAndSettle();
       expect(repo.connects, ['dropbox']);
       expect(find.text('Shared.kdbx'), findsOneWidget);
@@ -387,6 +388,9 @@ void main() {
 
 /// Any vault is linked to Dropbox, without automatic sync.
 class _DropboxLinkedSyncRepository extends FakeDatabaseSyncRepository {
+  @override
+  Set<String> get availableProviderIds => {'google_drive', 'dropbox'};
+
   final List<String> connects = [];
 
   @override

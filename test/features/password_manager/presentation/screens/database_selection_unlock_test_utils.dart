@@ -9,6 +9,7 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:flutter_test/flutter_test.dart';
 import 'package:password_manager/core/theme/app_theme.dart';
 import 'package:password_manager/features/password_manager/data/datasources/biometric_data_source.dart';
 import 'package:password_manager/features/password_manager/data/services/desktop_browser_pending_generation_service.dart';
@@ -312,6 +313,13 @@ class _AutoOpenSheetHostState extends State<_AutoOpenSheetHost> {
 
   @override
   Widget build(BuildContext context) => const Scaffold(body: SizedBox.shrink());
+}
+
+/// For a screen with a spinner, which never settles.
+Future<void> pumpFrames(WidgetTester tester) async {
+  for (var i = 0; i < 10; i++) {
+    await tester.pump(const Duration(milliseconds: 50));
+  }
 }
 
 Future<void> resetDatabaseTestDi() => di.sl.reset();

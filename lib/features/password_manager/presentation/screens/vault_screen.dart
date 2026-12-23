@@ -96,6 +96,7 @@ import '../widgets/csv/csv_import_screens.dart';
 import '../widgets/key_file_picker.dart';
 import '../widgets/sync/remote_file_list.dart';
 import '../widgets/sync/remote_file_row.dart';
+import '../widgets/sync/pending_sign_in.dart';
 import '../widgets/sync/sync_status_hero.dart';
 import 'autofill_enablement_screen.dart';
 import 'encryption_details_screen.dart';
@@ -109,6 +110,7 @@ import 'database_selection_screen.dart';
 import 'database_unlock_screen.dart';
 import '../utils/otp_qr_frame_scanner.dart';
 import '../utils/totp_utils.dart';
+import '../utils/sync_provider_presentation.dart';
 
 part 'vault/vault_shell.part.dart';
 part 'vault/vault_navigation.part.dart';

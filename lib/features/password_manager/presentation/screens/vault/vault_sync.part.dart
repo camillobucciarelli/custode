@@ -14,7 +14,16 @@ class _VaultSyncDestination extends StatefulWidget {
 }
 
 class _VaultSyncDestinationState extends State<_VaultSyncDestination> {
+  final _coordinator = di.sl<CloudReconnectCoordinator>();
+  late final List<SyncProviderPresentation> _providers;
   bool _isReconnecting = false;
+  Set<String> _connectedIds = const {};
+  final Set<String> _disconnectingIds = {};
+
+  /// Whether the vault has no provider of its own yet. Its mapping tells:
+  /// `isDriveLinked` is false too for a linked vault that lost its access.
+  bool _isUnlinked = false;
+  int _accountLoads = 0;
 
   /// A Dropbox sign-in may end after the session that started it, because of
   /// a lock or a restart, and then no event tells this one.
@@ -26,13 +35,60 @@ class _VaultSyncDestinationState extends State<_VaultSyncDestination> {
         !bloc.state.isDriveConnected) {
       bloc.add(const BackgroundDriveSync());
     }
+    _providers = offeredSyncProviders(
+      _coordinator.databaseSyncRepository.availableProviderIds,
+    );
+    _coordinator.pendingSignIns.addListener(_loadAccounts);
+    _loadAccounts();
+  }
+
+  @override
+  void dispose() {
+    _coordinator.pendingSignIns.removeListener(_loadAccounts);
+    super.dispose();
+  }
+
+  /// The accounts belong to the device and not to this vault's state.
+  Future<void> _loadAccounts() async {
+    final load = ++_accountLoads;
+    final databasePath = context.read<VaultBloc>().state.databasePath;
+    final connected = await _coordinator.connectedProviderIds();
+    final mapping = await _coordinator.databaseSyncRepository.getMapping(
+      databasePath,
+    );
+    if (!mounted || load != _accountLoads) return;
+    setState(() {
+      _connectedIds = connected;
+      _isUnlinked = mapping == null;
+      _disconnectingIds.removeWhere((id) => !connected.contains(id));
+    });
+  }
+
+  Future<void> _disconnect(SyncProviderPresentation provider) async {
+    final bloc = context.read<VaultBloc>();
+    final name = provider.name;
+    final others = _providers
+        .where((it) => it.id != provider.id)
+        .map((it) => ' ${it.name} is not affected.')
+        .join();
+    final confirmed = await showKvConfirmDialog(
+      context,
+      title: 'Disconnect $name?',
+      body:
+          'This signs this device out of $name for every vault. Your vault '
+          'files stay on this device and in $name.$others',
+      confirmLabel: 'Disconnect',
+    );
+    if (confirmed != true || !mounted || bloc.isClosed) return;
+    setState(() => _disconnectingIds.add(provider.id));
+    bloc.add(DisconnectCloudAccount(providerId: provider.id));
   }
 
   Future<void> _reconnectAndResume() async {
     if (_isReconnecting) return;
     setState(() => _isReconnecting = true);
     final bloc = context.read<VaultBloc>();
-    await di.sl<CloudReconnectCoordinator>().reconnect(
+    await _coordinator.reconnect(
       owner: this,
       bloc: bloc,
       providerId: bloc.state.activeProviderId,
@@ -46,9 +102,39 @@ class _VaultSyncDestinationState extends State<_VaultSyncDestination> {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).extension<CustodeColors>()!;
+    return BlocListener<VaultBloc, VaultState>(
+      listenWhen: (previous, current) =>
+          previous.syncProviderId != current.syncProviderId ||
+          previous.isDriveConnected != current.isDriveConnected ||
+          previous.isDriveLinked != current.isDriveLinked ||
+          previous.infoMessage != current.infoMessage ||
+          previous.errorMessage != current.errorMessage ||
+          previous.syncError != current.syncError,
+      listener: (context, state) {
+        // The end of a disconnect that failed.
+        if (state.errorMessage != null || state.syncError != null) {
+          _disconnectingIds.clear();
+        }
+        _loadAccounts();
+      },
+      child: ValueListenableBuilder(
+        valueListenable: _coordinator.pendingSignIns,
+        builder: (context, pendingSignIns, _) =>
+            _buildHero(context, colors, pendingSignIns),
+      ),
+    );
+  }
+
+  Widget _buildHero(
+    BuildContext context,
+    CustodeColors colors,
+    Set<String> pendingSignIns,
+  ) {
     return BlocBuilder<VaultBloc, VaultState>(
       buildWhen: _syncStatusStripBuildWhen,
       builder: (context, state) {
+        final providerId = state.activeProviderId;
+        final canChoose = _providers.length > 1;
         return SingleChildScrollView(
           padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
           child: Column(
@@ -67,6 +153,15 @@ class _VaultSyncDestinationState extends State<_VaultSyncDestination> {
               const SizedBox(height: 18),
               SyncStatusHero(
                 status: state.syncStatus,
+                providers: _providers,
+                providerId: state.syncProviderId,
+                connectedProviderIds: _connectedIds,
+                isSignInPending:
+                    syncProviderById(providerId).canCancelSignIn &&
+                    (pendingSignIns.contains(providerId) ||
+                        // Until the bloc has the result.
+                        state.syncStatus == DatabaseSyncStatus.syncing &&
+                            !state.isDriveConnected),
                 isDriveConnected: state.isDriveConnected,
                 isDriveLinked: state.isDriveLinked,
                 linkedRemoteFileName: state.linkedRemoteFileName,
@@ -78,12 +173,21 @@ class _VaultSyncDestinationState extends State<_VaultSyncDestination> {
                 isReconnecting: _isReconnecting,
                 recentActivity: _recentActivity(state),
                 isOffline: state.isOffline,
-                onConnect: () => unawaited(
-                  di.sl<CloudReconnectCoordinator>().connect(
-                    bloc: context.read<VaultBloc>(),
-                    providerId: state.activeProviderId,
-                  ),
-                ),
+                onConnect: (id) {
+                  final bloc = context.read<VaultBloc>();
+                  unawaited(
+                    canChoose
+                        ? _coordinator.choose(bloc: bloc, providerId: id)
+                        : _coordinator.connect(bloc: bloc, providerId: id),
+                  );
+                },
+                onChangeProvider: canChoose && _isUnlinked
+                    ? () => context.read<VaultBloc>().add(
+                        const CloudProviderSelected(null),
+                      )
+                    : null,
+                onOpenBrowserAgain: () => _coordinator.openAgain(providerId),
+                onCancelSignIn: () => _coordinator.cancel(providerId).ignore(),
                 onExportBackup: () => _exportDatabaseBackup(
                   context,
                   state.databasePath,
@@ -113,6 +217,21 @@ class _VaultSyncDestinationState extends State<_VaultSyncDestination> {
                         state.pendingSyncConflict!,
                       ),
               ),
+              for (final provider in _providers)
+                if (_connectedIds.contains(provider.id)) ...[
+                  const SizedBox(height: 12),
+                  KvSecondaryPillButton(
+                    label: _disconnectingIds.contains(provider.id)
+                        ? 'Disconnecting ${provider.name}…'
+                        : 'Disconnect ${provider.name}',
+                    onPressed:
+                        _disconnectingIds.contains(provider.id) ||
+                            provider.id == providerId &&
+                                state.syncStatus == DatabaseSyncStatus.syncing
+                        ? null
+                        : () => _disconnect(provider),
+                  ),
+                ],
             ],
           ),
         );
@@ -315,40 +434,68 @@ class _RemoteFilePickerScreenState extends State<_RemoteFilePickerScreen> {
                       )) {
                     _selectedId = null;
                   }
-                  return RemoteFileList(
-                    files: state.remoteFiles,
-                    isLoading: state.isLoadingRemoteFiles,
-                    errorMessage: state.remoteFilesError,
-                    reconnectRequired: state.remoteFilesReconnectRequired,
-                    isReconnecting: _isReconnecting,
-                    onReconnect: _reconnectAndReload,
-                    onQueryChanged: (value) {
-                      _query = value;
-                      final bloc = context.read<VaultBloc>();
-                      final state = bloc.state;
-                      if (_isReconnecting ||
-                          state.remoteFilesError != null ||
-                          !state.isDriveConnected) {
-                        return;
-                      }
-                      bloc.add(
-                        LoadRemoteFiles(
-                          providerId: widget.providerId,
-                          query: value,
-                        ),
+                  final provider = syncProviderById(widget.providerId);
+                  final coordinator = di.sl<CloudReconnectCoordinator>();
+                  return ValueListenableBuilder(
+                    valueListenable: coordinator.pendingSignIns,
+                    builder: (context, pendingSignIns, _) {
+                      final waiting =
+                          provider.canCancelSignIn &&
+                          pendingSignIns.contains(provider.id);
+                      return KeepFocus(
+                        view: waiting,
+                        child: waiting
+                            ? Center(
+                                child: SingleChildScrollView(
+                                  padding: const EdgeInsets.all(24),
+                                  child: PendingSignIn(
+                                    provider: provider,
+                                    onOpenAgain: () =>
+                                        coordinator.openAgain(provider.id),
+                                    onCancel: () => coordinator
+                                        .cancel(provider.id)
+                                        .ignore(),
+                                  ),
+                                ),
+                              )
+                            : RemoteFileList(
+                                files: state.remoteFiles,
+                                isLoading: state.isLoadingRemoteFiles,
+                                errorMessage: state.remoteFilesError,
+                                reconnectRequired:
+                                    state.remoteFilesReconnectRequired,
+                                isReconnecting: _isReconnecting,
+                                onReconnect: _reconnectAndReload,
+                                onQueryChanged: (value) {
+                                  _query = value;
+                                  final bloc = context.read<VaultBloc>();
+                                  final state = bloc.state;
+                                  if (_isReconnecting ||
+                                      state.remoteFilesError != null ||
+                                      !state.isDriveConnected) {
+                                    return;
+                                  }
+                                  bloc.add(
+                                    LoadRemoteFiles(
+                                      providerId: widget.providerId,
+                                      query: value,
+                                    ),
+                                  );
+                                },
+                                rowBuilder: (context, file) => RemoteFileRow(
+                                  file: file,
+                                  selected: _selectedId == file.id,
+                                  isLinkedElsewhere: _isLinkedElsewhere(file),
+                                  onTap: () => setState(
+                                    () => _selectedId = _selectedId == file.id
+                                        ? null
+                                        : file.id,
+                                  ),
+                                  onLink: _completeSelectedLink,
+                                ),
+                              ),
                       );
                     },
-                    rowBuilder: (context, file) => RemoteFileRow(
-                      file: file,
-                      selected: _selectedId == file.id,
-                      isLinkedElsewhere: _isLinkedElsewhere(file),
-                      onTap: () => setState(
-                        () => _selectedId = _selectedId == file.id
-                            ? null
-                            : file.id,
-                      ),
-                      onLink: _completeSelectedLink,
-                    ),
                   );
                 },
               ),
