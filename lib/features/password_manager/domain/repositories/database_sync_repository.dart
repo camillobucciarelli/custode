@@ -19,10 +19,14 @@ class SyncNowConflict extends SyncNowResult {
   final SyncConflict conflict;
 }
 
+/// Methods without a mapping to read the provider from take its `providerId`;
+/// every other one uses the provider of the database's mapping. A provider this
+/// build does not support fails with `CloudStorageErrorCode.unsupportedProvider`
+/// before any sign-in, remote call or write.
 abstract class DatabaseSyncRepository {
-  Future<bool> isConnected();
-  Future<void> connect();
-  Future<void> disconnect();
+  Future<bool> isConnected({required String providerId});
+  Future<void> connect({required String providerId});
+  Future<void> disconnect({required String providerId});
   Future<void> removeMapping(String databasePath);
   Future<DatabaseSyncMappingPathMove> moveMappingPath({
     required String fromDatabasePath,
@@ -36,10 +40,12 @@ abstract class DatabaseSyncRepository {
   /// file picker to warn when a file is already linked elsewhere.
   Future<List<DatabaseSyncMapping>> getAllMappings();
   Future<void> setAutoSync(String databasePath, bool enabled);
-  Future<List<RemoteFile>> listRemoteFiles({String? query});
+  Future<List<RemoteFile>> listRemoteFiles({
+    required String providerId,
+    String? query,
+  });
 
-  /// Remote identity is `(providerId, fileId)`: a provider this build does
-  /// not support is rejected before any authentication or remote call.
+  /// Remote identity is `(providerId, fileId)`.
   Future<Uint8List> downloadRemoteFile(
     String fileId, {
     required String providerId,
@@ -52,9 +58,12 @@ abstract class DatabaseSyncRepository {
   /// C-2: the connected Google account's display label/email, or the
   /// desktop fallback when identity cannot be determined without expanding
   /// OAuth scopes.
-  Future<StorageAccountSummary> getConnectedAccount();
+  Future<StorageAccountSummary> getConnectedAccount({
+    required String providerId,
+  });
   Future<DatabaseSyncMapping> linkDatabaseToRemote({
     required String databasePath,
+    required String providerId,
     String? remoteFileId,
     String? remoteFileName,
   });

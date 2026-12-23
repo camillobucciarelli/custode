@@ -2,6 +2,11 @@ import 'dart:convert';
 
 import 'package:equatable/equatable.dart';
 
+/// spec 010 §Domain vocabulary — the stable persisted machine id of the Google
+/// Drive provider. It is not a label, an enum ordinal, a Dart type name or an
+/// OAuth client id, and Google rebranding must not change it.
+const googleDriveProviderId = 'google_drive';
+
 /// spec 010 decode rule 6: a persisted mapping whose required identity is
 /// missing or malformed. Deliberately carries nothing from the entry — no
 /// path, id or provider — so it can be surfaced and logged as-is.
@@ -32,7 +37,7 @@ class DatabaseSyncMapping extends Equatable {
 
   /// spec 010 decode rule 1: a version-1 mapping predates `providerId`, and
   /// every version-1 mapping was written by the Google Drive integration.
-  static const _v1DefaultProviderId = 'google_drive';
+  static const _v1DefaultProviderId = googleDriveProviderId;
 
   /// spec 014 FR-6: the registry identifier this mapping is keyed by.
   /// Nullable only because pre-keying constructions stamp it at upsert time.

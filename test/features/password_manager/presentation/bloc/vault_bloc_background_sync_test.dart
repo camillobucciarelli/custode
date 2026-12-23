@@ -568,6 +568,38 @@ void main() {
       bloc = _makeBloc(repo, kdbx);
     });
 
+    test('asks the mapped provider whether it is connected', () async {
+      repo
+        ..mapping = _testMapping.copyWith(providerId: 'dropbox')
+        ..isConnectedResult = false;
+
+      bloc.add(const BackgroundDriveSync());
+      await _waitUntil(() => bloc.state.isDriveLinked);
+
+      expect(repo.isConnectedProviderIds.toSet(), {'dropbox'});
+      expect(repo.syncNowCallCount, 0);
+    });
+
+    test(
+      'a mapping of an unsupported provider ends in the sync error',
+      () async {
+        const unsupported = CloudStorageException(
+          CloudStorageErrorCode.unsupportedProvider,
+        );
+        repo
+          ..mapping = _testMapping.copyWith(providerId: 'unknown_provider')
+          ..isConnectedError = unsupported
+          ..syncNowError = unsupported;
+
+        bloc.add(const BackgroundDriveSync());
+        await _waitUntil(
+          () => bloc.state.syncStatus == DatabaseSyncStatus.error,
+        );
+
+        expect(bloc.state.syncError, 'Unable to sync with Google Drive.');
+      },
+    );
+
     tearDown(() async => bloc.close());
 
     test(
@@ -1447,6 +1479,8 @@ class _FakeVaultKdbxService implements VaultKdbxService {
 class _FakeSyncRepo implements DatabaseSyncRepository {
   DatabaseSyncMapping? mapping;
   bool isConnectedResult = false;
+  Object? isConnectedError;
+  final List<String> isConnectedProviderIds = [];
   SyncNowResult syncResult = const SyncNowSuccess();
   int syncNowCallCount = 0;
   SyncConflict? lastShownConflict;
@@ -1458,7 +1492,12 @@ class _FakeSyncRepo implements DatabaseSyncRepository {
   Future<List<RemoteFile>> Function(String? query)? listRemoteFilesOverride;
 
   @override
-  Future<bool> isConnected() async => isConnectedResult;
+  Future<bool> isConnected({required String providerId}) async {
+    isConnectedProviderIds.add(providerId);
+    final error = isConnectedError;
+    if (error != null) throw error;
+    return isConnectedResult;
+  }
 
   @override
   Future<DatabaseSyncMapping?> getMapping(String path) async => mapping;
@@ -1487,7 +1526,7 @@ class _FakeSyncRepo implements DatabaseSyncRepository {
   Object? connectError;
 
   @override
-  Future<void> connect() async {
+  Future<void> connect({required String providerId}) async {
     final error = connectError;
     if (error != null) {
       throw error;
@@ -1495,7 +1534,7 @@ class _FakeSyncRepo implements DatabaseSyncRepository {
   }
 
   @override
-  Future<void> disconnect() async {}
+  Future<void> disconnect({required String providerId}) async {}
 
   @override
   Future<void> removeMapping(String p) async {}
@@ -1518,7 +1557,10 @@ class _FakeSyncRepo implements DatabaseSyncRepository {
   Future<void> setAutoSync(String p, bool e) async {}
 
   @override
-  Future<List<RemoteFile>> listRemoteFiles({String? query}) async {
+  Future<List<RemoteFile>> listRemoteFiles({
+    required String providerId,
+    String? query,
+  }) async {
     return listRemoteFilesOverride?.call(query) ?? [];
   }
 
@@ -1547,6 +1589,7 @@ class _FakeSyncRepo implements DatabaseSyncRepository {
   @override
   Future<DatabaseSyncMapping> linkDatabaseToRemote({
     required String databasePath,
+    required String providerId,
     String? remoteFileId,
     String? remoteFileName,
   }) async {
@@ -1563,8 +1606,9 @@ class _FakeSyncRepo implements DatabaseSyncRepository {
   }
 
   @override
-  Future<StorageAccountSummary> getConnectedAccount() async =>
-      const StorageAccountSummary(displayLabel: 'Google Drive account');
+  Future<StorageAccountSummary> getConnectedAccount({
+    required String providerId,
+  }) async => const StorageAccountSummary(displayLabel: 'Google Drive account');
 }
 
 class _StoredGoogleTokenDataSource implements GoogleTokenDataSource {

@@ -4,11 +4,20 @@ import 'dart:io';
 import 'in_memory_secure_data_source.dart';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:password_manager/core/utils/managed_storage_root.dart';
 import 'package:password_manager/features/password_manager/data/datasources/metadata_cipher.dart';
 import 'package:password_manager/features/password_manager/data/datasources/sync_metadata_data_source.dart';
+import 'package:password_manager/features/password_manager/data/services/cloud_storage_provider_lookup.dart';
+import 'package:password_manager/features/password_manager/data/services/database_sync_orchestrator.dart';
+import 'package:password_manager/features/password_manager/data/services/drive_auth_service.dart';
+import 'package:password_manager/features/password_manager/data/services/google_drive_api_service.dart';
+import 'package:password_manager/features/password_manager/data/services/google_drive_storage_provider.dart';
 import 'package:path/path.dart' as p;
+import 'package:password_manager/features/password_manager/domain/models/cloud_storage_error.dart';
 import 'package:password_manager/features/password_manager/domain/models/database_sync_mapping.dart';
+import 'package:password_manager/features/password_manager/domain/repositories/database_sync_repository.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:plugin_platform_interface/plugin_platform_interface.dart';
 
@@ -22,6 +31,16 @@ class _FakePathProvider extends PathProviderPlatform
 
   @override
   Future<String?> getApplicationSupportPath() async => basePath;
+}
+
+class _TokenOnlyAuth implements DriveAuthService {
+  @override
+  Future<String> getValidAccessToken({bool forceRefresh = false}) async =>
+      'token';
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      throw UnimplementedError('${invocation.memberName} not needed here');
 }
 
 void main() {
@@ -156,6 +175,130 @@ void main() {
         expect(again.autoSyncEnabled, isTrue);
       },
     );
+
+    // Issue #296 T012: files written by released versions, through the real
+    // store, lookup, orchestrator and Google adapter. Checksums are literals so
+    // that a change of algorithm cannot go unnoticed.
+    for (final version in [1, 2]) {
+      test('a v$version Google mapping loads, syncs and saves with identity, '
+          'baselines and settings intact', () async {
+        const baseline = 'e10adc3949ba59abbe56e057f20f883e'; // 123456
+        const edited = 'c33367701511b4f6020ec61ded352059'; // 654321
+        // Outside the documents root, so that the path is stored as it is.
+        final vaultDir = await Directory.systemTemp.createTemp('sync_vault_');
+        addTearDown(() => vaultDir.delete(recursive: true));
+        final vault = File(p.join(vaultDir.path, 'legacy.kdbx'));
+        await vault.writeAsString('123456');
+        final stored = {
+          ...v1,
+          'databasePath': vault.path,
+          'lastSyncedLocalChecksum': baseline,
+          'lastSyncedRemoteChecksum': baseline,
+        };
+        if (version == 2) {
+          stored
+            ..remove('driveFileId')
+            ..remove('driveFileName')
+            ..addAll({
+              'schemaVersion': 2,
+              'providerId': 'google_drive',
+              'remoteFileId': 'legacy-remote-id',
+              'remoteFileName': 'legacy.kdbx',
+            });
+        }
+        await store.writeString(mappingsFile, jsonEncode([stored]));
+        final rawBefore = await store.readString(mappingsFile);
+
+        var remote = '123456';
+        var online = false;
+        final requests = <String>[];
+        final auth = _TokenOnlyAuth();
+        final orchestrator = DatabaseSyncOrchestrator(
+          syncMetadataDataSource: SyncMetadataDataSourceImpl(
+            secureDataSource: secure,
+          ),
+          cloudStorageProviders: CloudStorageProviderLookup(
+            googleDrive: GoogleDriveStorageProvider(
+              authService: auth,
+              apiService: GoogleDriveApiService(
+                driveAuthService: auth,
+                httpClient: MockClient((request) async {
+                  requests.add('${request.method} ${request.url.path}');
+                  if (!online) return http.Response('', 503);
+                  if (request.method == 'PATCH') remote = request.body;
+                  return http.Response(
+                    jsonEncode({
+                      'id': 'legacy-remote-id',
+                      'name': 'legacy.kdbx',
+                      'md5Checksum': remote == '123456' ? baseline : edited,
+                      'modifiedTime': '2026-02-03T04:05:06.000Z',
+                    }),
+                    200,
+                  );
+                }),
+              ),
+            ),
+          ),
+          resolveDatabaseId: (_) async => 'db-1',
+        );
+        Future<Map<String, dynamic>> saved() async =>
+            (jsonDecode((await store.readString(mappingsFile))!) as List).single
+                as Map<String, dynamic>;
+
+        // Load, and a sync that fails: the file is not touched.
+        final loaded = (await orchestrator.getMapping(vault.path))!;
+        expect(loaded.providerId, 'google_drive');
+        expect(loaded.remoteFileId, 'legacy-remote-id');
+        expect(loaded.lastSyncedLocalChecksum, baseline);
+        expect(loaded.lastSyncedRemoteChecksum, baseline);
+        expect(loaded.autoSyncEnabled, isFalse);
+        expect(loaded.lastError, 'old error');
+        await expectLater(
+          orchestrator.syncNow(vault.path),
+          throwsA(isA<CloudStorageException>()),
+        );
+        expect(await store.readString(mappingsFile), rawBefore);
+
+        // Nothing changed on either side: the old baseline still matches, so
+        // there is no conflict and no transfer. A success clears the error.
+        online = true;
+        requests.clear();
+        expect(await orchestrator.syncNow(vault.path), isA<SyncNowSuccess>());
+        const file = '/drive/v3/files/legacy-remote-id';
+        expect(requests, ['GET $file']);
+        final unchanged = await saved();
+        final expected = {
+          'schemaVersion': 2,
+          'databaseId': 'db-1',
+          'databasePath': vault.path,
+          'providerId': 'google_drive',
+          'remoteFileId': 'legacy-remote-id',
+          'remoteFileName': 'legacy.kdbx',
+          'lastSyncedLocalChecksum': baseline,
+          'lastSyncedRemoteChecksum': baseline,
+          'lastSyncedRemoteModifiedTime': '2026-01-02T03:04:05.000Z',
+          'lastSyncAt': unchanged['lastSyncAt'],
+          'autoSyncEnabled': false,
+          'lastError': null,
+        };
+        expect(unchanged, expected);
+
+        // A local edit is uploaded over the same file, with MD5 baselines.
+        requests.clear();
+        await vault.writeAsString('654321');
+        expect(await orchestrator.syncNow(vault.path), isA<SyncNowSuccess>());
+        expect(requests, ['GET $file', 'PATCH /upload$file', 'GET $file']);
+        expect(remote, '654321');
+        final uploaded = await saved();
+        expect(uploaded, {
+          ...expected,
+          'lastSyncedLocalChecksum': edited,
+          'lastSyncedRemoteChecksum': edited,
+          'lastSyncedRemoteModifiedTime': '2026-02-03T04:05:06.000Z',
+          'lastSyncAt': uploaded['lastSyncAt'],
+        });
+      });
+    }
 
     test(
       'a malformed mapping fails closed: nothing dropped, nothing rewritten',

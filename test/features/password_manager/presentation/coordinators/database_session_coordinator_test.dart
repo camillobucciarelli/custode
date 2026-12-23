@@ -934,6 +934,41 @@ void main() {
       expect(registryRepository.records, hasLength(1));
     });
 
+    for (final (decision, sameFile) in [
+      (null, false),
+      (DatabaseDuplicateResolution.useExisting, true),
+      (DatabaseDuplicateResolution.replaceExisting, true),
+    ]) {
+      test('a downloaded database is linked to the provider it came from '
+          '(decision: $decision)', () async {
+        final existingPath = await _prepareDriveDuplicate(
+          tempDir,
+          registryRepository,
+          syncRepository,
+        );
+        syncRepository.mappings[existingPath] = syncRepository
+            .mappings[existingPath]!
+            .copyWith(providerId: 'dropbox');
+
+        var result = await coordinator.selectDriveDatabase(
+          remoteProviderId: 'dropbox',
+          remoteFileId: sameFile ? 'remote-id' : 'new-remote',
+          remoteFileName: 'remote.kdbx',
+        );
+        if (decision != null) {
+          result = await coordinator.resolveDuplicateDecision(
+            duplicatePrompt: result.duplicatePrompt!,
+            decision: decision,
+          );
+        }
+
+        expect(result.status, DatabaseSessionStatus.success);
+        final mapping = syncRepository.mappings[result.path]!;
+        expect(mapping.providerId, 'dropbox');
+        expect(mapping.remoteFileId, sameFile ? 'remote-id' : 'new-remote');
+      });
+    }
+
     test('Drive duplicate keepBoth preserves existing mapping', () async {
       final existingPath = await _prepareDriveDuplicate(
         tempDir,
@@ -2649,7 +2684,7 @@ class _FakeSyncRepository implements DatabaseSyncRepository {
   Object? connectError;
 
   @override
-  Future<void> connect() async {
+  Future<void> connect({required String providerId}) async {
     connectCalls += 1;
     connectionCalls.add('connect');
     final error = connectError;
@@ -2658,7 +2693,7 @@ class _FakeSyncRepository implements DatabaseSyncRepository {
   }
 
   @override
-  Future<void> disconnect() async {
+  Future<void> disconnect({required String providerId}) async {
     connectionCalls.add('disconnect');
     connected = false;
   }
@@ -2681,11 +2716,12 @@ class _FakeSyncRepository implements DatabaseSyncRepository {
       mappings.values.toList(growable: false);
 
   @override
-  Future<bool> isConnected() async => connected;
+  Future<bool> isConnected({required String providerId}) async => connected;
 
   @override
   Future<DatabaseSyncMapping> linkDatabaseToRemote({
     required String databasePath,
+    required String providerId,
     String? remoteFileId,
     String? remoteFileName,
   }) async {
@@ -2694,7 +2730,7 @@ class _FakeSyncRepository implements DatabaseSyncRepository {
     if (linkFailure != null) throw linkFailure;
     final mapping = DatabaseSyncMapping(
       databasePath: databasePath,
-      providerId: 'google_drive',
+      providerId: providerId,
       remoteFileId: remoteFileId ?? 'remote-id',
       remoteFileName: remoteFileName ?? 'remote.kdbx',
       lastSyncAt: null,
@@ -2705,7 +2741,10 @@ class _FakeSyncRepository implements DatabaseSyncRepository {
   }
 
   @override
-  Future<List<RemoteFile>> listRemoteFiles({String? query}) async {
+  Future<List<RemoteFile>> listRemoteFiles({
+    required String providerId,
+    String? query,
+  }) async {
     return remoteFiles;
   }
 
@@ -2786,8 +2825,9 @@ class _FakeSyncRepository implements DatabaseSyncRepository {
   }
 
   @override
-  Future<StorageAccountSummary> getConnectedAccount() async =>
-      const StorageAccountSummary(displayLabel: 'Google Drive account');
+  Future<StorageAccountSummary> getConnectedAccount({
+    required String providerId,
+  }) async => const StorageAccountSummary(displayLabel: 'Google Drive account');
 }
 
 enum _MappingMoveFailurePoint {

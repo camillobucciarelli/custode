@@ -93,6 +93,8 @@ const _presentationDriveAllowlist = <String>{
   '_prepareDriveDuplicate',
   '_pickExistingDriveFile',
   '_createNewDriveFile',
+  // Issue #296 T011: the provider id behind the Google Drive actions above.
+  'googleDriveProviderId',
 };
 
 /// Google *service* names may appear in a presentation TEST that wires the
@@ -177,21 +179,36 @@ void main() {
       for (final path in [_orchestrator, _syncMerge]) {
         final source = _read(path);
         expect(source, isNot(contains('package:crypto')), reason: path);
-        expect(source, contains('_provider.checksumOf('), reason: path);
+        expect(source, contains('provider.checksumOf('), reason: path);
       }
     });
 
-    test('T501: exactly one port, exactly one production implementation', () {
+    test('T501, issue #296 T011: exactly one port, implemented only by the '
+        'known providers', () {
       final ports = _filesUnder(
         'lib',
       ).where((f) => _read(f).contains('abstract class CloudStorageProvider'));
-      final impls = _filesUnder('lib').where(
-        (f) =>
-            RegExp(r'class \w+ implements CloudStorageProvider')
-                .hasMatch(_read(f)),
-      );
+      final impls = [
+        for (final f in _filesUnder('lib'))
+          for (final m in RegExp(
+            r'class (\w+)[^{]*\b(?:implements|extends|with)\b[^{]*\bCloudStorageProvider\b',
+          ).allMatches(_read(f)))
+            m.group(1),
+      ];
       expect(ports, hasLength(1));
-      expect(impls, hasLength(1));
+      // #296 T016 adds `DropboxStorageProvider`, and nothing else may.
+      expect(impls, ['GoogleDriveStorageProvider']);
+    });
+
+    test('issue #296 T011: only the lookup picks a provider', () {
+      // A provider injected directly would serve every mapping, whatever its
+      // provider id says.
+      final offenders = _filesUnder('lib').where(
+        (f) => RegExp(
+          r'CloudStorageProvider cloudStorageProvider|<CloudStorageProvider>\(',
+        ).hasMatch(_read(f)),
+      );
+      expect(offenders, isEmpty);
     });
 
     test('T601b: banned identifiers have zero references in lib and test', () {

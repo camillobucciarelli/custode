@@ -350,9 +350,9 @@ class _SpyDatabaseSyncRepository extends FakeDatabaseSyncRepository {
   int connectCallCount = 0;
 
   @override
-  Future<void> connect() async {
+  Future<void> connect({required String providerId}) async {
     connectCallCount += 1;
-    await super.connect();
+    await super.connect(providerId: providerId);
   }
 }
 
@@ -366,6 +366,7 @@ class _SlowLinkDatabaseSyncRepository extends FakeDatabaseSyncRepository {
   @override
   Future<DatabaseSyncMapping> linkDatabaseToRemote({
     required String databasePath,
+    required String providerId,
     String? remoteFileId,
     String? remoteFileName,
   }) async {
@@ -373,6 +374,7 @@ class _SlowLinkDatabaseSyncRepository extends FakeDatabaseSyncRepository {
     await gate.future;
     return super.linkDatabaseToRemote(
       databasePath: databasePath,
+      providerId: providerId,
       remoteFileId: remoteFileId,
       remoteFileName: remoteFileName,
     );

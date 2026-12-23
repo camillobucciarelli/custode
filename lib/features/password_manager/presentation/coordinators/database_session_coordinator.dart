@@ -47,6 +47,7 @@ class DatabaseDuplicatePrompt {
     this.matchType = DatabaseDuplicateMatchType.none,
     this.canReplaceExisting = true,
     this.stagedImport,
+    this.remoteProviderId,
   });
 
   final DatabaseImportResult imported;
@@ -61,6 +62,9 @@ class DatabaseDuplicatePrompt {
   /// a path that is mapped to a remote file (spec 025 D11).
   final bool canReplaceExisting;
   final StagedDatabaseImport? stagedImport;
+
+  /// The provider [stagedImport] was downloaded from; null for a local file.
+  final String? remoteProviderId;
 }
 
 /// C-1: replaces the former `List<String> recentDatabasePaths` with typed
@@ -549,8 +553,10 @@ class DatabaseSessionCoordinator {
   /// C-2: Drive files for the picker plus the connected account summary
   /// (mobile email, or the exact desktop fallback).
   Future<RemoteFileSelectionData> getRemoteFileSelectionData() async {
-    if (!await databaseSyncRepository.isConnected()) {
-      await databaseSyncRepository.connect();
+    if (!await databaseSyncRepository.isConnected(
+      providerId: googleDriveProviderId,
+    )) {
+      await databaseSyncRepository.connect(providerId: googleDriveProviderId);
     }
     return _loadRemoteFileSelectionData();
   }
@@ -561,7 +567,7 @@ class DatabaseSessionCoordinator {
   /// just reproduces the same failure. Connecting unconditionally re-requests
   /// the scope interactively.
   Future<RemoteFileSelectionData> reconnectRemoteFileSelectionData() async {
-    await databaseSyncRepository.connect();
+    await databaseSyncRepository.connect(providerId: googleDriveProviderId);
     return _loadRemoteFileSelectionData();
   }
 
@@ -571,18 +577,22 @@ class DatabaseSessionCoordinator {
   /// untouched; a database linked under the previous account surfaces the
   /// reconnect-required state at its next sync.
   Future<RemoteFileSelectionData> switchRemoteAccount() async {
-    await databaseSyncRepository.disconnect();
+    await databaseSyncRepository.disconnect(providerId: googleDriveProviderId);
     // The list's cached account is the one just signed out of.
     _listRemoteAccount = null;
-    await databaseSyncRepository.connect();
+    await databaseSyncRepository.connect(providerId: googleDriveProviderId);
     final data = await _loadRemoteFileSelectionData();
     _listRemoteAccount = data.account;
     return data;
   }
 
   Future<RemoteFileSelectionData> _loadRemoteFileSelectionData() async {
-    final files = await databaseSyncRepository.listRemoteFiles();
-    final account = await databaseSyncRepository.getConnectedAccount();
+    final files = await databaseSyncRepository.listRemoteFiles(
+      providerId: googleDriveProviderId,
+    );
+    final account = await databaseSyncRepository.getConnectedAccount(
+      providerId: googleDriveProviderId,
+    );
     return RemoteFileSelectionData(files: files, account: account);
   }
 
@@ -648,14 +658,19 @@ class DatabaseSessionCoordinator {
           matchType: dedup.matchType,
           canReplaceExisting: canReplaceExisting,
           stagedImport: staged,
+          remoteProviderId: remoteProviderId,
         ),
       );
     }
-    return _commitStagedImport(staged: staged);
+    return _commitStagedImport(
+      staged: staged,
+      remoteProviderId: remoteProviderId,
+    );
   }
 
   Future<DatabaseSelectionSessionResult> _commitStagedImport({
     required StagedDatabaseImport staged,
+    required String? remoteProviderId,
     DatabaseDuplicateResolution? decision,
     DatabaseRecord? duplicateRecord,
     DatabaseDuplicateMatchType matchType = DatabaseDuplicateMatchType.none,
@@ -681,10 +696,11 @@ class DatabaseSessionCoordinator {
         final items = await _loadSelectionItems();
         // A name-only match is a different file: "open the existing one"
         // must not re-point its sync mapping at this remote file.
-        if (staged.imported.sourceType == DatabaseSourceType.drive &&
+        if (remoteProviderId != null &&
             matchType != DatabaseDuplicateMatchType.name) {
           await linkDatabaseToRemote(
             databasePath: duplicateRecord.canonicalPath,
+            providerId: remoteProviderId,
             remoteFileId: staged.imported.sourceRef,
           );
         }
@@ -775,9 +791,10 @@ class DatabaseSessionCoordinator {
       await databaseRegistryRepository.setActive(recordToSave.databaseId);
       await _clearSessionCredentials();
       final items = await _loadSelectionItems();
-      if (staged.imported.sourceType == DatabaseSourceType.drive) {
+      if (remoteProviderId != null) {
         await linkDatabaseToRemote(
           databasePath: recordToSave.canonicalPath,
+          providerId: remoteProviderId,
           remoteFileId: staged.imported.sourceRef,
         );
       }
@@ -984,6 +1001,7 @@ class DatabaseSessionCoordinator {
         try {
           final mapping = await linkDatabaseToRemote(
             databasePath: result.path!,
+            providerId: googleDriveProviderId,
             remoteFileName: _withKdbxExtension(imported.fileName),
           );
           await databaseRegistryRepository.upsert(
@@ -1157,7 +1175,9 @@ class DatabaseSessionCoordinator {
       displayName: record?.displayName,
       databaseId: record?.databaseId,
       isRemoteLinked: mapping != null,
-      remoteAccount: mapping == null ? null : await connectedAccountOrNull(),
+      remoteAccount: mapping == null
+          ? null
+          : await connectedAccountOrNull(providerId: mapping.providerId),
       fileMissing: fileMissing,
       kdf: fileMissing
           ? null
@@ -1185,12 +1205,16 @@ class DatabaseSessionCoordinator {
   }
 
   /// Never calls `connect()`: showing a source label must not open a sign-in.
-  Future<StorageAccountSummary?> connectedAccountOrNull() async {
+  Future<StorageAccountSummary?> connectedAccountOrNull({
+    String providerId = googleDriveProviderId,
+  }) async {
     try {
-      if (!await databaseSyncRepository.isConnected()) {
+      if (!await databaseSyncRepository.isConnected(providerId: providerId)) {
         return null;
       }
-      return await databaseSyncRepository.getConnectedAccount();
+      return await databaseSyncRepository.getConnectedAccount(
+        providerId: providerId,
+      );
     } catch (_) {
       return null;
     }
@@ -1201,7 +1225,7 @@ class DatabaseSessionCoordinator {
   /// fails, so the caller keeps the source unselected.
   Future<StorageAccountSummary?> connectRemoteAccount() async {
     try {
-      await databaseSyncRepository.connect();
+      await databaseSyncRepository.connect(providerId: googleDriveProviderId);
     } catch (_) {
       return null;
     }
@@ -1633,6 +1657,7 @@ class DatabaseSessionCoordinator {
     if (stagedImport != null) {
       return _commitStagedImport(
         staged: stagedImport,
+        remoteProviderId: duplicatePrompt.remoteProviderId,
         // A replace the prompt did not allow mutates nothing (spec 025 D11).
         decision:
             decision == DatabaseDuplicateResolution.replaceExisting &&

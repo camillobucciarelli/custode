@@ -1,3 +1,4 @@
+import '../../domain/models/database_sync_mapping.dart';
 import '../../domain/repositories/database_sync_repository.dart';
 import '../bloc/vault/vault_bloc.dart';
 import '../bloc/vault/vault_event.dart';
@@ -46,11 +47,15 @@ class GoogleDriveReconnectCoordinator {
     }
 
     late final Future<void> operation;
-    operation = Future.sync(databaseSyncRepository.connect).whenComplete(() {
-      if (identical(_authInFlight, operation)) {
-        _authInFlight = null;
-      }
-    });
+    operation =
+        Future.sync(
+          () =>
+              databaseSyncRepository.connect(providerId: googleDriveProviderId),
+        ).whenComplete(() {
+          if (identical(_authInFlight, operation)) {
+            _authInFlight = null;
+          }
+        });
     _authInFlight = operation;
     return operation;
   }
@@ -90,6 +95,7 @@ class GoogleDriveReconnectCoordinator {
     if (continuation == GoogleDriveReconnectContinuation.reloadRemoteFiles) {
       try {
         final files = await databaseSyncRepository.listRemoteFiles(
+          providerId: googleDriveProviderId,
           query: remoteFilesQuery,
         );
         if (!isOwnerActive() || bloc.isClosed) {

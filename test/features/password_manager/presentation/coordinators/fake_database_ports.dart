@@ -345,13 +345,13 @@ class FakeDatabaseSyncRepository implements DatabaseSyncRepository {
   );
 
   @override
-  Future<void> connect() async {
+  Future<void> connect({required String providerId}) async {
     connectCalls += 1;
     connected = true;
   }
 
   @override
-  Future<void> disconnect() async {
+  Future<void> disconnect({required String providerId}) async {
     connected = false;
   }
 
@@ -383,17 +383,18 @@ class FakeDatabaseSyncRepository implements DatabaseSyncRepository {
   }
 
   @override
-  Future<bool> isConnected() async => connected;
+  Future<bool> isConnected({required String providerId}) async => connected;
 
   @override
   Future<DatabaseSyncMapping> linkDatabaseToRemote({
     required String databasePath,
+    required String providerId,
     String? remoteFileId,
     String? remoteFileName,
   }) async {
     final mapping = DatabaseSyncMapping(
       databasePath: databasePath,
-      providerId: 'google_drive',
+      providerId: providerId,
       remoteFileId: remoteFileId ?? 'remote-id',
       remoteFileName: remoteFileName ?? 'remote.kdbx',
       autoSyncEnabled: true,
@@ -403,8 +404,10 @@ class FakeDatabaseSyncRepository implements DatabaseSyncRepository {
   }
 
   @override
-  Future<List<RemoteFile>> listRemoteFiles({String? query}) async =>
-      remoteFiles;
+  Future<List<RemoteFile>> listRemoteFiles({
+    required String providerId,
+    String? query,
+  }) async => remoteFiles;
 
   @override
   Future<DatabaseSyncMappingPathMove> moveMappingPath({
@@ -466,7 +469,9 @@ class FakeDatabaseSyncRepository implements DatabaseSyncRepository {
   Object? accountError;
 
   @override
-  Future<StorageAccountSummary> getConnectedAccount() async {
+  Future<StorageAccountSummary> getConnectedAccount({
+    required String providerId,
+  }) async {
     final error = accountError;
     if (error != null) throw error;
     return account;

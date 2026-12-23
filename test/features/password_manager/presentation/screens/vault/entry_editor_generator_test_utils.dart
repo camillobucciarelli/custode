@@ -257,7 +257,7 @@ class _FakeVaultKdbxService implements VaultKdbxService {
 
 class _FakeDatabaseSyncRepository implements DatabaseSyncRepository {
   @override
-  Future<bool> isConnected() async => false;
+  Future<bool> isConnected({required String providerId}) async => false;
 
   @override
   Future<DatabaseSyncMapping?> getMapping(String path) async => null;

@@ -5,7 +5,9 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:password_manager/features/password_manager/data/datasources/sync_metadata_data_source.dart';
 import 'package:password_manager/features/password_manager/data/repositories/database_sync_repository_impl.dart';
+import 'package:password_manager/features/password_manager/data/services/cloud_storage_provider_lookup.dart';
 import 'package:password_manager/features/password_manager/data/services/database_sync_orchestrator.dart';
+import 'package:password_manager/features/password_manager/domain/models/cloud_storage_error.dart';
 import 'package:password_manager/features/password_manager/domain/models/database_sync_mapping.dart';
 import 'package:password_manager/features/password_manager/domain/models/remote_file.dart';
 import 'package:password_manager/features/password_manager/domain/models/storage_account_summary.dart';
@@ -16,46 +18,105 @@ import 'package:password_manager/features/password_manager/domain/repositories/c
 // reaches the same provider only for remote bytes/metadata).
 void main() {
   late _CountingProvider provider;
+  late _CountingProvider dropbox;
   late _InMemoryMetadata metadata;
   late DatabaseSyncRepositoryImpl repository;
 
   setUp(() {
-    provider = _CountingProvider();
+    provider = _CountingProvider('google_drive');
+    dropbox = _CountingProvider('dropbox');
+    final providers = CloudStorageProviderLookup(
+      googleDrive: provider,
+      dropbox: dropbox,
+    );
     metadata = _InMemoryMetadata();
     repository = DatabaseSyncRepositoryImpl(
-      cloudStorageProvider: provider,
+      cloudStorageProviders: providers,
       databaseSyncOrchestrator: DatabaseSyncOrchestrator(
         syncMetadataDataSource: metadata,
-        cloudStorageProvider: provider,
+        cloudStorageProviders: providers,
         resolveDatabaseId: (path) async => path,
       ),
     );
   });
 
-  test('connection and account go straight to the provider', () async {
-    await repository.connect();
-    await repository.disconnect();
-    expect(await repository.isConnected(), isTrue);
-    expect(
-      await repository.getConnectedAccount(),
-      const StorageAccountSummary(displayLabel: 'acct'),
-    );
-    expect(provider.calls, ['connect', 'disconnect', 'isConnected', 'account']);
-  });
+  // Each provider is asked about itself only.
+  for (final id in ['google_drive', 'dropbox']) {
+    test('$id: connection, account, list and download reach that provider '
+        'alone', () async {
+      final (chosen, other) = id == 'dropbox'
+          ? (dropbox, provider)
+          : (provider, dropbox);
 
-  test('listing and download route through the orchestrator', () async {
-    expect(await repository.listRemoteFiles(query: 'q'), [provider.file]);
-    expect(
-      await repository.downloadRemoteFile(
-        'r1',
-        providerId: provider.providerId,
+      await repository.connect(providerId: id);
+      await repository.disconnect(providerId: id);
+      expect(await repository.isConnected(providerId: id), isTrue);
+      expect(
+        await repository.getConnectedAccount(providerId: id),
+        StorageAccountSummary(displayLabel: id),
+      );
+      expect(await repository.listRemoteFiles(providerId: id, query: 'q'), [
+        chosen.file,
+      ]);
+      expect(
+        await repository.downloadRemoteFile('r1', providerId: id),
+        Uint8List.fromList([7]),
+      );
+
+      expect(chosen.calls, [
+        'connect',
+        'disconnect',
+        'isConnected',
+        'account',
+        'list:q',
+        'download:r1',
+      ]);
+      expect(other.calls, isEmpty);
+    });
+  }
+
+  test('an unknown provider id is refused before any provider is asked or '
+      'anything is written', () async {
+    final dir = await Directory.systemTemp.createTemp('sync_repo_impl_');
+    addTearDown(() => dir.delete(recursive: true));
+    final db = File('${dir.path}/vault.kdbx')..writeAsBytesSync([1, 2, 3]);
+    const id = 'unknown_provider';
+
+    for (final call in <Future<void> Function()>[
+      () => repository.connect(providerId: id),
+      () => repository.disconnect(providerId: id),
+      () => repository.isConnected(providerId: id),
+      () => repository.getConnectedAccount(providerId: id),
+      () => repository.listRemoteFiles(providerId: id),
+      () => repository.downloadRemoteFile('r1', providerId: id),
+      () => repository.linkDatabaseToRemote(
+        databasePath: db.path,
+        providerId: id,
+        remoteFileId: 'r1',
       ),
-      Uint8List.fromList([7]),
-    );
-    expect(provider.calls, ['list:q', 'download:r1']);
+      () => repository.linkDatabaseToRemote(
+        databasePath: db.path,
+        providerId: id,
+      ),
+    ]) {
+      await expectLater(
+        call(),
+        throwsA(
+          isA<CloudStorageException>().having(
+            (e) => e.code,
+            'code',
+            CloudStorageErrorCode.unsupportedProvider,
+          ),
+        ),
+      );
+    }
+
+    expect([...provider.calls, ...dropbox.calls], isEmpty);
+    expect(await metadata.getMapping(db.path), isNull);
+    expect(dir.listSync(), hasLength(1));
   });
 
-  test('link persists a mapping carrying the injected provider id', () async {
+  test('link persists a mapping carrying the chosen provider id', () async {
     final dir = await Directory.systemTemp.createTemp('sync_repo_impl_');
     addTearDown(() => dir.delete(recursive: true));
     final db = File('${dir.path}/vault.kdbx')
@@ -63,13 +124,15 @@ void main() {
 
     final mapping = await repository.linkDatabaseToRemote(
       databasePath: db.path,
+      providerId: 'dropbox',
       remoteFileId: 'r1',
     );
 
-    expect(mapping.providerId, provider.providerId);
+    expect(mapping.providerId, 'dropbox');
     expect(mapping.remoteFileId, 'r1');
     expect(await metadata.getMapping(db.path), isNotNull);
-    expect(provider.calls, ['metadata:r1']);
+    expect(dropbox.calls, ['metadata:r1']);
+    expect(provider.calls, isEmpty);
   });
 
   test('syncNow on an unlinked path fails in the orchestrator', () async {
@@ -79,15 +142,17 @@ void main() {
 }
 
 class _CountingProvider implements CloudStorageProvider {
+  _CountingProvider(this.providerId);
+
   final calls = <String>[];
-  final file = const RemoteFile(
-    providerId: 'google_drive',
+  late final file = RemoteFile(
+    providerId: providerId,
     id: 'r1',
     name: 'vault.kdbx',
   );
 
   @override
-  String get providerId => 'google_drive';
+  final String providerId;
 
   @override
   String checksumOf(Uint8List bytes) => md5.convert(bytes).toString();
@@ -107,7 +172,7 @@ class _CountingProvider implements CloudStorageProvider {
   @override
   Future<StorageAccountSummary> getConnectedAccount() async {
     calls.add('account');
-    return const StorageAccountSummary(displayLabel: 'acct');
+    return StorageAccountSummary(displayLabel: providerId);
   }
 
   @override
@@ -135,6 +200,7 @@ class _CountingProvider implements CloudStorageProvider {
   Future<RemoteFile> updateFile({
     required String remoteFileId,
     required Uint8List bytes,
+    String? expectedRevision,
   }) async {
     calls.add('update:$remoteFileId');
     return file;

@@ -383,7 +383,7 @@ class _FakeSyncRepo implements DatabaseSyncRepository {
   SyncNowResult syncResult = const SyncNowSuccess();
 
   @override
-  Future<bool> isConnected() async => connected;
+  Future<bool> isConnected({required String providerId}) async => connected;
 
   @override
   Future<DatabaseSyncMapping?> getMapping(String path) async => mapping;
@@ -399,11 +399,15 @@ class _FakeSyncRepo implements DatabaseSyncRepository {
   }
 
   @override
-  Future<StorageAccountSummary> getConnectedAccount() async =>
-      const StorageAccountSummary(displayLabel: 'Google Drive account');
+  Future<StorageAccountSummary> getConnectedAccount({
+    required String providerId,
+  }) async => const StorageAccountSummary(displayLabel: 'Google Drive account');
 
   @override
-  Future<List<RemoteFile>> listRemoteFiles({String? query}) async => [];
+  Future<List<RemoteFile>> listRemoteFiles({
+    required String providerId,
+    String? query,
+  }) async => [];
 
   @override
   Future<Uint8List> downloadRemoteFile(

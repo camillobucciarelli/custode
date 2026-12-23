@@ -8,6 +8,9 @@ import 'package:equatable/equatable.dart';
 /// [contentChecksum] is opaque and comparable only to the same provider's
 /// `CloudStorageProvider.checksumOf`; a provider that cannot supply it returns
 /// `null` and sync falls back to downloading and hashing the bytes.
+/// [revision] is opaque too: the version a conditional
+/// `CloudStorageProvider.updateFile` may replace. `null` when the provider has
+/// no conditional writes.
 class RemoteFile extends Equatable {
   const RemoteFile({
     required this.providerId,
@@ -16,6 +19,7 @@ class RemoteFile extends Equatable {
     this.modifiedTime,
     this.contentChecksum,
     this.size,
+    this.revision,
   });
 
   final String providerId;
@@ -26,6 +30,7 @@ class RemoteFile extends Equatable {
 
   /// Size in bytes when the provider reports it.
   final int? size;
+  final String? revision;
 
   @override
   List<Object?> get props => [
@@ -35,5 +40,6 @@ class RemoteFile extends Equatable {
     modifiedTime,
     contentChecksum,
     size,
+    revision,
   ];
 }

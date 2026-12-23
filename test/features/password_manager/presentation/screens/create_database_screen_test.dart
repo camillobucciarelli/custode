@@ -522,5 +522,6 @@ class _EventRecorder extends BlocObserver {
 
 class _RefusingSyncRepository extends FakeDatabaseSyncRepository {
   @override
-  Future<void> connect() async => throw Exception('cancelled');
+  Future<void> connect({required String providerId}) async =>
+      throw Exception('cancelled');
 }

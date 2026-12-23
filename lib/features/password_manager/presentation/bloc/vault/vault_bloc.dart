@@ -13,6 +13,7 @@ import '../../../data/services/vault_csv_import_service.dart';
 import '../../../data/services/vault_duplicate_service.dart';
 import '../../../data/services/vault_kdbx_service.dart';
 import '../../../domain/models/cloud_storage_error.dart';
+import '../../../domain/models/database_sync_mapping.dart';
 import '../../../domain/models/database_sync_status.dart';
 import '../../../domain/models/sync_conflict.dart';
 import '../../../domain/models/sync_merge_models.dart';
@@ -2461,7 +2462,7 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
       ),
     );
     try {
-      await databaseSyncRepository.connect();
+      await databaseSyncRepository.connect(providerId: googleDriveProviderId);
       await _refreshSyncState(emit);
       _safeEmit(
         emit,
@@ -2547,8 +2548,8 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
     Emitter<VaultState> emit,
   ) async {
     // Silently refresh Drive state without touching syncStatus (no UI flash).
-    final connected = await databaseSyncRepository.isConnected();
     final mapping = await databaseSyncRepository.getMapping(state.databasePath);
+    final connected = await _isProviderConnected(mapping);
     _safeEmit(
       emit,
       state.copyWith(
@@ -2608,7 +2609,9 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
       ),
     );
     try {
-      await databaseSyncRepository.disconnect();
+      await databaseSyncRepository.disconnect(
+        providerId: googleDriveProviderId,
+      );
       _safeEmit(
         emit,
         state.copyWith(
@@ -2666,6 +2669,7 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
     try {
       final mapping = await linkDatabaseToRemote(
         databasePath: state.databasePath,
+        providerId: googleDriveProviderId,
         remoteFileId: event.remoteFileId,
         remoteFileName: event.remoteFileName,
       );
@@ -2813,6 +2817,7 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
     );
     try {
       final files = await databaseSyncRepository.listRemoteFiles(
+        providerId: googleDriveProviderId,
         query: event.query,
       );
       _safeEmit(
@@ -2927,9 +2932,24 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
   static String _withoutExceptionPrefix(Object error) =>
       error.toString().replaceFirst(RegExp(r'^Exception:\s*'), '');
 
+  /// Whether the provider that owns [mapping] is connected. Without a mapping
+  /// that is Google Drive, the only provider the screens offer.
+  Future<bool> _isProviderConnected(DatabaseSyncMapping? mapping) async {
+    try {
+      return await databaseSyncRepository.isConnected(
+        providerId: mapping?.providerId ?? googleDriveProviderId,
+      );
+    } on CloudStorageException catch (error) {
+      if (error.code != CloudStorageErrorCode.unsupportedProvider) rethrow;
+      // Not a disconnected account: signing in cannot help. The sync that
+      // follows refuses the mapping, and that error is what the user sees.
+      return true;
+    }
+  }
+
   Future<void> _refreshSyncState(Emitter<VaultState> emit) async {
-    final connected = await databaseSyncRepository.isConnected();
     final mapping = await databaseSyncRepository.getMapping(state.databasePath);
+    final connected = await _isProviderConnected(mapping);
     _safeEmit(
       emit,
       state.copyWith(
