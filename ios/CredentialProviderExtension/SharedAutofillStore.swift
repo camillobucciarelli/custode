@@ -569,7 +569,7 @@ final class SharedAutofillStore {
     databaseId: String?,
     completion: @escaping (Result<AutofillClearOutcome, Error>) -> Void
   ) {
-    wipeLegacyPlaintextArtifacts(reason: "clear")
+    let legacyFilesCleared = wipeLegacyPlaintextArtifacts(reason: "clear")
 
     let pendingAssociationsCleared = clearPendingAssociationsBestEffort()
 
@@ -589,24 +589,22 @@ final class SharedAutofillStore {
       return
     }
 
-    do {
-      try removeCacheFiles()
-      let keyCleared = deleteKeyBestEffort()
-      replaceCredentialIdentities([]) { identitySynced, warning in
-        var warnings: [String] = []
-        if !pendingAssociationsCleared { warnings.append("pending_associations_not_cleared") }
-        if !keyCleared { warnings.append("keychain_key_not_cleared") }
-        if let warning { warnings.append(warning) }
-        completion(.success(AutofillClearOutcome(
-          cleared: true,
-          identityStoreCleared: identitySynced,
-          keychainKeyCleared: keyCleared,
-          warnings: warnings
-        )))
-      }
-    } catch {
-      storeLog.error("clearCredentials failed error=\(String(describing: type(of: error)), privacy: .public)")
-      completion(.failure(error))
+    // Every step runs even if an earlier one fails; `cleared` is true only when
+    // no file with sites, usernames or credentials is left.
+    let cacheFilesCleared = removeCacheFilesBestEffort() && legacyFilesCleared
+    let keyCleared = deleteKeyBestEffort()
+    replaceCredentialIdentities([]) { identitySynced, warning in
+      var warnings: [String] = []
+      if !pendingAssociationsCleared { warnings.append("pending_associations_not_cleared") }
+      if !cacheFilesCleared { warnings.append("cache_files_not_cleared") }
+      if !keyCleared { warnings.append("keychain_key_not_cleared") }
+      if let warning { warnings.append(warning) }
+      completion(.success(AutofillClearOutcome(
+        cleared: cacheFilesCleared && pendingAssociationsCleared,
+        identityStoreCleared: identitySynced,
+        keychainKeyCleared: keyCleared,
+        warnings: warnings
+      )))
     }
   }
 
@@ -799,12 +797,15 @@ final class SharedAutofillStore {
     return (sorted, sorted.first?.id)
   }
 
-  func wipeLegacyPlaintextArtifacts(reason: String) {
+  /// True when no v1 plaintext file is left.
+  @discardableResult
+  func wipeLegacyPlaintextArtifacts(reason: String) -> Bool {
     guard let containerURL = SharedAutofillPaths.containerURL() else {
       storeLog.error("legacy cleanup skipped: App Group not accessible reason=\(reason, privacy: .public)")
-      return
+      return false
     }
 
+    var allRemoved = true
     for fileName in SharedAutofillPaths.legacyPlaintextFileNames {
       let url = containerURL.appendingPathComponent(fileName)
       guard FileManager.default.fileExists(atPath: url.path) else { continue }
@@ -812,6 +813,7 @@ final class SharedAutofillStore {
         try FileManager.default.removeItem(at: url)
         storeLog.info("legacy plaintext file removed name=\(fileName, privacy: .public) reason=\(reason, privacy: .public)")
       } catch {
+        allRemoved = false
         storeLog.error("legacy plaintext removal failed name=\(fileName, privacy: .public) error=\(String(describing: type(of: error)), privacy: .public)")
       }
     }
@@ -821,6 +823,7 @@ final class SharedAutofillStore {
         defaults.removeObject(forKey: key)
       }
     }
+    return allRemoved
   }
 
   // MARK: - Publish pipeline
@@ -1057,14 +1060,41 @@ final class SharedAutofillStore {
     _ identities: [ASCredentialIdentity],
     completion: @escaping (Bool, String?) -> Void
   ) {
-    ASCredentialIdentityStore.shared.replaceCredentialIdentities(identities) { success, error in
-      if success {
-        storeLog.info("identity store replaced count=\(identities.count, privacy: .public)")
-        completion(true, nil)
-      } else {
-        storeLog.error("identity store replace failed count=\(identities.count, privacy: .public) error=\(String(describing: error.map { type(of: $0) }), privacy: .public)")
-        completion(false, "identity_store_sync_failed")
+    Self.answerOnce(within: 10, operation: { answer in
+      ASCredentialIdentityStore.shared.replaceCredentialIdentities(identities) { success, error in
+        if success {
+          storeLog.info("identity store replaced count=\(identities.count, privacy: .public)")
+        } else {
+          storeLog.error("identity store replace failed count=\(identities.count, privacy: .public) error=\(String(describing: error.map { type(of: $0) }), privacy: .public)")
+        }
+        answer(success)
       }
+    }, completion: { success in
+      completion(success, success ? nil : "identity_store_sync_failed")
+    })
+  }
+
+  /// Calls `completion` exactly once, on the main queue: with the operation's
+  /// first answer, or with false after `timeout`. Needed because the framework
+  /// drops its completion when the system helper is unreachable (NSCocoaError
+  /// 4099), which would leave vault lock and close waiting forever.
+  static func answerOnce(
+    within timeout: TimeInterval,
+    operation: (@escaping (Bool) -> Void) -> Void,
+    completion: @escaping (Bool) -> Void
+  ) {
+    var finished = false  // Main queue only.
+    let finish: (Bool) -> Void = { success in
+      guard !finished else { return }
+      finished = true
+      completion(success)
+    }
+    DispatchQueue.main.asyncAfter(deadline: .now() + timeout) {
+      if !finished { storeLog.error("identity store gave no answer before the deadline") }
+      finish(false)
+    }
+    operation { success in
+      DispatchQueue.main.async { finish(success) }
     }
   }
 
@@ -1196,23 +1226,33 @@ final class SharedAutofillStore {
 #endif
   }
 
+  /// Attempts both files, then throws the first failure.
   private func removeCacheFiles() throws {
     guard let metadataURL = SharedAutofillPaths.metadataURL(),
           let encryptedURL = SharedAutofillPaths.encryptedCacheURL() else {
       throw SharedAutofillStoreError.appGroupUnavailable
     }
 
+    var firstError: Error?
     for url in [metadataURL, encryptedURL] {
       guard FileManager.default.fileExists(atPath: url.path) else { continue }
-      try FileManager.default.removeItem(at: url)
+      do {
+        try FileManager.default.removeItem(at: url)
+      } catch {
+        firstError = firstError ?? error
+      }
     }
+    if let firstError { throw firstError }
   }
 
-  private func removeCacheFilesBestEffort() {
+  @discardableResult
+  private func removeCacheFilesBestEffort() -> Bool {
     do {
       try removeCacheFiles()
+      return true
     } catch {
       storeLog.error("removeCacheFilesBestEffort failed error=\(String(describing: type(of: error)), privacy: .public)")
+      return false
     }
   }
 
