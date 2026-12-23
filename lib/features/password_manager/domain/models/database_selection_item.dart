@@ -49,7 +49,7 @@ class DatabaseSelectionItem extends Equatable {
   final String? lastSyncError;
 
   /// Cipher and KDF from the outer header. Null when the file is missing,
-  /// unreadable, not a KDBX file, or on web.
+  /// unreadable or not a KDBX file.
   final VaultEncryption? encryption;
 
   DatabaseSelectionItem copyWith({

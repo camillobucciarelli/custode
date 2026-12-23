@@ -1,9 +1,11 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:kdbx/kdbx.dart';
 import 'package:password_manager/features/password_manager/data/services/database_import_service.dart';
 import 'package:password_manager/features/password_manager/domain/models/vault_encryption.dart';
-import 'package:password_manager/features/password_manager/domain/usecases/create_database_download_usecase.dart';
+import 'package:password_manager/features/password_manager/domain/usecases/vault_credentials.dart';
+import 'package:password_manager/features/password_manager/domain/usecases/vault_encryption_kdbx.dart';
 import 'package:password_manager/features/password_manager/domain/usecases/validate_database_usecase.dart';
 import 'package:path/path.dart' as p;
 
@@ -25,20 +27,23 @@ void main() {
   });
 
   test('reads cipher, KDF and cost of a real vault', () async {
-    final created = await const CreateDatabaseDownloadUseCase()(
-      const CreateDatabaseDownloadRequest(
-        password: 'kv-test-only-not-a-real-password',
-        encryption: VaultEncryption(
-          cipher: VaultCipher.twofish,
-          kdf: VaultKdf.argon2d,
-          iterations: 1,
-          memoryBytes: 64 * 1024,
-          parallelism: 1,
-        ),
-      ),
-    );
+    final createdBytes = await KdbxFormat()
+        .create(
+          composeVaultCredentials(password: 'kv-test-only-not-a-real-password'),
+          'New Database',
+          header: kdbxHeaderFor(
+            const VaultEncryption(
+              cipher: VaultCipher.twofish,
+              kdf: VaultKdf.argon2d,
+              iterations: 1,
+              memoryBytes: 64 * 1024,
+              parallelism: 1,
+            ),
+          ),
+        )
+        .save();
     final path = p.join(tempDir.path, 'vault.kdbx');
-    await File(path).writeAsBytes(created.databaseBytes);
+    await File(path).writeAsBytes(createdBytes);
 
     expect(
       await service.readEncryption(path),

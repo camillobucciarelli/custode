@@ -21,7 +21,8 @@ import 'package:kdbx/src/kdbx_object.dart' show KdbxObjectInternal;
 // ignore: implementation_imports
 import 'package:kdbx/src/kdbx_xml.dart' show KdbxColor;
 import 'package:password_manager/features/password_manager/domain/models/vault_encryption.dart';
-import 'package:password_manager/features/password_manager/domain/usecases/create_database_download_usecase.dart';
+import 'package:password_manager/features/password_manager/domain/usecases/vault_credentials.dart';
+import 'package:password_manager/features/password_manager/domain/usecases/vault_encryption_kdbx.dart';
 import 'package:password_manager/features/password_manager/data/services/database_file_hash_recorder.dart';
 import 'package:password_manager/features/password_manager/data/services/safe_vault_file_writer.dart';
 import 'package:password_manager/features/password_manager/data/services/passkey_parser.dart';
@@ -61,17 +62,20 @@ void main() {
   });
 
   test('loadVault exposes the header encryption of the open file', () async {
-    final created = await const CreateDatabaseDownloadUseCase()(
-      const CreateDatabaseDownloadRequest(
-        password: password,
-        encryption: VaultEncryption(
-          cipher: VaultCipher.chaCha20,
-          kdf: VaultKdf.aesKdf,
-          rounds: 10,
-        ),
-      ),
-    );
-    await File(databasePath).writeAsBytes(created.databaseBytes);
+    final createdBytes = await KdbxFormat()
+        .create(
+          composeVaultCredentials(password: password),
+          'New Database',
+          header: kdbxHeaderFor(
+            const VaultEncryption(
+              cipher: VaultCipher.chaCha20,
+              kdf: VaultKdf.aesKdf,
+              rounds: 10,
+            ),
+          ),
+        )
+        .save();
+    await File(databasePath).writeAsBytes(createdBytes);
 
     final snapshot = await service.loadVault(
       databasePath: databasePath,

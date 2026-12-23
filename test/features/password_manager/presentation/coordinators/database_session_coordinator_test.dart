@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:kdbx/kdbx.dart';
 import 'package:password_manager/features/password_manager/data/datasources/local_data_source.dart';
 import 'package:password_manager/features/password_manager/data/datasources/secure_data_source.dart';
 import 'package:password_manager/features/password_manager/data/repositories/database_session_repository_impl.dart';
@@ -25,7 +26,8 @@ import 'package:password_manager/features/password_manager/domain/models/vault_e
 import 'package:password_manager/features/password_manager/domain/repositories/database_registry_repository.dart';
 import 'package:password_manager/features/password_manager/domain/repositories/database_security_repository.dart';
 import 'package:password_manager/features/password_manager/domain/repositories/database_sync_repository.dart';
-import 'package:password_manager/features/password_manager/domain/usecases/create_database_download_usecase.dart';
+import 'package:password_manager/features/password_manager/domain/usecases/vault_credentials.dart';
+import 'package:password_manager/features/password_manager/domain/usecases/vault_encryption_kdbx.dart';
 import 'package:password_manager/features/password_manager/domain/usecases/create_database_usecase.dart';
 import 'package:password_manager/features/password_manager/domain/usecases/get_active_database_usecase.dart';
 import 'package:password_manager/features/password_manager/domain/usecases/resolve_database_duplicate_usecase.dart';
@@ -637,14 +639,17 @@ void main() {
 
       test('selection items carry it, null for missing or unparseable '
           'files', () async {
-        final created = await const CreateDatabaseDownloadUseCase()(
-          const CreateDatabaseDownloadRequest(
-            password: 'kv-test-only-not-a-real-password',
-            encryption: cheapTwofish,
-          ),
-        );
+        final createdBytes = await KdbxFormat()
+            .create(
+              composeVaultCredentials(
+                password: 'kv-test-only-not-a-real-password',
+              ),
+              'New Database',
+              header: kdbxHeaderFor(cheapTwofish),
+            )
+            .save();
         final realPath = p.join(tempDir.path, 'real.kdbx');
-        await File(realPath).writeAsBytes(created.databaseBytes);
+        await File(realPath).writeAsBytes(createdBytes);
         // KDBX signature, no parseable header.
         final garbagePath = await _writeManagedDatabase(tempDir, 'g.kdbx');
         final missingPath = p.join(tempDir.path, 'missing.kdbx');
