@@ -1,8 +1,8 @@
 name: Update goldens
 
-# Manual only. The reference images under test/goldens are rasterized on macOS,
-# and the PR jobs run on Linux, which draws text differently, so they exclude
-# that folder (see pr.yml). This workflow is the macOS machine for whoever does
+# Manual only. The reference images under test/goldens are rasterized on macOS;
+# other systems draw text differently. The `golden` job of the PR checks (see
+# pr.yml) only compares them. This workflow is the macOS machine for whoever does
 # not have one at hand: it compares the committed images with a fresh render,
 # regenerates them, and on request commits the result to the dispatched branch.
 #
