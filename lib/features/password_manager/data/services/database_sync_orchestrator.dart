@@ -12,6 +12,7 @@ import '../../domain/repositories/cloud_storage_provider.dart';
 import '../../domain/repositories/database_registry_repository.dart';
 import '../../domain/repositories/database_sync_repository.dart';
 import '../datasources/sync_metadata_data_source.dart';
+import 'cloud_storage_provider_lookup.dart';
 import 'database_file_hash_recorder.dart';
 import 'database_path_mutex.dart';
 import 'safe_vault_file_writer.dart';
@@ -19,14 +20,13 @@ import 'safe_vault_file_writer.dart';
 class DatabaseSyncOrchestrator {
   DatabaseSyncOrchestrator({
     required this._syncMetadataDataSource,
-    required CloudStorageProvider cloudStorageProvider,
+    required this._cloudStorageProviders,
     required this._resolveDatabaseId,
     DatabasePathMutex? mutex,
     SafeVaultFileWriter? safeWriter,
     this._fileHashRecorder,
     this.remoteCallTimeout = const Duration(seconds: 30),
-  }) : _provider = cloudStorageProvider,
-       _mutex = mutex ?? DatabasePathMutex(),
+  }) : _mutex = mutex ?? DatabasePathMutex(),
        _safeWriter = safeWriter ?? SafeVaultFileWriter();
 
   /// Upper bound on each individual remote call made while `syncNow` holds
@@ -45,7 +45,7 @@ class DatabaseSyncOrchestrator {
   /// a database path to its identifier; `null` means "not registered", which
   /// reads as "no mapping" and refuses a new link.
   final Future<String?> Function(String databasePath) _resolveDatabaseId;
-  final CloudStorageProvider _provider;
+  final CloudStorageProviderLookup _cloudStorageProviders;
 
   /// spec 008 T105: `syncNow` (checksum read, replacement writes and the
   /// `_backupFile` copy) runs entirely inside the shared database lock so a
@@ -73,9 +73,11 @@ class DatabaseSyncOrchestrator {
 
   Future<DatabaseSyncMapping> linkDatabaseToRemote({
     required String databasePath,
+    required String providerId,
     String? remoteFileId,
     String? remoteFileName,
   }) async {
+    final provider = _cloudStorageProviders.byId(providerId);
     final dbFile = File(databasePath);
     if (!await dbFile.exists()) {
       throw Exception('Database file not found.');
@@ -86,10 +88,10 @@ class DatabaseSyncOrchestrator {
     late final RemoteFile remote;
     late final DatabaseSyncMapping mapping;
     if (remoteFileId != null && remoteFileId.trim().isNotEmpty) {
-      remote = await _provider.getFileMetadata(remoteFileId);
+      remote = await provider.getFileMetadata(remoteFileId);
       mapping = DatabaseSyncMapping(
         databasePath: databasePath,
-        providerId: _provider.providerId,
+        providerId: provider.providerId,
         remoteFileId: remote.id,
         remoteFileName: remote.name,
         lastSyncedLocalChecksum: null,
@@ -103,12 +105,12 @@ class DatabaseSyncOrchestrator {
         remoteFileName,
         fallbackPath: databasePath,
       );
-      remote = await _provider.createFile(name: desiredName, bytes: bytes);
+      remote = await provider.createFile(name: desiredName, bytes: bytes);
 
-      final checksum = _provider.checksumOf(bytes);
+      final checksum = provider.checksumOf(bytes);
       mapping = DatabaseSyncMapping(
         databasePath: databasePath,
-        providerId: _provider.providerId,
+        providerId: provider.providerId,
         remoteFileId: remote.id,
         remoteFileName: remote.name,
         lastSyncedLocalChecksum: checksum,
@@ -130,17 +132,6 @@ class DatabaseSyncOrchestrator {
       return null;
     }
     return _syncMetadataDataSource.getMapping(id);
-  }
-
-  /// spec 010 T302: a persisted mapping is executable only by the provider
-  /// this build injects. Runs before any auth, remote call, backup, metadata
-  /// mutation or local write; the raw stored id is never interpolated.
-  void _requireSupportedProvider(String providerId) {
-    if (providerId != _provider.providerId) {
-      throw const CloudStorageException(
-        CloudStorageErrorCode.unsupportedProvider,
-      );
-    }
   }
 
   Future<void> _upsertMappingKeyed(DatabaseSyncMapping mapping) async {
@@ -173,13 +164,13 @@ class DatabaseSyncOrchestrator {
     String databasePath, {
     SyncConflictResolution? resolution,
     SyncConflict? shownConflict,
-    bool uploadOverwritten = false,
+    bool uploadRaced = false,
   }) async {
     final mapping = await _mappingForPath(databasePath);
     if (mapping == null) {
       throw Exception('Current database is not linked to Google Drive.');
     }
-    _requireSupportedProvider(mapping.providerId);
+    final provider = _cloudStorageProviders.byId(mapping.providerId);
 
     final dbFile = File(databasePath);
     if (!await dbFile.exists()) {
@@ -187,11 +178,12 @@ class DatabaseSyncOrchestrator {
     }
 
     final localBytes = await dbFile.readAsBytes();
-    final localChecksum = _provider.checksumOf(localBytes);
+    final localChecksum = provider.checksumOf(localBytes);
     final remote = await _remote(
-      _provider.getFileMetadata(mapping.remoteFileId),
+      provider.getFileMetadata(mapping.remoteFileId),
     );
     final remoteChecksumSnapshot = await _resolveRemoteChecksum(
+      provider: provider,
       remoteFileId: mapping.remoteFileId,
       metadataChecksum: remote.contentChecksum,
     );
@@ -200,9 +192,8 @@ class DatabaseSyncOrchestrator {
     // "Keep local" is a decision about the remote version the user was shown.
     // If the remote moved on since then, uploading would overwrite a version
     // nobody has seen, so the new conflict goes back to the user instead.
-    // A small window remains between the metadata read above and the upload:
-    // Drive API v3 documents no conditional write for files.update (no
-    // If-Match, etag or expected revision).
+    // Between the metadata read above and the upload, only a provider with
+    // conditional writes can still refuse (see [uploadRevision]).
     final needsUserDecision = switch (resolution) {
       null || SyncConflictResolution.cancel => true,
       SyncConflictResolution.keepLocal =>
@@ -210,6 +201,15 @@ class DatabaseSyncOrchestrator {
             shownConflict?.remoteChecksum != remoteChecksum,
       SyncConflictResolution.useRemote => false,
     };
+
+    // The version an upload may replace: the one the user was shown, or else
+    // the one read above. Never read again just before the upload, or a stale
+    // write would be accepted.
+    final uploadRevision =
+        (resolution == SyncConflictResolution.keepLocal
+            ? shownConflict?.remoteRevision
+            : null) ??
+        remote.revision;
 
     final previousLocal = mapping.lastSyncedLocalChecksum;
     final previousRemote = mapping.lastSyncedRemoteChecksum;
@@ -254,6 +254,7 @@ class DatabaseSyncOrchestrator {
             remoteFileName: mapping.remoteFileName,
             localChecksum: localChecksum,
             remoteChecksum: remoteChecksum,
+            remoteRevision: remote.revision,
             remoteModifiedTime: remote.modifiedTime,
             previousLocalChecksum: previousLocal,
             previousRemoteChecksum: previousRemote,
@@ -270,16 +271,18 @@ class DatabaseSyncOrchestrator {
         return _uploadLocked(
           databasePath,
           mapping,
+          provider: provider,
           localBytes: localBytes,
           localChecksum: localChecksum,
+          expectedRevision: uploadRevision,
         );
       }
 
       final downloaded = await _remote(
-        _provider.downloadFile(mapping.remoteFileId),
+        provider.downloadFile(mapping.remoteFileId),
       );
       await _replaceLocalDatabase(databasePath, downloaded);
-      final refreshedLocal = _provider.checksumOf(downloaded);
+      final refreshedLocal = provider.checksumOf(downloaded);
 
       await _upsertMappingKeyed(
         mapping.copyWith(
@@ -298,12 +301,12 @@ class DatabaseSyncOrchestrator {
     final remoteChanged =
         previousRemote == null || previousRemote != remoteChecksum;
 
-    // After an overwritten upload the user always decides, even if the remote
-    // is back at the old baseline: uploading again could race forever. "Use
-    // remote" must then be honored here, or local would be uploaded below.
+    // After an upload that lost a race the user always decides, even if the
+    // remote is back at the old baseline: uploading again could race forever.
+    // "Use remote" must then be honored here, or local would be uploaded below.
     if (localChanged &&
         (remoteChanged ||
-            uploadOverwritten ||
+            uploadRaced ||
             resolution == SyncConflictResolution.useRemote)) {
       _logSyncConflict(
         databasePath: databasePath,
@@ -327,6 +330,7 @@ class DatabaseSyncOrchestrator {
             remoteFileName: mapping.remoteFileName,
             localChecksum: localChecksum,
             remoteChecksum: remoteChecksum,
+            remoteRevision: remote.revision,
             remoteModifiedTime: remote.modifiedTime,
             previousLocalChecksum: previousLocal,
             previousRemoteChecksum: previousRemote,
@@ -343,16 +347,18 @@ class DatabaseSyncOrchestrator {
         return _uploadLocked(
           databasePath,
           mapping,
+          provider: provider,
           localBytes: localBytes,
           localChecksum: localChecksum,
+          expectedRevision: uploadRevision,
         );
       }
 
       final downloaded = await _remote(
-        _provider.downloadFile(mapping.remoteFileId),
+        provider.downloadFile(mapping.remoteFileId),
       );
       await _replaceLocalDatabase(databasePath, downloaded);
-      final refreshedLocal = _provider.checksumOf(downloaded);
+      final refreshedLocal = provider.checksumOf(downloaded);
 
       await _upsertMappingKeyed(
         mapping.copyWith(
@@ -370,17 +376,19 @@ class DatabaseSyncOrchestrator {
       return _uploadLocked(
         databasePath,
         mapping,
+        provider: provider,
         localBytes: localBytes,
         localChecksum: localChecksum,
+        expectedRevision: uploadRevision,
       );
     }
 
     if (remoteChanged) {
       final downloaded = await _remote(
-        _provider.downloadFile(mapping.remoteFileId),
+        provider.downloadFile(mapping.remoteFileId),
       );
       await _replaceLocalDatabase(databasePath, downloaded);
-      final refreshedLocal = _provider.checksumOf(downloaded);
+      final refreshedLocal = provider.checksumOf(downloaded);
 
       await _upsertMappingKeyed(
         mapping.copyWith(
@@ -401,28 +409,44 @@ class DatabaseSyncOrchestrator {
   }
 
   /// Uploads the local database and stores it as the new baseline, unless the
-  /// read-back shows that another device wrote in the meantime. Then the old
+  /// provider refuses because the remote is no longer at [expectedRevision], or
+  /// the read-back shows that another device wrote in the meantime. Then the old
   /// baseline stays and the sync runs once more, without the resolution (it was
   /// about an earlier remote version), so that version reaches the user as a
   /// conflict. A failed read-back throws and also leaves the old baseline.
   Future<SyncNowResult> _uploadLocked(
     String databasePath,
     DatabaseSyncMapping mapping, {
+    required CloudStorageProvider provider,
     required Uint8List localBytes,
     required String localChecksum,
+    required String? expectedRevision,
   }) async {
-    final updated = await _remote(
-      _provider.updateFile(
-        remoteFileId: mapping.remoteFileId,
-        bytes: localBytes,
-      ),
-    );
+    final RemoteFile updated;
+    try {
+      updated = await _remote(
+        provider.updateFile(
+          remoteFileId: mapping.remoteFileId,
+          bytes: localBytes,
+          expectedRevision: expectedRevision,
+        ),
+      );
+    } on CloudStorageException catch (error) {
+      // Without a revision the write was unconditional, so a conflict error
+      // says nothing about the remote version.
+      if (expectedRevision == null ||
+          error.code != CloudStorageErrorCode.conflict) {
+        rethrow;
+      }
+      return _syncNowLocked(databasePath, uploadRaced: true);
+    }
     final readBack = await _resolveRemoteChecksum(
+      provider: provider,
       remoteFileId: mapping.remoteFileId,
       metadataChecksum: updated.contentChecksum,
     );
     if (readBack.value != localChecksum) {
-      return _syncNowLocked(databasePath, uploadOverwritten: true);
+      return _syncNowLocked(databasePath, uploadRaced: true);
     }
     await _upsertMappingKeyed(
       mapping.copyWith(
@@ -436,16 +460,18 @@ class DatabaseSyncOrchestrator {
     return const SyncNowSuccess();
   }
 
-  Future<List<RemoteFile>> listRemoteFiles({String? query}) {
-    return _provider.listKdbxFiles(query: query);
+  Future<List<RemoteFile>> listRemoteFiles({
+    required String providerId,
+    String? query,
+  }) async {
+    return _cloudStorageProviders.byId(providerId).listKdbxFiles(query: query);
   }
 
   Future<Uint8List> downloadRemoteFile(
     String fileId, {
     required String providerId,
   }) async {
-    _requireSupportedProvider(providerId);
-    return _provider.downloadFile(fileId);
+    return _cloudStorageProviders.byId(providerId).downloadFile(fileId);
   }
 
   /// Same rule as [_replaceLocalDatabase]: the hash of the downloaded [bytes]
@@ -456,8 +482,8 @@ class DatabaseSyncOrchestrator {
       if (mapping == null) {
         throw Exception('Current database is not linked to Google Drive.');
       }
-      _requireSupportedProvider(mapping.providerId);
-      final checksum = _provider.checksumOf(bytes);
+      final provider = _cloudStorageProviders.byId(mapping.providerId);
+      final checksum = provider.checksumOf(bytes);
       await _upsertMappingKeyed(
         mapping.copyWith(
           lastSyncedLocalChecksum: checksum,
@@ -474,7 +500,7 @@ class DatabaseSyncOrchestrator {
     }
     // Toggling auto-sync is a mapping mutation, so T302's guard applies here
     // too: a mapping this build cannot execute must not be rewritten.
-    _requireSupportedProvider(mapping.providerId);
+    _cloudStorageProviders.byId(mapping.providerId);
     await _upsertMappingKeyed(mapping.copyWith(autoSyncEnabled: enabled));
   }
 
@@ -544,6 +570,7 @@ class DatabaseSyncOrchestrator {
   }
 
   Future<_RemoteChecksumSnapshot> _resolveRemoteChecksum({
+    required CloudStorageProvider provider,
     required String remoteFileId,
     required String? metadataChecksum,
   }) async {
@@ -556,8 +583,8 @@ class DatabaseSyncOrchestrator {
       );
     }
 
-    final downloaded = await _remote(_provider.downloadFile(remoteFileId));
-    final checksum = _provider.checksumOf(downloaded);
+    final downloaded = await _remote(provider.downloadFile(remoteFileId));
+    final checksum = provider.checksumOf(downloaded);
     return _RemoteChecksumSnapshot(value: checksum, computedFromDownload: true);
   }
 

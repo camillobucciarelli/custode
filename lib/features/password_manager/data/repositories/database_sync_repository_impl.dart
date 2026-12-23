@@ -2,30 +2,30 @@ import '../../domain/models/database_sync_mapping.dart';
 import '../../domain/models/remote_file.dart';
 import '../../domain/models/storage_account_summary.dart';
 import '../../domain/models/sync_conflict.dart';
-import '../../domain/repositories/cloud_storage_provider.dart';
 import '../../domain/repositories/database_sync_repository.dart';
 
 import 'dart:typed_data';
 
+import '../services/cloud_storage_provider_lookup.dart';
 import '../services/database_sync_orchestrator.dart';
 
 class DatabaseSyncRepositoryImpl implements DatabaseSyncRepository {
   DatabaseSyncRepositoryImpl({
-    required CloudStorageProvider cloudStorageProvider,
+    required this._cloudStorageProviders,
     required this._databaseSyncOrchestrator,
-  }) : _provider = cloudStorageProvider;
+  });
 
-  final CloudStorageProvider _provider;
+  final CloudStorageProviderLookup _cloudStorageProviders;
   final DatabaseSyncOrchestrator _databaseSyncOrchestrator;
 
   @override
-  Future<void> connect() {
-    return _provider.connect();
+  Future<void> connect({required String providerId}) async {
+    return _cloudStorageProviders.byId(providerId).connect();
   }
 
   @override
-  Future<void> disconnect() {
-    return _provider.disconnect();
+  Future<void> disconnect({required String providerId}) async {
+    return _cloudStorageProviders.byId(providerId).disconnect();
   }
 
   @override
@@ -60,31 +60,41 @@ class DatabaseSyncRepositoryImpl implements DatabaseSyncRepository {
   }
 
   @override
-  Future<bool> isConnected() {
-    return _provider.isConnected();
+  Future<bool> isConnected({required String providerId}) async {
+    return _cloudStorageProviders.byId(providerId).isConnected();
   }
 
   @override
-  Future<StorageAccountSummary> getConnectedAccount() {
-    return _provider.getConnectedAccount();
+  Future<StorageAccountSummary> getConnectedAccount({
+    required String providerId,
+  }) async {
+    return _cloudStorageProviders.byId(providerId).getConnectedAccount();
   }
 
   @override
   Future<DatabaseSyncMapping> linkDatabaseToRemote({
     required String databasePath,
+    required String providerId,
     String? remoteFileId,
     String? remoteFileName,
   }) {
     return _databaseSyncOrchestrator.linkDatabaseToRemote(
       databasePath: databasePath,
+      providerId: providerId,
       remoteFileId: remoteFileId,
       remoteFileName: remoteFileName,
     );
   }
 
   @override
-  Future<List<RemoteFile>> listRemoteFiles({String? query}) {
-    return _databaseSyncOrchestrator.listRemoteFiles(query: query);
+  Future<List<RemoteFile>> listRemoteFiles({
+    required String providerId,
+    String? query,
+  }) {
+    return _databaseSyncOrchestrator.listRemoteFiles(
+      providerId: providerId,
+      query: query,
+    );
   }
 
   @override

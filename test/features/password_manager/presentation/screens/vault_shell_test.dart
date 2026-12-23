@@ -649,7 +649,7 @@ class _LinkedSyncRepository implements DatabaseSyncRepository {
   Completer<void>? syncGate;
 
   @override
-  Future<bool> isConnected() async => true;
+  Future<bool> isConnected({required String providerId}) async => true;
 
   @override
   Future<DatabaseSyncMapping?> getMapping(String path) async =>

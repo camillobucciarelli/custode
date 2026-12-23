@@ -20,6 +20,7 @@ import '../data/services/apple_autofill_v2_method_channel_client.dart';
 import '../data/services/database_file_hash_recorder.dart';
 import '../data/services/database_path_mutex.dart';
 import '../data/services/database_rename_transaction.dart';
+import '../data/services/cloud_storage_provider_lookup.dart';
 import '../data/services/database_sync_orchestrator.dart';
 import '../data/services/database_import_service.dart';
 import '../data/services/desktop_oauth_pkce_service.dart';
@@ -45,7 +46,6 @@ import '../domain/repositories/database_security_repository.dart';
 import '../domain/repositories/database_session_repository.dart';
 import '../domain/repositories/database_sync_repository.dart';
 import '../domain/repositories/autofill_ports.dart';
-import '../domain/repositories/cloud_storage_provider.dart';
 import '../domain/repositories/metadata_recovery_repository.dart';
 import '../domain/repositories/password_generator_settings_repository.dart';
 import '../domain/repositories/qr_code_decoder.dart';
@@ -68,7 +68,7 @@ void registerPasswordManagerDataDependencies(
   );
   sl.registerLazySingleton<DatabaseSyncRepository>(
     () => DatabaseSyncRepositoryImpl(
-      cloudStorageProvider: sl(),
+      cloudStorageProviders: sl(),
       databaseSyncOrchestrator: sl(),
     ),
   );
@@ -91,7 +91,7 @@ void registerPasswordManagerDataDependencies(
       // lock, storage provider and sync-metadata store every other database
       // writer in this codebase routes through.
       mutex: sl(),
-      cloudStorageProvider: sl(),
+      cloudStorageProviders: sl(),
       syncMetadataDataSource: sl(),
     ),
   );
@@ -229,13 +229,15 @@ void registerPasswordManagerDataDependencies(
   sl.registerLazySingleton<GoogleDriveStorageProvider>(
     () => GoogleDriveStorageProvider(authService: sl(), apiService: sl()),
   );
-  sl.registerLazySingleton<CloudStorageProvider>(
-    () => sl<GoogleDriveStorageProvider>(),
+  sl.registerLazySingleton(
+    () => CloudStorageProviderLookup(
+      googleDrive: sl<GoogleDriveStorageProvider>(),
+    ),
   );
   sl.registerLazySingleton(
     () => DatabaseSyncOrchestrator(
       syncMetadataDataSource: sl(),
-      cloudStorageProvider: sl(),
+      cloudStorageProviders: sl(),
       // spec 014 FR-6: resolve a database path to its registry identifier.
       resolveDatabaseId: (databasePath) =>
           resolveDatabaseIdForSync(databasePath, sl()),

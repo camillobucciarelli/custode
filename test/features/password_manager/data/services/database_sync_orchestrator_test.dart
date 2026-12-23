@@ -5,6 +5,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:password_manager/features/password_manager/data/datasources/sync_metadata_data_source.dart';
 import 'package:password_manager/features/password_manager/data/repositories/database_sync_repository_impl.dart';
+import 'package:password_manager/features/password_manager/data/services/cloud_storage_provider_lookup.dart';
 import 'package:password_manager/features/password_manager/data/services/database_file_hash_recorder.dart';
 import 'package:password_manager/features/password_manager/data/services/database_path_mutex.dart';
 import 'package:password_manager/features/password_manager/data/services/database_sync_orchestrator.dart';
@@ -27,8 +28,23 @@ import 'package:password_manager/features/password_manager/presentation/coordina
 import 'package:password_manager/features/password_manager/presentation/coordinators/session_secret_holder.dart';
 
 import '../../presentation/coordinators/fake_database_ports.dart';
+import '../provider_shape.dart';
+
+/// The provider the running test talks to. Also set while the groups are
+/// declared, because some compute checksums there.
+var _shape = ProviderShape.google;
 
 void main() {
+  for (final shape in ProviderShape.values) {
+    group('${shape.name} shape:', () {
+      _shape = shape;
+      setUp(() => _shape = shape);
+      _suite();
+    });
+  }
+}
+
+void _suite() {
   late _InMemorySyncMetadataDataSource metadata;
   late _FakeCloudStorageProvider provider;
   late DatabaseSyncOrchestrator orchestrator;
@@ -38,7 +54,7 @@ void main() {
     provider = _FakeCloudStorageProvider();
     orchestrator = DatabaseSyncOrchestrator(
       syncMetadataDataSource: metadata,
-      cloudStorageProvider: provider,
+      cloudStorageProviders: CloudStorageProviderLookup(googleDrive: provider),
       // Identity resolver: tests address mappings by path.
       resolveDatabaseId: (databasePath) async => databasePath,
     );
@@ -52,7 +68,7 @@ void main() {
       addTearDown(() => localFile.parent.delete(recursive: true));
 
       const remoteFileId = 'remote-file-1';
-      final checksum = md5.convert(localBytes).toString();
+      final checksum = _hash(localBytes);
 
       await metadata.upsertMapping(
         localFile.path,
@@ -110,7 +126,7 @@ void main() {
         id: remoteFileId,
         name: 'vault.kdbx',
         bytes: remoteBytes,
-        md5Checksum: md5.convert(remoteBytes).toString(),
+        md5Checksum: _hash(remoteBytes),
       );
 
       final result = await orchestrator.syncNow(localFile.path);
@@ -120,8 +136,8 @@ void main() {
       expect(conflict.firstSyncWithoutBaseline, isTrue);
       expect(conflict.localChanged, isTrue);
       expect(conflict.remoteChanged, isTrue);
-      expect(conflict.localChecksum, md5.convert(localBytes).toString());
-      expect(conflict.remoteChecksum, md5.convert(remoteBytes).toString());
+      expect(conflict.localChecksum, _hash(localBytes));
+      expect(conflict.remoteChecksum, _hash(remoteBytes));
     },
   );
 
@@ -131,7 +147,7 @@ void main() {
     addTearDown(() => localFile.parent.delete(recursive: true));
 
     const remoteFileId = 'remote-file-3';
-    final checksum = md5.convert(localBytes).toString();
+    final checksum = _hash(localBytes);
 
     await metadata.upsertMapping(
       localFile.path,
@@ -200,7 +216,7 @@ void main() {
     'T002 no-change: neither side moved -> no transfer, stamp only',
     () async {
       final bytes = Uint8List.fromList([1, 2, 3]);
-      final sum = md5.convert(bytes).toString();
+      final sum = _hash(bytes);
       final seed = await seedBaseline(
         localBytes: bytes,
         remoteBytes: bytes,
@@ -224,7 +240,7 @@ void main() {
   test('T002 local-only: upload, remote baseline follows upload', () async {
     final oldBytes = Uint8List.fromList([1, 2, 3]);
     final newLocal = Uint8List.fromList([4, 5, 6]);
-    final oldSum = md5.convert(oldBytes).toString();
+    final oldSum = _hash(oldBytes);
     final seed = await seedBaseline(
       localBytes: newLocal,
       remoteBytes: oldBytes,
@@ -239,7 +255,7 @@ void main() {
     expect(provider.downloadCalls, 0);
     expect(await provider.downloadFile(seed.remoteFileId), newLocal);
     final updated = (await metadata.getMapping(seed.localFile.path))!;
-    final newSum = md5.convert(newLocal).toString();
+    final newSum = _hash(newLocal);
     expect(updated.lastSyncedLocalChecksum, newSum);
     expect(updated.lastSyncedRemoteChecksum, newSum);
     expect(await seed.localFile.readAsBytes(), newLocal);
@@ -250,7 +266,7 @@ void main() {
     () async {
       final oldBytes = Uint8List.fromList([1, 2, 3]);
       final newRemote = Uint8List.fromList([7, 8, 9]);
-      final oldSum = md5.convert(oldBytes).toString();
+      final oldSum = _hash(oldBytes);
       final seed = await seedBaseline(
         localBytes: oldBytes,
         remoteBytes: newRemote,
@@ -265,7 +281,7 @@ void main() {
       expect(provider.downloadCalls, 1);
       expect(await seed.localFile.readAsBytes(), newRemote);
       final updated = (await metadata.getMapping(seed.localFile.path))!;
-      final newSum = md5.convert(newRemote).toString();
+      final newSum = _hash(newRemote);
       expect(updated.lastSyncedLocalChecksum, newSum);
       expect(updated.lastSyncedRemoteChecksum, newSum);
     },
@@ -275,7 +291,7 @@ void main() {
     final oldBytes = Uint8List.fromList([1, 2, 3]);
     final newLocal = Uint8List.fromList([4, 5, 6]);
     final newRemote = Uint8List.fromList([7, 8, 9]);
-    final oldSum = md5.convert(oldBytes).toString();
+    final oldSum = _hash(oldBytes);
 
     Future<({File localFile, String remoteFileId})> seedConflict() =>
         seedBaseline(
@@ -329,7 +345,7 @@ void main() {
       expect(await provider.downloadFile(seed.remoteFileId), newLocal);
       expect(await seed.localFile.readAsBytes(), newLocal);
       final updated = (await metadata.getMapping(seed.localFile.path))!;
-      final newSum = md5.convert(newLocal).toString();
+      final newSum = _hash(newLocal);
       expect(updated.lastSyncedLocalChecksum, newSum);
       expect(updated.lastSyncedRemoteChecksum, newSum);
       expect(updated.lastError, isNull);
@@ -350,7 +366,7 @@ void main() {
         expect(provider.downloadCalls, 1);
         expect(await seed.localFile.readAsBytes(), newRemote);
         final updated = (await metadata.getMapping(seed.localFile.path))!;
-        final newSum = md5.convert(newRemote).toString();
+        final newSum = _hash(newRemote);
         expect(updated.lastSyncedLocalChecksum, newSum);
         expect(updated.lastSyncedRemoteChecksum, newSum);
         expect(updated.lastError, isNull);
@@ -387,7 +403,7 @@ void main() {
       id: remoteFileId,
       name: 'vault.kdbx',
       bytes: bytes,
-      md5Checksum: md5.convert(bytes).toString(),
+      md5Checksum: _hash(bytes),
     );
 
     for (final (branch, baseline) in [
@@ -413,7 +429,7 @@ void main() {
         expect(result, isA<SyncNowConflict>());
         expect(
           (result as SyncNowConflict).conflict.remoteChecksum,
-          md5.convert(unseenRemote).toString(),
+          _hash(unseenRemote),
         );
         expect(await provider.downloadFile(remoteFileId), unseenRemote);
         expect(await localFile.readAsBytes(), localBytes);
@@ -428,7 +444,7 @@ void main() {
         expect(provider.updateCalls, 1);
         expect(await provider.downloadFile(remoteFileId), localBytes);
         final updated = (await metadata.getMapping(localFile.path))!;
-        final localSum = md5.convert(localBytes).toString();
+        final localSum = _hash(localBytes);
         expect(updated.lastSyncedLocalChecksum, localSum);
         expect(updated.lastSyncedRemoteChecksum, localSum);
       });
@@ -438,7 +454,7 @@ void main() {
         final localFile = await seed(baseline: baseline);
         setRemote(shownRemote);
         final before = await metadata.getMapping(localFile.path);
-        final shownSum = md5.convert(shownRemote).toString();
+        final shownSum = _hash(shownRemote);
 
         for (final shownConflict in [
           null,
@@ -446,7 +462,7 @@ void main() {
             databasePath: localFile.path,
             remoteFileId: 'another-remote',
             remoteFileName: 'vault.kdbx',
-            localChecksum: md5.convert(localBytes).toString(),
+            localChecksum: _hash(localBytes),
             remoteChecksum: shownSum,
           ),
         ]) {
@@ -476,7 +492,7 @@ void main() {
     final shownRemote = Uint8List.fromList([7, 8, 9]);
     final otherDevice = Uint8List.fromList([10, 11, 12]);
     final nextEdit = Uint8List.fromList([13, 14, 15]);
-    final localSum = _md5(localBytes);
+    final localSum = _hash(localBytes);
     const remoteFileId = 'remote-readback';
 
     void setRemote(Uint8List bytes) => provider.setFile(
@@ -502,8 +518,8 @@ void main() {
           providerId: 'google_drive',
           remoteFileId: remoteFileId,
           remoteFileName: 'vault.kdbx',
-          lastSyncedLocalChecksum: _md5(baseBytes),
-          lastSyncedRemoteChecksum: _md5(baseBytes),
+          lastSyncedLocalChecksum: _hash(baseBytes),
+          lastSyncedRemoteChecksum: _hash(baseBytes),
         ),
       );
       return localFile;
@@ -520,7 +536,10 @@ void main() {
 
     void expectConflictOn(SyncNowResult result, Uint8List remote) {
       expect(result, isA<SyncNowConflict>());
-      expect((result as SyncNowConflict).conflict.remoteChecksum, _md5(remote));
+      expect(
+        (result as SyncNowConflict).conflict.remoteChecksum,
+        _hash(remote),
+      );
     }
 
     // Every way `syncNow` uploads: how to get there, and the upload itself.
@@ -539,6 +558,7 @@ void main() {
               setRemote(shownRemote);
               await orchestrator.linkDatabaseToRemote(
                 databasePath: localFile.path,
+                providerId: 'google_drive',
                 remoteFileId: remoteFileId,
               );
               return localFile;
@@ -558,7 +578,7 @@ void main() {
         ];
 
     for (final (label, report) in <(String, String? Function(Uint8List))>[
-      ('checksum present', _md5),
+      ('checksum present', _hash),
       ('checksum null', (_) => null),
       ('checksum blank', (_) => ' '),
     ]) {
@@ -624,6 +644,7 @@ void main() {
 
         final mapping = await orchestrator.linkDatabaseToRemote(
           databasePath: localFile.path,
+          providerId: 'google_drive',
         );
         expect(mapping.lastSyncedLocalChecksum, localSum);
         expect(mapping.lastSyncedRemoteChecksum, localSum);
@@ -640,7 +661,10 @@ void main() {
       test('new remote file, $label: no race, no false conflict', () async {
         provider.reportChecksum = report;
         final localFile = await createLocal();
-        await orchestrator.linkDatabaseToRemote(databasePath: localFile.path);
+        await orchestrator.linkDatabaseToRemote(
+          databasePath: localFile.path,
+          providerId: 'google_drive',
+        );
 
         await localFile.writeAsBytes(nextEdit);
         expect(
@@ -648,6 +672,129 @@ void main() {
           isA<SyncNowSuccess>(),
         );
         expect(provider.updateCalls, 1);
+      });
+    }
+
+    // Issue #296 T009. Drive has no conditional write, so there the first of
+    // these races stays open (see the read-back tests above).
+    if (_shape.conditionalWrites) {
+      for (final (path, seed, upload) in uploads) {
+        test('$path: a remote that changes after the metadata read is not '
+            'overwritten, and the user decides on it', () async {
+          final localFile = await seed();
+          final before = await metadata.getMapping(localFile.path);
+          provider.beforeUpdate = () => setRemote(otherDevice);
+
+          final result = await upload(localFile);
+
+          expectConflictOn(result, otherDevice);
+          expect(provider.updateCalls, 1);
+          expect(await provider.downloadFile(remoteFileId), otherDevice);
+          expect(await localFile.readAsBytes(), localBytes);
+          expect(await metadata.getMapping(localFile.path), before);
+
+          provider.beforeUpdate = null;
+          final shown = (result as SyncNowConflict).conflict;
+          expect(
+            await orchestrator.syncNow(
+              localFile.path,
+              resolution: SyncConflictResolution.keepLocal,
+              shownConflict: shown,
+            ),
+            isA<SyncNowSuccess>(),
+          );
+          expect(provider.expectedRevisions.last, shown.remoteRevision);
+          expect(await provider.downloadFile(remoteFileId), localBytes);
+        });
+
+        test('$path: a remote deleted after the metadata read is not '
+            'recreated, and the baseline stays', () async {
+          final localFile = await seed();
+          final before = await metadata.getMapping(localFile.path);
+          provider.beforeUpdate = () => provider.deleteFile(remoteFileId);
+
+          await expectLater(upload(localFile), throwsException);
+
+          expect(provider.updateCalls, 1);
+          expect(await provider.listKdbxFiles(), isEmpty);
+          expect(await localFile.readAsBytes(), localBytes);
+          expect(await metadata.getMapping(localFile.path), before);
+        });
+      }
+
+      test('one sync reads the metadata once, also to upload', () async {
+        final localFile = await seedSynced(remote: baseBytes);
+
+        await orchestrator.syncNow(localFile.path);
+
+        expect(provider.updateCalls, 1);
+        expect(provider.getFileMetadataCalls, 1);
+      });
+
+      test('a remote that changes while its bytes are downloaded for hashing '
+          'is not overwritten', () async {
+        provider.reportChecksum = (_) => null;
+        final localFile = await seedSynced(remote: baseBytes);
+        provider
+          ..downloadQueue.add(baseBytes)
+          ..onDownload = () {
+            provider.onDownload = null;
+            setRemote(otherDevice);
+          };
+
+        expectConflictOn(
+          await orchestrator.syncNow(localFile.path),
+          otherDevice,
+        );
+        expect(provider.updateCalls, 1);
+        expect(await provider.downloadFile(remoteFileId), otherDevice);
+      });
+
+      for (final (label, now) in [
+        ('changed and changed back', shownRemote),
+        ('went back to the baseline', baseBytes),
+      ]) {
+        test('keep local is bound to the revision shown: a remote that $label '
+            'meanwhile is a new conflict', () async {
+          final localFile = await seedSynced(remote: shownRemote);
+          final shown = (await orchestrator.syncNow(
+            localFile.path,
+          ) as SyncNowConflict).conflict;
+          setRemote(otherDevice);
+          setRemote(now);
+
+          final result = await orchestrator.syncNow(
+            localFile.path,
+            resolution: SyncConflictResolution.keepLocal,
+            shownConflict: shown,
+          );
+
+          expectConflictOn(result, now);
+          expect(provider.expectedRevisions, [shown.remoteRevision]);
+          expect(await provider.downloadFile(remoteFileId), now);
+          expect(
+            await orchestrator.syncNow(
+              localFile.path,
+              resolution: SyncConflictResolution.keepLocal,
+              shownConflict: (result as SyncNowConflict).conflict,
+            ),
+            isA<SyncNowSuccess>(),
+          );
+        });
+      }
+    } else {
+      test('a conflict error without a revision proves nothing: it surfaces '
+          'as before', () async {
+        final localFile = await seedSynced(remote: baseBytes);
+        provider.updateError = const CloudStorageException(
+          CloudStorageErrorCode.conflict,
+        );
+
+        await expectLater(
+          orchestrator.syncNow(localFile.path),
+          throwsA(isA<CloudStorageException>()),
+        );
+        expect(provider.expectedRevisions, [null]);
       });
     }
 
@@ -690,8 +837,8 @@ void main() {
       expect(provider.updateCalls, 1);
       expect(await localFile.readAsBytes(), baseBytes);
       final mapping = (await metadata.getMapping(localFile.path))!;
-      expect(mapping.lastSyncedLocalChecksum, _md5(baseBytes));
-      expect(mapping.lastSyncedRemoteChecksum, _md5(baseBytes));
+      expect(mapping.lastSyncedLocalChecksum, _hash(baseBytes));
+      expect(mapping.lastSyncedRemoteChecksum, _hash(baseBytes));
 
       final downloads = provider.downloadCalls;
       expect(await orchestrator.syncNow(localFile.path), isA<SyncNowSuccess>());
@@ -748,7 +895,9 @@ void main() {
       final mutex = DatabasePathMutex();
       orchestrator = DatabaseSyncOrchestrator(
         syncMetadataDataSource: metadata,
-        cloudStorageProvider: provider,
+        cloudStorageProviders: CloudStorageProviderLookup(
+          googleDrive: provider,
+        ),
         resolveDatabaseId: (databasePath) async => databasePath,
         mutex: mutex,
       );
@@ -941,7 +1090,9 @@ void main() {
         ..downloadQueue.add(downloaded);
       orchestrator = DatabaseSyncOrchestrator(
         syncMetadataDataSource: metadata,
-        cloudStorageProvider: provider,
+        cloudStorageProviders: CloudStorageProviderLookup(
+          googleDrive: provider,
+        ),
         resolveDatabaseId: (path) async => path == file.path ? 'db-1' : null,
       );
 
@@ -958,7 +1109,9 @@ void main() {
           ),
         ];
       final sync = DatabaseSyncRepositoryImpl(
-        cloudStorageProvider: provider,
+        cloudStorageProviders: CloudStorageProviderLookup(
+          googleDrive: provider,
+        ),
         databaseSyncOrchestrator: orchestrator,
       );
       final result = await DatabaseSessionCoordinator(
@@ -1031,8 +1184,8 @@ void main() {
   group('spec 026 T005 upload outcomes', () {
     final oldBytes = Uint8List.fromList([1, 2, 3]);
     final newLocal = Uint8List.fromList([4, 5, 6]);
-    final oldSum = md5.convert(oldBytes).toString();
-    final localSum = md5.convert(newLocal).toString();
+    final oldSum = _hash(oldBytes);
+    final localSum = _hash(newLocal);
 
     Future<({File localFile, String remoteFileId})> seedLocalEdit() =>
         seedBaseline(
@@ -1093,6 +1246,7 @@ void main() {
 
       final mapping = await orchestrator.linkDatabaseToRemote(
         databasePath: localFile.path,
+        providerId: 'google_drive',
       );
 
       expect(mapping.lastSyncedLocalChecksum, localSum);
@@ -1144,12 +1298,14 @@ void main() {
 
     final created = await orchestrator.linkDatabaseToRemote(
       databasePath: localFile.path,
+      providerId: 'google_drive',
     );
     await expectBaseline(first);
 
     // Linked to an existing file with the same bytes: no baseline yet.
     await orchestrator.linkDatabaseToRemote(
       databasePath: localFile.path,
+      providerId: 'google_drive',
       remoteFileId: created.remoteFileId,
     );
     expect(await orchestrator.syncNow(localFile.path), isA<SyncNowSuccess>());
@@ -1335,6 +1491,56 @@ void main() {
       expect(provider.totalCalls, 0, reason: 'no auth or remote I/O');
     });
 
+    test('a linked database is synced by its mapped provider alone', () async {
+      final dropbox = _FakeCloudStorageProvider(providerId: 'dropbox')
+        ..hash = ((bytes) => 'dropbox-${bytes.join('.')}');
+      final both = DatabaseSyncOrchestrator(
+        syncMetadataDataSource: metadata,
+        cloudStorageProviders: CloudStorageProviderLookup(
+          googleDrive: provider,
+          dropbox: dropbox,
+        ),
+        resolveDatabaseId: (path) async => path,
+      );
+      final localFile = await _createTempDatabase(Uint8List.fromList([1]));
+      addTearDown(() => localFile.parent.delete(recursive: true));
+      final linked = await both.linkDatabaseToRemote(
+        databasePath: localFile.path,
+        providerId: 'dropbox',
+      );
+      Future<List<String?>> baselines() async {
+        final mapping = (await metadata.getMapping(localFile.path))!;
+        expect(mapping.providerId, 'dropbox');
+        return [
+          mapping.lastSyncedLocalChecksum,
+          mapping.lastSyncedRemoteChecksum,
+        ];
+      }
+
+      // Upload, then download.
+      await localFile.writeAsBytes([2]);
+      expect(await both.syncNow(localFile.path), isA<SyncNowSuccess>());
+      expect(await baselines(), ['dropbox-2', 'dropbox-2']);
+      dropbox.setFile(
+        id: linked.remoteFileId,
+        name: 'vault.kdbx',
+        bytes: Uint8List.fromList([3]),
+        md5Checksum: 'dropbox-3',
+      );
+      expect(await both.syncNow(localFile.path), isA<SyncNowSuccess>());
+      expect(await localFile.readAsBytes(), [3]);
+      expect(await baselines(), ['dropbox-3', 'dropbox-3']);
+      await both.setDownloadedBaseline(localFile.path, Uint8List.fromList([4]));
+      expect(await baselines(), ['dropbox-4', 'dropbox-4']);
+      await both.setAutoSync(localFile.path, false);
+      expect(
+        (await metadata.getMapping(localFile.path))!.autoSyncEnabled,
+        isFalse,
+      );
+
+      expect(provider.totalCalls, 0);
+    });
+
     test('new links store the injected provider id', () async {
       final localFile = await _createTempDatabase(Uint8List.fromList([1]));
       addTearDown(() => localFile.parent.delete(recursive: true));
@@ -1347,10 +1553,12 @@ void main() {
 
       final linkedExisting = await orchestrator.linkDatabaseToRemote(
         databasePath: localFile.path,
+        providerId: 'google_drive',
         remoteFileId: 'existing-remote',
       );
       final created = await orchestrator.linkDatabaseToRemote(
         databasePath: localFile.path,
+        providerId: 'google_drive',
         remoteFileName: 'fresh',
       );
 
@@ -1451,7 +1659,11 @@ void main() {
     final result = await harness.orchestrator.syncNow(harness.localFile.path);
 
     expect(result, isA<SyncNowSuccess>());
-    expect(harness.registry.record.fileHash, harness.remoteHash);
+    // The registry hash is for duplicate detection: MD5 for every provider.
+    expect(
+      harness.registry.record.fileHash,
+      md5.convert(harness.remoteBytes).toString(),
+    );
     expect(await harness.localFile.readAsBytes(), harness.remoteBytes);
   });
 }
@@ -1483,8 +1695,8 @@ Future<_HashSyncHarness> _createHashSyncHarness({
   final localBytes = Uint8List.fromList([1, 2, 3]);
   final remoteBytes = Uint8List.fromList([9, 8, 7]);
   final localFile = await _createTempDatabase(localBytes);
-  final localHash = md5.convert(localBytes).toString();
-  final remoteHash = md5.convert(remoteBytes).toString();
+  final localHash = _hash(localBytes);
+  final remoteHash = _hash(remoteBytes);
   const remoteFileId = 'remote-file-hash-refresh';
   final registry = _FakeRegistryRepository(
     DatabaseRecord(
@@ -1526,7 +1738,9 @@ Future<_HashSyncHarness> _createHashSyncHarness({
     orchestrator: DatabaseSyncOrchestrator(
       resolveDatabaseId: (databasePath) async => databasePath,
       syncMetadataDataSource: localMetadata,
-      cloudStorageProvider: driveService,
+      cloudStorageProviders: CloudStorageProviderLookup(
+        googleDrive: driveService,
+      ),
       safeWriter: safeWriter,
       fileHashRecorder: DatabaseFileHashRecorder(registryRepository: registry),
     ),
@@ -1611,7 +1825,7 @@ Future<File> _createTempDatabase(Uint8List bytes) async {
   return file;
 }
 
-String _md5(List<int> bytes) => md5.convert(bytes).toString();
+String _hash(List<int> bytes) => _shape.checksumOf(bytes);
 
 class _InMemorySyncMetadataDataSource implements SyncMetadataDataSource {
   /// Keyed by database identifier (spec 014 FR-6). The orchestrator under
@@ -1710,10 +1924,12 @@ class _InMemorySyncMetadataDataSource implements SyncMetadataDataSource {
 }
 
 class _FakeCloudStorageProvider implements CloudStorageProvider {
+  _FakeCloudStorageProvider({this.providerId = 'google_drive'});
+
   final Map<String, _RemoteFileState> _files = {};
 
-  /// Checksum algorithm of this provider. MD5, like Google, by default.
-  String Function(Uint8List bytes) hash = _md5;
+  /// Checksum algorithm of this provider: the one of [_shape] by default.
+  String Function(Uint8List bytes) hash = _hash;
 
   /// Checksum the metadata carries for uploaded bytes; null or blank when the
   /// provider cannot supply one.
@@ -1721,6 +1937,13 @@ class _FakeCloudStorageProvider implements CloudStorageProvider {
       hash(bytes);
 
   Object? updateError;
+
+  /// Runs when an upload arrives, before the provider looks at the file: what
+  /// another device does after the metadata read.
+  void Function()? beforeUpdate;
+  void Function()? onDownload;
+  final List<String?> expectedRevisions = [];
+  int _revisions = 0;
 
   /// Runs once the uploaded bytes are stored, before the read-back: returns
   /// what the remote holds by then, or throws to lose the response of an
@@ -1755,6 +1978,8 @@ class _FakeCloudStorageProvider implements CloudStorageProvider {
       updateCalls +
       downloadCalls;
 
+  void deleteFile(String id) => _files.remove(id);
+
   void setFile({
     required String id,
     required String name,
@@ -1767,6 +1992,7 @@ class _FakeCloudStorageProvider implements CloudStorageProvider {
       bytes: bytes,
       md5Checksum: md5Checksum,
       modifiedTime: DateTime.now(),
+      revision: _shape.conditionalWrites ? 'rev-${_revisions += 1}' : null,
     );
   }
 
@@ -1776,6 +2002,7 @@ class _FakeCloudStorageProvider implements CloudStorageProvider {
     name: file.name,
     modifiedTime: file.modifiedTime,
     contentChecksum: file.md5Checksum,
+    revision: file.revision,
   );
 
   _RemoteFileState _require(String remoteFileId) {
@@ -1787,7 +2014,7 @@ class _FakeCloudStorageProvider implements CloudStorageProvider {
   }
 
   @override
-  String get providerId => 'google_drive';
+  final String providerId;
 
   @override
   String checksumOf(Uint8List bytes) => hash(bytes);
@@ -1848,9 +2075,19 @@ class _FakeCloudStorageProvider implements CloudStorageProvider {
   Future<RemoteFile> updateFile({
     required String remoteFileId,
     required Uint8List bytes,
+    String? expectedRevision,
   }) async {
     updateCalls += 1;
+    expectedRevisions.add(expectedRevision);
     if (updateError != null) throw updateError!;
+    beforeUpdate?.call();
+    if (_shape.conditionalWrites) {
+      if (expectedRevision == null) throw StateError('unconditional write');
+      // A deleted file is refused with the same error as a stale revision.
+      if (_files[remoteFileId]?.revision != expectedRevision) {
+        throw const CloudStorageException(CloudStorageErrorCode.conflict);
+      }
+    }
     final current = _require(remoteFileId);
     void store(Uint8List content) => setFile(
       id: current.id,
@@ -1867,6 +2104,7 @@ class _FakeCloudStorageProvider implements CloudStorageProvider {
   @override
   Future<Uint8List> downloadFile(String remoteFileId) async {
     downloadCalls += 1;
+    onDownload?.call();
     if (downloadError != null) throw downloadError!;
     final stale = downloadQueue.isEmpty ? null : downloadQueue.removeAt(0);
     return stale ?? _require(remoteFileId).bytes;
@@ -1880,6 +2118,7 @@ class _RemoteFileState {
     required this.bytes,
     required this.md5Checksum,
     required this.modifiedTime,
+    required this.revision,
   });
 
   final String id;
@@ -1887,4 +2126,5 @@ class _RemoteFileState {
   final Uint8List bytes;
   final String? md5Checksum;
   final DateTime modifiedTime;
+  final String? revision;
 }

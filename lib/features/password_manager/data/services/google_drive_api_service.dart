@@ -5,15 +5,9 @@ import 'package:http/http.dart' as http;
 import 'package:loggy/loggy.dart';
 
 import '../../domain/models/cloud_storage_error.dart';
+import '../../domain/models/database_sync_mapping.dart';
 import '../../domain/models/remote_file.dart';
 import 'drive_auth_service.dart';
-
-/// spec 010 §Domain vocabulary — the stable persisted machine id of this
-/// provider. It is not a label, an enum ordinal, a Dart type name or an OAuth
-/// client id, and Google rebranding must not change it. Declared next to the
-/// lowest-level Google file so both this service and its adapter can stamp
-/// remote files with it without importing each other.
-const googleDriveProviderId = 'google_drive';
 
 class GoogleDriveApiService {
   GoogleDriveApiService({

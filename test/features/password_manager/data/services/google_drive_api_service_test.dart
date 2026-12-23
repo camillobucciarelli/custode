@@ -273,9 +273,9 @@ void main() {
       expect(source, contains('headers: {...headers,'));
     });
 
-    test('RemoteFile carries no concurrency token', () {
-      // The model declares exactly six fields, none of which is a
-      // server-enforceable precondition token. Asserted against the source,
+    test('RemoteFile carries no Drive concurrency token', () {
+      // `revision` is for providers with conditional writes; Drive leaves it
+      // null. No other field is a precondition token. Asserted against the source,
       // because `props` is a list of VALUES: `isNot(contains('etag'))` on it
       // would pass even if an `etag` field existed.
       final source = File(
@@ -292,6 +292,7 @@ void main() {
         'modifiedTime',
         'contentChecksum',
         'size',
+        'revision',
       ]);
       for (final token in const ['etag', 'version', 'headRevisionId']) {
         expect(

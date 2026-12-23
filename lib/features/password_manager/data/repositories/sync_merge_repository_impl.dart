@@ -31,8 +31,8 @@
 // call, then triages the remote checksum: applied → finalize; unchanged
 // expected-old → re-put the committed local bytes and verify; anything else →
 // hand off to a new conflict, retaining the local merge and its backup.
-// No concurrency token is selected or sent: Drive declares no `conditionalWrite`
-// capability, so FR-7's optional token never applies to this adapter.
+// Every upload names the revision of the metadata read it was decided on; a
+// provider without conditional writes (Drive) reports none and ignores it.
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
@@ -40,6 +40,7 @@ import 'dart:typed_data';
 import 'package:kdbx/kdbx.dart';
 
 import '../../domain/entities/database_record.dart';
+import '../../domain/models/cloud_storage_error.dart';
 import '../../domain/models/database_sync_mapping.dart';
 import '../../domain/models/remote_file.dart';
 import '../../domain/models/merge_field_display.dart';
@@ -52,6 +53,7 @@ import '../../domain/repositories/sync_merge_repository.dart';
 import '../../domain/usecases/vault_credentials.dart';
 import '../datasources/secure_data_source.dart';
 import '../datasources/sync_metadata_data_source.dart';
+import '../services/cloud_storage_provider_lookup.dart';
 import '../services/database_path_mutex.dart';
 import '../services/kdbx_merge_adapter.dart';
 import '../services/kdbx_semantic_manifest.dart';
@@ -107,7 +109,7 @@ class SyncMergeRepositoryImpl implements SyncMergeRepository {
     required DatabaseSyncRepository syncRepository,
     required SecureDataSource secureDataSource,
     required this._mutex,
-    required CloudStorageProvider cloudStorageProvider,
+    required this._cloudStorageProviders,
     required SyncMetadataDataSource syncMetadataDataSource,
     this._adapter = const KdbxMergeAdapter(),
     SafeVaultFileWriter? safeWriter,
@@ -115,7 +117,6 @@ class SyncMergeRepositoryImpl implements SyncMergeRepository {
        _security = securityRepository,
        _sync = syncRepository,
        _secure = secureDataSource,
-       _provider = cloudStorageProvider,
        _syncMetadata = syncMetadataDataSource,
        _safeWriter = safeWriter ?? SafeVaultFileWriter();
 
@@ -134,7 +135,7 @@ class SyncMergeRepositoryImpl implements SyncMergeRepository {
   /// itself performs. No raw upload is exposed on `DatabaseSyncRepository`
   /// (it only carries `downloadRemoteFile`/`getMapping`), so this is injected
   /// directly rather than routed through that port.
-  final CloudStorageProvider _provider;
+  final CloudStorageProviderLookup _cloudStorageProviders;
 
   /// T401 step 14: the mapping is updated ONLY once the read-back proves the
   /// remote holds the merged state.
@@ -171,7 +172,7 @@ class SyncMergeRepositoryImpl implements SyncMergeRepository {
 
     final credentials = await _resolveCredentials(record);
     final localBytes = await _readLocalBytes(record);
-    final remoteBytes = await _downloadRemoteBytes(record);
+    final (provider, remoteBytes) = await _downloadRemoteBytes(record);
 
     // FR-2: everything below happens BEFORE a session id exists, so a refusal
     // cannot leave a session, a backup, a local write or an upload behind.
@@ -195,8 +196,9 @@ class SyncMergeRepositoryImpl implements SyncMergeRepository {
       diff: diff,
       localBytes: localBytes,
       remoteBytes: remoteBytes,
-      localChecksum: _provider.checksumOf(localBytes),
-      remoteChecksum: _provider.checksumOf(remoteBytes),
+      provider: provider,
+      localChecksum: provider.checksumOf(localBytes),
+      remoteChecksum: provider.checksumOf(remoteBytes),
     );
     // The ledger is empty at this point, so every conflict below replays as
     // `MergeLedgerNeverShown` and takes the computed-default branch — the
@@ -244,6 +246,7 @@ class SyncMergeRepositoryImpl implements SyncMergeRepository {
   /// successful return from this method as proof that FR-10 restart recovery
   /// works; it does not yet.
   Future<MergeCommitOutcome> _commitLocked(_MergeSession session) async {
+    final provider = session.provider;
     // Steps 1/2: the session is still valid ([_requireSession] above) and the
     // local side is exactly what the review was computed from. Checked once,
     // not per round: the mutex above excludes every other routed local writer
@@ -258,7 +261,7 @@ class SyncMergeRepositoryImpl implements SyncMergeRepository {
         localCommitCompleted: false,
       );
     }
-    if (_provider.checksumOf(currentLocalBytes) != session.localChecksum) {
+    if (provider.checksumOf(currentLocalBytes) != session.localChecksum) {
       // D16's reasoning again: the local side moved under a live review, and
       // the decisions on file were computed against bytes that no longer
       // exist. The session is left intact rather than disposed — nothing was
@@ -272,7 +275,8 @@ class SyncMergeRepositoryImpl implements SyncMergeRepository {
     }
 
     final mapping = await _sync.getMapping(session.canonicalPath);
-    if (mapping == null) {
+    // The checksums of the session belong to the provider it was opened with.
+    if (mapping == null || mapping.providerId != provider.providerId) {
       return const MergeRejected(
         MergeFailureCode.mergePreconditionFailed,
         localCommitCompleted: false,
@@ -294,14 +298,17 @@ class SyncMergeRepositoryImpl implements SyncMergeRepository {
     var localWritten = session.everWrittenLocally;
 
     for (var round = 0; round < _mergeRetryBudget; round++) {
-      // Step 3: remote metadata recheck. No concurrency token is read or
-      // sent — Drive declares no `conditionalWrite` capability, so FR-7's
-      // optional token never applies here; the content checksum alone is the
-      // comparator.
+      // Step 3: remote metadata recheck. The content checksum is the
+      // comparator. The revision of this same read is what step 11 uploads
+      // over, so a provider with conditional writes refuses if the remote
+      // moves on after it.
+      final RemoteFile remoteMeta;
       final _RemoteContent beforeWrite;
       try {
+        remoteMeta = await provider.getFileMetadata(mapping.remoteFileId);
         beforeWrite = await _resolveRemoteContent(
-          await _provider.getFileMetadata(mapping.remoteFileId),
+          provider,
+          remoteMeta,
           mapping,
         );
       } on Object {
@@ -331,7 +338,7 @@ class SyncMergeRepositoryImpl implements SyncMergeRepository {
         // Only the downloaded bytes say what gets merged. If they are not the
         // reported version, recording that version as expected would upload
         // over it unseen: spend a round and read the metadata again.
-        if (_provider.checksumOf(downloaded) != beforeWrite.checksum) continue;
+        if (provider.checksumOf(downloaded) != beforeWrite.checksum) continue;
         remoteBytes = downloaded;
         expectedRemoteChecksum = beforeWrite.checksum;
       }
@@ -424,7 +431,7 @@ class SyncMergeRepositoryImpl implements SyncMergeRepository {
       // against `startReview`'s original snapshot: this round may go on to
       // find a genuinely new conflict below and return `MergeNeedsReview`
       // without finalizing, and the write already happened.
-      final localCandidateChecksum = _provider.checksumOf(candidateBytes);
+      final localCandidateChecksum = provider.checksumOf(candidateBytes);
       session.localChecksum = localCandidateChecksum;
 
       // Step 10 — T404. Persisted BEFORE the request goes out, because the
@@ -460,20 +467,27 @@ class SyncMergeRepositoryImpl implements SyncMergeRepository {
       final RemoteFile updated;
       final _RemoteContent readBack;
       try {
-        updated = await _provider.updateFile(
+        final accepted = await _uploadOver(
+          provider,
+          remoteMeta.revision,
           remoteFileId: mapping.remoteFileId,
           bytes: candidateBytes,
         );
-        readBack = await _resolveRemoteContent(updated, mapping);
+        if (accepted == null) {
+          // Nothing is in flight, so there is nothing to recover. The next
+          // round merges what the remote holds now.
+          await _clearPending(pending);
+          continue;
+        }
+        updated = accepted;
+        readBack = await _resolveRemoteContent(provider, updated, mapping);
       } on Object {
-        // T405/T406: Drive declares no `conditionalWrite`, so a CERTAIN
-        // rejection — the one outcome that would prove nothing was
-        // overwritten — cannot exist on this backend. Every failure after the
-        // request went out is transport-ambiguous: the write may well have
-        // landed. Recorded as such and left for recovery triage; never
-        // retried blindly, never marked synced, never marked failed. The same
-        // goes for a read-back that carries no checksum and whose bytes
-        // cannot be downloaded: there is nothing to verify against.
+        // T405/T406: every other failure after the request went out is
+        // transport-ambiguous: the write may well have landed. Recorded as
+        // such and left for recovery triage; never retried blindly, never
+        // marked synced, never marked failed. The same goes for a read-back
+        // that carries no checksum and whose bytes cannot be downloaded: there
+        // is nothing to verify against.
         await _markPendingAmbiguous(pending);
         _disposeSession(session);
         return const MergeRejected(
@@ -533,7 +547,7 @@ class SyncMergeRepositoryImpl implements SyncMergeRepository {
       }
       // Same rule as before the write, ahead of the short-circuit: a stale
       // download of our own upload must not stand in for the reported version.
-      if (_provider.checksumOf(redownloaded) != observedChecksum) continue;
+      if (provider.checksumOf(redownloaded) != observedChecksum) continue;
       final redownloadedFile = await _open(redownloaded, session.credentials);
       final redownloadedManifestDigest = kdbxManifestDigest(
         kdbxSemanticManifest(redownloadedFile),
@@ -547,7 +561,7 @@ class SyncMergeRepositoryImpl implements SyncMergeRepository {
           databaseId: session.databaseId.value,
           mapping: mapping,
           localChecksum: localCandidateChecksum,
-          remoteChecksum: _provider.checksumOf(redownloaded),
+          remoteChecksum: provider.checksumOf(redownloaded),
           modifiedTime: updated.modifiedTime,
         );
         await _clearPending(pending);
@@ -575,12 +589,38 @@ class SyncMergeRepositoryImpl implements SyncMergeRepository {
     );
   }
 
+  /// Uploads [bytes] over the version [expectedRevision] names. `null` means a
+  /// CERTAIN rejection: the remote is no longer at that revision and nothing
+  /// was written. Without a revision the write is unconditional, so a conflict
+  /// error proves nothing and is thrown like any other failure.
+  Future<RemoteFile?> _uploadOver(
+    CloudStorageProvider provider,
+    String? expectedRevision, {
+    required String remoteFileId,
+    required Uint8List bytes,
+  }) async {
+    try {
+      return await provider.updateFile(
+        remoteFileId: remoteFileId,
+        bytes: bytes,
+        expectedRevision: expectedRevision,
+      );
+    } on CloudStorageException catch (error) {
+      if (expectedRevision != null &&
+          error.code == CloudStorageErrorCode.conflict) {
+        return null;
+      }
+      rethrow;
+    }
+  }
+
   /// The checksum of what the remote holds according to [metadata]. When the
   /// provider reports none, the bytes are downloaded and hashed, as
   /// `DatabaseSyncOrchestrator` does, and returned so the caller works on the
   /// very bytes that were hashed. Throws when that download fails: every
   /// caller treats it like a failed metadata read.
   Future<_RemoteContent> _resolveRemoteContent(
+    CloudStorageProvider provider,
     RemoteFile metadata,
     DatabaseSyncMapping mapping,
   ) async {
@@ -592,7 +632,7 @@ class SyncMergeRepositoryImpl implements SyncMergeRepository {
       mapping.remoteFileId,
       providerId: mapping.providerId,
     );
-    return (checksum: _provider.checksumOf(bytes), bytes: bytes);
+    return (checksum: provider.checksumOf(bytes), bytes: bytes);
   }
 
   /// Flips the pending record to ambiguous (T406) on the paths where the
@@ -852,18 +892,25 @@ class SyncMergeRepositoryImpl implements SyncMergeRepository {
         MergeRecoveryDisposition.staleRecoveryLocal,
       );
     }
-    if (_provider.checksumOf(localBytes) != pending.localCommittedChecksum) {
+    // Hashing with the mapped provider also covers a database linked to
+    // another one since the dispatch: the recorded checksum cannot match.
+    final mapping = await _sync.getMapping(record.canonicalPath);
+    final provider = mapping == null
+        ? null
+        : _cloudStorageProviders.byId(mapping.providerId);
+    if (provider != null &&
+        provider.checksumOf(localBytes) != pending.localCommittedChecksum) {
       return const MergeRecoveryOutcome(
         MergeRecoveryDisposition.staleRecoveryLocal,
       );
     }
 
     // T408 — matching local: refetch remote metadata and triage on checksum.
-    // Drive is a bare `get`/`put` adapter: no `conditionalWrite` token to
-    // re-send and no `versionHistory` revision to fetch, so the step-3
-    // re-read plus the step-5 verification carry the whole safety here.
-    final mapping = await _sync.getMapping(record.canonicalPath);
-    if (mapping == null || mapping.remoteFileId != pending.remoteFileId) {
+    // Revisions are not persisted: a retry uploads over the one this read
+    // returns.
+    if (mapping == null ||
+        provider == null ||
+        mapping.remoteFileId != pending.remoteFileId) {
       // The mapping moved under the record; nothing can be verified against
       // it. Keep the evidence and stay ambiguous rather than guess.
       await _markPendingAmbiguous(pending);
@@ -874,8 +921,12 @@ class SyncMergeRepositoryImpl implements SyncMergeRepository {
     final RemoteFile remoteMeta;
     final String observed;
     try {
-      remoteMeta = await _provider.getFileMetadata(pending.remoteFileId);
-      observed = (await _resolveRemoteContent(remoteMeta, mapping)).checksum;
+      remoteMeta = await provider.getFileMetadata(pending.remoteFileId);
+      observed = (await _resolveRemoteContent(
+        provider,
+        remoteMeta,
+        mapping,
+      )).checksum;
     } on Object {
       await _markPendingAmbiguous(pending);
       return const MergeRecoveryOutcome(
@@ -903,26 +954,34 @@ class SyncMergeRepositoryImpl implements SyncMergeRepository {
     // (the candidate the review produced is exactly what is on disk) and
     // verify with the same step-5 read-back `commit` uses.
     if (observed == pending.expectedOldRemoteChecksum) {
-      final RemoteFile updated;
-      final String afterWrite;
+      final RemoteFile? updated;
+      final String? afterWrite;
       try {
-        updated = await _provider.updateFile(
+        updated = await _uploadOver(
+          provider,
+          remoteMeta.revision,
           remoteFileId: pending.remoteFileId,
           bytes: localBytes,
         );
-        afterWrite = (await _resolveRemoteContent(updated, mapping)).checksum;
+        afterWrite = updated == null
+            ? null
+            : (await _resolveRemoteContent(
+                provider,
+                updated,
+                mapping,
+              )).checksum;
       } on Object {
         await _markPendingAmbiguous(pending);
         return const MergeRecoveryOutcome(
           MergeRecoveryDisposition.stillAmbiguous,
         );
       }
-      if (afterWrite == pending.mergedChecksum) {
+      if (updated != null && afterWrite == pending.mergedChecksum) {
         await _finalizeMapping(
           databaseId: record.databaseId,
           mapping: mapping,
           localChecksum: pending.localCommittedChecksum,
-          remoteChecksum: afterWrite,
+          remoteChecksum: pending.mergedChecksum,
           modifiedTime: updated.modifiedTime,
         );
         await _clearPending(pending);
@@ -930,7 +989,8 @@ class SyncMergeRepositoryImpl implements SyncMergeRepository {
           MergeRecoveryDisposition.retriedAndFinalized,
         );
       }
-      // The retry raced another writer: a third state, handled below.
+      // The retry was refused or raced another writer: a third state, handled
+      // below.
     }
 
     // Step 7: the remote changed independently. Hand off to a new conflict —
@@ -1003,7 +1063,9 @@ class SyncMergeRepositoryImpl implements SyncMergeRepository {
     return file.readAsBytes();
   }
 
-  Future<Uint8List> _downloadRemoteBytes(DatabaseRecord record) async {
+  Future<(CloudStorageProvider, Uint8List)> _downloadRemoteBytes(
+    DatabaseRecord record,
+  ) async {
     final mapping = await _sync.getMapping(record.canonicalPath);
     if (mapping == null) {
       // D16: no remote to merge against. A merge review is only reachable from
@@ -1011,11 +1073,13 @@ class SyncMergeRepositoryImpl implements SyncMergeRepository {
       // the caller — a precondition, not a stale session.
       throw const SyncMergeFailure(MergeFailureCode.mergePreconditionFailed);
     }
+    final provider = _cloudStorageProviders.byId(mapping.providerId);
     try {
-      return await _sync.downloadRemoteFile(
+      final bytes = await _sync.downloadRemoteFile(
         mapping.remoteFileId,
         providerId: mapping.providerId,
       );
+      return (provider, bytes);
     } on SyncMergeFailure {
       rethrow;
     } on Object {
@@ -1419,6 +1483,7 @@ final class _MergeSession {
     required this.diff,
     required this.localBytes,
     required this.remoteBytes,
+    required this.provider,
     required this.localChecksum,
     required this.remoteChecksum,
   });
@@ -1440,6 +1505,9 @@ final class _MergeSession {
   /// so re-diffing a mutated tree would compare the merge against itself.
   final Uint8List localBytes;
   final Uint8List remoteBytes;
+
+  /// The mapped provider when the review was opened.
+  final CloudStorageProvider provider;
 
   /// FR-7 step 1/2's "expected base": the checksum `commit`'s staleness
   /// precheck compares the on-disk file against. Starts as the checksum

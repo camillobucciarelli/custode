@@ -6,6 +6,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kdbx/kdbx.dart';
 import 'package:password_manager/features/password_manager/data/datasources/sync_metadata_data_source.dart';
+import 'package:password_manager/features/password_manager/data/services/cloud_storage_provider_lookup.dart';
 import 'package:password_manager/features/password_manager/data/services/database_path_mutex.dart';
 import 'package:password_manager/features/password_manager/data/services/database_sync_orchestrator.dart';
 import 'package:password_manager/features/password_manager/data/services/vault_kdbx_service.dart';
@@ -87,7 +88,7 @@ void main() {
       final orchestrator = DatabaseSyncOrchestrator(
         resolveDatabaseId: (databasePath) async => databasePath,
         syncMetadataDataSource: metadata,
-        cloudStorageProvider: drive,
+        cloudStorageProviders: CloudStorageProviderLookup(googleDrive: drive),
         mutex: mutex,
       );
 

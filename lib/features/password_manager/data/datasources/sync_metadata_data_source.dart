@@ -26,10 +26,8 @@ import '../../domain/models/database_sync_mapping.dart';
 /// password, no key-file bytes or path, and no credential of any kind**.
 /// Anything secret placed here would be secret on disk.
 ///
-/// **There is no expected-old-token field, on purpose.** A concurrency token is
-/// only ever sent to a backend that declares a conditional write; the one
-/// storage backend this app has (Drive) does not, so an expected-old-token
-/// column would be null in every row ever written.
+/// **There is no expected-revision field, on purpose.** Recovery reads the
+/// remote metadata anyway, and retries over the revision of that read.
 class PendingMergeUpload extends Equatable {
   const PendingMergeUpload({
     required this.databasePath,

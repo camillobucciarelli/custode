@@ -6,6 +6,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kdbx/kdbx.dart';
 import 'package:password_manager/features/password_manager/data/datasources/sync_metadata_data_source.dart';
+import 'package:password_manager/features/password_manager/data/services/cloud_storage_provider_lookup.dart';
 import 'package:password_manager/features/password_manager/data/services/database_file_hash_recorder.dart';
 import 'package:password_manager/features/password_manager/data/services/database_import_service.dart';
 import 'package:password_manager/features/password_manager/data/services/database_path_mutex.dart';
@@ -954,7 +955,7 @@ void main() {
         () => DatabaseSyncOrchestrator(
           resolveDatabaseId: (databasePath) async => databasePath,
           syncMetadataDataSource: metadata,
-          cloudStorageProvider: drive,
+          cloudStorageProviders: CloudStorageProviderLookup(googleDrive: drive),
           mutex: RefusingDatabasePathMutex(),
         ).syncNow(localFile.path),
         throwsA(isA<LockRefused>()),
@@ -969,7 +970,7 @@ void main() {
       final result = await DatabaseSyncOrchestrator(
         resolveDatabaseId: (databasePath) async => databasePath,
         syncMetadataDataSource: metadata,
-        cloudStorageProvider: drive,
+        cloudStorageProviders: CloudStorageProviderLookup(googleDrive: drive),
         mutex: recording,
       ).syncNow(localFile.path);
       expect(result, isA<SyncNowSuccess>());
@@ -1012,7 +1013,9 @@ void main() {
       final orchestrator = DatabaseSyncOrchestrator(
         resolveDatabaseId: (databasePath) async => databasePath,
         syncMetadataDataSource: metadata,
-        cloudStorageProvider: _HangingProvider(),
+        cloudStorageProviders: CloudStorageProviderLookup(
+          googleDrive: _HangingProvider(),
+        ),
         mutex: mutex,
         remoteCallTimeout: const Duration(milliseconds: 200),
       );

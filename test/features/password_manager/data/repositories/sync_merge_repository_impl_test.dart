@@ -40,12 +40,14 @@ import 'package:kdbx/src/kdbx_object.dart' show KdbxObjectInternal;
 import 'package:password_manager/features/password_manager/data/datasources/secure_data_source.dart';
 import 'package:password_manager/features/password_manager/data/datasources/sync_metadata_data_source.dart';
 import 'package:password_manager/features/password_manager/data/repositories/sync_merge_repository_impl.dart';
+import 'package:password_manager/features/password_manager/data/services/cloud_storage_provider_lookup.dart';
 import 'package:password_manager/features/password_manager/data/services/database_path_mutex.dart';
 import 'package:password_manager/features/password_manager/data/services/kdbx_merge_adapter.dart';
 import 'package:password_manager/features/password_manager/data/services/kdbx_semantic_manifest.dart';
 import 'package:password_manager/features/password_manager/data/services/safe_vault_file_writer.dart';
 import 'package:password_manager/features/password_manager/domain/entities/database_record.dart';
 import 'package:password_manager/features/password_manager/domain/entities/database_security_profile.dart';
+import 'package:password_manager/features/password_manager/domain/models/cloud_storage_error.dart';
 import 'package:password_manager/features/password_manager/domain/models/database_sync_mapping.dart';
 import 'package:password_manager/features/password_manager/domain/models/remote_file.dart';
 import 'package:password_manager/features/password_manager/domain/repositories/cloud_storage_provider.dart';
@@ -55,6 +57,8 @@ import 'package:password_manager/features/password_manager/domain/repositories/d
 import 'package:password_manager/features/password_manager/domain/repositories/sync_merge_repository.dart';
 import 'package:password_manager/features/password_manager/domain/models/sync_merge_models.dart';
 import 'package:password_manager/features/password_manager/domain/services/sync_merge_policy.dart';
+
+import '../provider_shape.dart';
 
 // Obviously fake, non-secret test material. Each string is distinctive so the
 // T303 leak scan can look for it verbatim.
@@ -77,7 +81,21 @@ const _sharedAttachmentName = 'shared.bin';
 const _databaseDescription = 'unrelated description that must survive';
 const _historyUserName = 'alice-history-revision';
 
+/// The provider the running test talks to. Also set while the groups are
+/// declared.
+var _shape = ProviderShape.google;
+
 void main() {
+  for (final shape in ProviderShape.values) {
+    group('${shape.name} shape:', () {
+      _shape = shape;
+      setUp(() => _shape = shape);
+      _suite();
+    });
+  }
+}
+
+void _suite() {
   late Directory temp;
 
   setUp(() async {
@@ -297,7 +315,7 @@ void main() {
       expect(harness.remote.content, onDisk);
       expect(
         harness.syncMetadata.upsertCalls.single.lastSyncedLocalChecksum,
-        md5.convert(onDisk).toString(),
+        _shape.checksumOf(onDisk),
       );
 
       // FR-2's session lifecycle: a finalized commit disposes the session.
@@ -1177,7 +1195,10 @@ void main() {
         'in-metadata',
         DateTime.utc(2030),
       );
-      harness.remote.onDownload = () => harness.remote.content = newer;
+      harness.remote.onDownload = () {
+        harness.remote.onDownload = null;
+        harness.remote.content = newer;
+      };
 
       final outcome = await harness.repository.commit(summary.sessionId);
 
@@ -1248,7 +1269,7 @@ void main() {
       expect(harness.syncMetadata.upsertCalls, hasLength(1));
       expect(
         harness.syncMetadata.upsertCalls.single.lastSyncedRemoteChecksum,
-        md5.convert(harness.remote.content).toString(),
+        _shape.checksumOf(harness.remote.content),
       );
     });
 
@@ -1597,7 +1618,7 @@ void main() {
         _localUserName,
         _remoteUserName,
         'username',
-        md5.convert(harness.localBytes).toString(),
+        _shape.checksumOf(harness.localBytes),
       ];
       final digests = <String>{
         for (final input in inputs) ...[
@@ -2543,7 +2564,7 @@ void main() {
         expect(await backup.exists(), isTrue);
         expect(await backup.readAsBytes(), fixture.localBytes);
         final local = await File(harness.databasePath).readAsBytes();
-        expect(md5.convert(local).toString(), record.localCommittedChecksum);
+        expect(_shape.checksumOf(local), record.localCommittedChecksum);
         final mapping = harness.syncMetadata.upsertCalls.single;
         expect(mapping.lastSyncedLocalChecksum, record.localCommittedChecksum);
         expect(mapping.lastSyncedRemoteChecksum, harness.remote.checksum());
@@ -3123,6 +3144,291 @@ void main() {
       });
     });
 
+    group('issue #296 T010 an upload refused with a conflict', () {
+      if (!_shape.conditionalWrites) {
+        test('without a revision proves nothing: commit and recovery stay '
+            'ambiguous', () async {
+          final harness = await _Harness.build(
+            g4Temp,
+            fixture: await _t401Fixture(g4Temp),
+          );
+          harness.remote.updateFileError = const CloudStorageException(
+            CloudStorageErrorCode.conflict,
+          );
+          final summary = await harness.repository.startReview(
+            harness.databaseId,
+          );
+
+          expect(
+            await harness.repository.commit(summary.sessionId),
+            const MergeRejected(
+              MergeFailureCode.uploadOutcomeAmbiguous,
+              localCommitCompleted: true,
+            ),
+          );
+          final recovery = await harness.restart().recoverPending(
+            harness.databaseId,
+          );
+          expect(recovery.disposition, MergeRecoveryDisposition.stillAmbiguous);
+          expect(harness.drive.expectedRevisions, [null, null]);
+        });
+        return;
+      }
+
+      // Another device saves over [content], [generation] by [generation].
+      Future<Uint8List> edited(
+        _FixturePair fixture,
+        Uint8List content,
+        int generation,
+      ) => _withDescription(
+        content,
+        fixture.credentials,
+        'other-device-$generation',
+        DateTime.utc(2030, 1, generation),
+      );
+
+      test('commit merges the version that refused it and uploads over that '
+          'one', () async {
+        final fixture = await _t401Fixture(g4Temp);
+        final harness = await _Harness.build(g4Temp, fixture: fixture);
+        final summary = await harness.repository.startReview(
+          harness.databaseId,
+        );
+        harness.remote.beforeUpload = () async {
+          harness.remote.beforeUpload = null;
+          harness.remote.content = await edited(
+            fixture,
+            harness.remote.content,
+            1,
+          );
+        };
+
+        final outcome = await harness.repository.commit(summary.sessionId);
+
+        expect(outcome, isA<MergeApplied>());
+        expect(harness.drive.expectedRevisions, ['rev-1', 'rev-2']);
+        expect(harness.drive.getMetadataCalls, 2, reason: 'one per round');
+        final merged = await KdbxFormat().read(
+          harness.remote.content,
+          fixture.credentials,
+        );
+        expect(
+          merged.body.meta.databaseDescription.get(),
+          'other-device-1',
+          reason: 'the other device must survive',
+        );
+        expect(
+          await File(harness.databasePath).readAsBytes(),
+          harness.remote.content,
+        );
+        expect(
+          await harness.syncMetadata.getPendingUpload(harness.databasePath),
+          isNull,
+        );
+      });
+
+      test('a remote that wins every round spends the budget: the local merge '
+          'stays, nothing is overwritten or left to recover', () async {
+        final fixture = await _t401Fixture(g4Temp);
+        final harness = await _Harness.build(g4Temp, fixture: fixture);
+        final summary = await harness.repository.startReview(
+          harness.databaseId,
+        );
+        var generation = 0;
+        late Uint8List other;
+        harness.remote.beforeUpload = () async => harness.remote.content =
+            other = await edited(fixture, harness.remote.content, ++generation);
+
+        final outcome = await harness.repository.commit(summary.sessionId);
+
+        expect(
+          outcome,
+          const MergeRejected(
+            MergeFailureCode.unresolvedConflict,
+            localCommitCompleted: true,
+          ),
+        );
+        expect(harness.drive.updateCalls, hasLength(3));
+        expect(harness.remote.content, other);
+        expect(
+          await File(harness.databasePath).readAsBytes(),
+          harness.drive.updateCalls.last,
+        );
+        expect(harness.syncMetadata.upsertCalls, isEmpty);
+        expect(
+          await harness.syncMetadata.getPendingUpload(harness.databasePath),
+          isNull,
+        );
+      });
+
+      test(
+        'recovery retries over the revision of its own metadata read',
+        () async {
+          final fixture = await _t401Fixture(g4Temp);
+          final harness = await _ambiguousCommit(g4Temp, fixture);
+          // The old content again, but as a newer version.
+          harness.remote.content = fixture.localBytes;
+          harness.remote.content = fixture.remoteBytes;
+          final metadataCalls = harness.drive.getMetadataCalls;
+
+          final outcome = await harness.restart().recoverPending(
+            harness.databaseId,
+          );
+
+          expect(
+            outcome.disposition,
+            MergeRecoveryDisposition.retriedAndFinalized,
+          );
+          expect(harness.drive.expectedRevisions, ['rev-1', 'rev-3']);
+          expect(harness.drive.getMetadataCalls, metadataCalls + 1);
+        },
+      );
+
+      test('a remote that changes before the recovery retry is handed off as '
+          'a new conflict, not overwritten', () async {
+        final fixture = await _t401Fixture(g4Temp);
+        final harness = await _ambiguousCommit(g4Temp, fixture);
+        final mergedLocal = await File(harness.databasePath).readAsBytes();
+        final other = await edited(fixture, fixture.remoteBytes, 1);
+        harness.remote.beforeUpload = () async =>
+            harness.remote.content = other;
+
+        final outcome = await harness.restart().recoverPending(
+          harness.databaseId,
+        );
+
+        expect(outcome.disposition, MergeRecoveryDisposition.needsNewConflict);
+        expect(harness.remote.content, other);
+        expect(await File(harness.databasePath).readAsBytes(), mergedLocal);
+        expect(harness.syncMetadata.upsertCalls, isEmpty);
+        expect(
+          await harness.syncMetadata.getPendingUpload(harness.databasePath),
+          isNull,
+        );
+      });
+    });
+
+    group('issue #296 T011 the mapped provider', () {
+      DatabaseSyncMapping linkedTo(_Harness harness, String providerId) =>
+          harness.sync.mapping!.copyWith(providerId: providerId);
+
+      test('review and commit talk to it alone', () async {
+        final harness = await _Harness.build(
+          g4Temp,
+          fixture: await _t401Fixture(g4Temp),
+        );
+        harness.sync.mapping = linkedTo(harness, 'dropbox');
+        final dropbox = _FakeCloudStorageProvider(
+          harness.remote,
+          providerId: 'dropbox',
+        );
+        final repository = harness.restart(dropbox: dropbox);
+
+        final summary = await repository.startReview(harness.databaseId);
+        final outcome = await repository.commit(summary.sessionId);
+
+        expect(outcome, isA<MergeApplied>());
+        expect(dropbox.updateCalls, hasLength(1));
+        expect(harness.syncMetadata.upsertCalls.single.providerId, 'dropbox');
+        expect(harness.drive.getMetadataCalls, 0);
+        expect(harness.drive.updateCalls, isEmpty);
+      });
+
+      test('a database linked to another provider during the review is not '
+          'committed', () async {
+        final fixture = await _t401Fixture(g4Temp);
+        final harness = await _Harness.build(g4Temp, fixture: fixture);
+        final dropbox = _FakeCloudStorageProvider(
+          harness.remote,
+          providerId: 'dropbox',
+        );
+        final repository = harness.restart(dropbox: dropbox);
+        final summary = await repository.startReview(harness.databaseId);
+        harness.sync.mapping = linkedTo(harness, 'dropbox');
+
+        expect(
+          await repository.commit(summary.sessionId),
+          const MergeRejected(
+            MergeFailureCode.mergePreconditionFailed,
+            localCommitCompleted: false,
+          ),
+        );
+        expect([...harness.drive.updateCalls, ...dropbox.updateCalls], isEmpty);
+        expect(
+          await File(harness.databasePath).readAsBytes(),
+          fixture.localBytes,
+        );
+      });
+
+      test('recovery uploads nothing to another provider, even under the '
+          'same remote file id', () async {
+        final harness = await _ambiguousCommit(
+          g4Temp,
+          await _t401Fixture(g4Temp),
+        );
+        harness.sync.mapping = linkedTo(harness, 'dropbox');
+        final dropbox = _FakeCloudStorageProvider(
+          harness.remote,
+          providerId: 'dropbox',
+          hash: (bytes) => sha512.convert(bytes).toString(),
+        );
+        final uploads = harness.drive.updateCalls.length;
+
+        final outcome = await harness
+            .restart(dropbox: dropbox)
+            .recoverPending(harness.databaseId);
+
+        expect(
+          outcome.disposition,
+          MergeRecoveryDisposition.staleRecoveryLocal,
+        );
+        expect(dropbox.getMetadataCalls, 0);
+        expect(dropbox.updateCalls, isEmpty);
+        expect(harness.drive.updateCalls, hasLength(uploads));
+      });
+
+      test('an unknown id fails review and recovery with no side '
+          'effects', () async {
+        final harness = await _ambiguousCommit(
+          g4Temp,
+          await _t401Fixture(g4Temp),
+        );
+        harness.sync.mapping = linkedTo(harness, 'unknown_provider');
+        final local = await File(harness.databasePath).readAsBytes();
+        final pendingWrites = harness.syncMetadata.pendingUploadCalls.length;
+        final uploads = harness.drive.updateCalls.length;
+        final reads = harness.drive.getMetadataCalls;
+        final downloads = harness.sync.downloadCalls;
+        final repository = harness.restart();
+
+        for (final call in <Future<void> Function()>[
+          () => repository.startReview(harness.databaseId),
+          () => repository.recoverPending(harness.databaseId),
+        ]) {
+          await expectLater(
+            call(),
+            throwsA(
+              isA<CloudStorageException>().having(
+                (e) => e.code,
+                'code',
+                CloudStorageErrorCode.unsupportedProvider,
+              ),
+            ),
+          );
+        }
+
+        expect(await File(harness.databasePath).readAsBytes(), local);
+        expect(
+          harness.syncMetadata.pendingUploadCalls,
+          hasLength(pendingWrites),
+        );
+        expect(harness.syncMetadata.upsertCalls, isEmpty);
+        expect(harness.drive.updateCalls, hasLength(uploads));
+        expect(harness.drive.getMetadataCalls, reads);
+        expect(harness.sync.downloadCalls, downloads);
+      });
+    });
+
     group('T509 serialization', () {
       test('commit, restart recovery and an external writer on the same '
           'database never overlap inside the shared mutex', () async {
@@ -3135,7 +3441,9 @@ void main() {
           syncRepository: harness.sync,
           secureDataSource: harness.secure,
           mutex: mutex,
-          cloudStorageProvider: harness.drive,
+          cloudStorageProviders: CloudStorageProviderLookup(
+            googleDrive: harness.drive,
+          ),
           syncMetadataDataSource: harness.syncMetadata,
         );
 
@@ -3562,15 +3870,19 @@ class _Harness {
 
   /// A process restart: a brand-new repository with no in-memory session,
   /// over the same persisted state (files, mapping, pending record).
-  SyncMergeRepositoryImpl restart() => SyncMergeRepositoryImpl(
-    registryRepository: registry,
-    securityRepository: security,
-    syncRepository: sync,
-    secureDataSource: secure,
-    mutex: mutex,
-    cloudStorageProvider: drive,
-    syncMetadataDataSource: syncMetadata,
-  );
+  SyncMergeRepositoryImpl restart({CloudStorageProvider? dropbox}) =>
+      SyncMergeRepositoryImpl(
+        registryRepository: registry,
+        securityRepository: security,
+        syncRepository: sync,
+        secureDataSource: secure,
+        mutex: mutex,
+        cloudStorageProviders: CloudStorageProviderLookup(
+          googleDrive: drive,
+          dropbox: dropbox,
+        ),
+        syncMetadataDataSource: syncMetadata,
+      );
   final MergeDatabaseId databaseId;
   final String databasePath;
   final String keyFilePath;
@@ -3773,7 +4085,7 @@ class _Harness {
         syncRepository: sync,
         secureDataSource: secure,
         mutex: mutex,
-        cloudStorageProvider: drive,
+        cloudStorageProviders: CloudStorageProviderLookup(googleDrive: drive),
         syncMetadataDataSource: syncMetadata,
         safeWriter: safeWriter,
         adapter: adapter,
@@ -4024,9 +4336,21 @@ class _FakeSyncRepository implements DatabaseSyncRepository {
 /// (metadata + uploads), so a test can simulate a concurrent writer by
 /// mutating [content] directly, or by racing it mid-upload via [onUpload].
 class _FakeRemoteDrive {
-  _FakeRemoteDrive(this.content);
+  _FakeRemoteDrive(this._content);
 
-  Uint8List content;
+  Uint8List _content;
+  Uint8List get content => _content;
+  set content(Uint8List bytes) {
+    _content = bytes;
+    _revisions++;
+  }
+
+  int _revisions = 1;
+  String? get revision => _shape.conditionalWrites ? 'rev-$_revisions' : null;
+
+  /// Runs when an upload arrives, before the provider looks at the file: what
+  /// another device does after the metadata read.
+  Future<void> Function()? beforeUpload;
   Object? downloadError;
   Object? getMetadataError;
   Object? updateFileError;
@@ -4048,10 +4372,9 @@ class _FakeRemoteDrive {
   /// non-executable read-back FR-7 calls `ambiguous`.
   bool suppressChecksumOnUpdate = false;
 
-  /// The provider's checksum algorithm. MD5, as Google reports it, unless a
-  /// test swaps it to prove the repository treats checksums as opaque.
-  String Function(Uint8List bytes) checksumOf = (bytes) =>
-      md5.convert(bytes).toString();
+  /// The provider's checksum algorithm, the one of [_shape] unless a test swaps
+  /// it to prove the repository treats checksums as opaque.
+  String Function(Uint8List bytes) checksumOf = _shape.checksumOf;
 
   String checksum() => checksumOf(content);
 
@@ -4061,17 +4384,25 @@ class _FakeRemoteDrive {
 }
 
 class _FakeCloudStorageProvider implements CloudStorageProvider {
-  _FakeCloudStorageProvider(this.remote);
+  _FakeCloudStorageProvider(
+    this.remote, {
+    this.providerId = 'google_drive',
+    this.hash,
+  });
+
+  /// Overrides the algorithm of [remote], for two providers side by side.
+  final String Function(Uint8List bytes)? hash;
 
   final _FakeRemoteDrive remote;
   final List<Uint8List> updateCalls = <Uint8List>[];
+  final List<String?> expectedRevisions = <String?>[];
   int getMetadataCalls = 0;
 
   @override
-  String get providerId => 'google_drive';
+  final String providerId;
 
   @override
-  String checksumOf(Uint8List bytes) => remote.checksumOf(bytes);
+  String checksumOf(Uint8List bytes) => (hash ?? remote.checksumOf)(bytes);
 
   @override
   Future<RemoteFile> getFileMetadata(String remoteFileId) async {
@@ -4083,6 +4414,7 @@ class _FakeCloudStorageProvider implements CloudStorageProvider {
       name: 'fixture.kdbx',
       contentChecksum: remote.reportChecksum(),
       modifiedTime: DateTime.now(),
+      revision: remote.revision,
     );
   }
 
@@ -4090,9 +4422,18 @@ class _FakeCloudStorageProvider implements CloudStorageProvider {
   Future<RemoteFile> updateFile({
     required String remoteFileId,
     required Uint8List bytes,
+    String? expectedRevision,
   }) async {
     updateCalls.add(bytes);
+    expectedRevisions.add(expectedRevision);
     if (remote.updateFileError != null) throw remote.updateFileError!;
+    await remote.beforeUpload?.call();
+    if (_shape.conditionalWrites) {
+      if (expectedRevision == null) throw StateError('unconditional write');
+      if (expectedRevision != remote.revision) {
+        throw const CloudStorageException(CloudStorageErrorCode.conflict);
+      }
+    }
     final race = remote.onUpload;
     remote.content = race == null ? bytes : await race(bytes);
     return RemoteFile(
@@ -4103,6 +4444,7 @@ class _FakeCloudStorageProvider implements CloudStorageProvider {
           ? null
           : remote.reportChecksum(),
       modifiedTime: DateTime.now(),
+      revision: remote.revision,
     );
   }
 

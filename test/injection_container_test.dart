@@ -9,7 +9,9 @@ import 'package:password_manager/features/password_manager/data/datasources/secu
 import 'package:password_manager/features/password_manager/data/services/legacy_database_registry_migration.dart';
 import 'package:password_manager/features/password_manager/data/services/database_sync_orchestrator.dart';
 import 'package:password_manager/features/password_manager/data/services/database_path_mutex.dart';
+import 'package:password_manager/features/password_manager/data/services/cloud_storage_provider_lookup.dart';
 import 'package:password_manager/features/password_manager/data/services/google_drive_storage_provider.dart';
+import 'package:password_manager/features/password_manager/domain/models/cloud_storage_error.dart';
 import 'package:password_manager/features/password_manager/domain/repositories/cloud_storage_provider.dart';
 import 'package:password_manager/features/password_manager/domain/usecases/link_database_to_remote_usecase.dart';
 import 'package:password_manager/features/password_manager/domain/usecases/sync_database_now_usecase.dart';
@@ -228,13 +230,16 @@ void main() {
     await di.init();
 
     final adapter = di.sl<GoogleDriveStorageProvider>();
-    final port = di.sl<CloudStorageProvider>();
+    final providers = di.sl<CloudStorageProviderLookup>();
 
-    // One instance, bound directly — not a second construction and not a
-    // registry lookup.
-    expect(identical(port, adapter), isTrue);
-    expect(port.providerId, 'google_drive');
-    expect(identical(di.sl<CloudStorageProvider>(), port), isTrue);
+    // One instance behind the lookup, and no way to a provider around it.
+    expect(identical(providers.byId('google_drive'), adapter), isTrue);
+    expect(di.sl.isRegistered<CloudStorageProvider>(), isFalse);
+    // Issue #296: not offered before its adapter exists (T016/T017).
+    expect(
+      () => providers.byId('dropbox'),
+      throwsA(isA<CloudStorageException>()),
+    );
 
     // The two meaningful use cases resolve; no pass-through use case was
     // added for the repository's simple getters.

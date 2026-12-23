@@ -51,7 +51,7 @@ void _usePhoneViewport(WidgetTester tester) {
 /// remove a file from the list — the scenario the fix targets.
 class _FakeUnlinkedSyncRepository extends FakeDatabaseSyncRepository {
   @override
-  Future<bool> isConnected() async => true;
+  Future<bool> isConnected({required String providerId}) async => true;
 
   @override
   Future<DatabaseSyncMapping?> getMapping(String databasePath) async => null;
@@ -60,11 +60,15 @@ class _FakeUnlinkedSyncRepository extends FakeDatabaseSyncRepository {
   Future<List<DatabaseSyncMapping>> getAllMappings() async => const [];
 
   @override
-  Future<StorageAccountSummary> getConnectedAccount() async =>
-      const StorageAccountSummary(displayLabel: 'Google Drive account');
+  Future<StorageAccountSummary> getConnectedAccount({
+    required String providerId,
+  }) async => const StorageAccountSummary(displayLabel: 'Google Drive account');
 
   @override
-  Future<List<RemoteFile>> listRemoteFiles({String? query}) async {
+  Future<List<RemoteFile>> listRemoteFiles({
+    required String providerId,
+    String? query,
+  }) async {
     const all = [_fileA, _fileB];
     if (query == null || query.isEmpty) return all;
     return all
@@ -104,20 +108,23 @@ class _RecoveringUnlinkedSyncRepository extends _FakeUnlinkedSyncRepository {
   Completer<void>? connectGate;
 
   @override
-  Future<void> connect() async {
+  Future<void> connect({required String providerId}) async {
     connectCalls += 1;
     await connectGate?.future;
     if (connectError != null) throw connectError!;
   }
 
   @override
-  Future<List<RemoteFile>> listRemoteFiles({String? query}) async {
+  Future<List<RemoteFile>> listRemoteFiles({
+    required String providerId,
+    String? query,
+  }) async {
     listCalls += 1;
     queries.add(query);
     if (listCalls <= authorizationFailures) {
       throw authorizationError;
     }
-    return super.listRemoteFiles(query: query);
+    return super.listRemoteFiles(providerId: providerId, query: query);
   }
 }
 
@@ -137,7 +144,7 @@ class _BackgroundReconnectSyncRepository extends FakeDatabaseSyncRepository {
   Completer<void>? connectGate;
 
   @override
-  Future<void> connect() async {
+  Future<void> connect({required String providerId}) async {
     connectCalls += 1;
     await connectGate?.future;
     connected = true;

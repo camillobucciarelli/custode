@@ -12,6 +12,7 @@ class LinkDatabaseToRemoteUseCase {
 
   Future<DatabaseSyncMapping> call({
     required String databasePath,
+    required String providerId,
     String? remoteFileId,
     String? remoteFileName,
   }) {
@@ -25,6 +26,7 @@ class LinkDatabaseToRemoteUseCase {
     }
     return repository.linkDatabaseToRemote(
       databasePath: path,
+      providerId: providerId,
       remoteFileId: _blankToNull(remoteFileId),
       remoteFileName: _blankToNull(remoteFileName),
     );

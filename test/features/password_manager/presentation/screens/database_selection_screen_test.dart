@@ -797,6 +797,7 @@ class _FailingLinkSyncRepository extends FakeDatabaseSyncRepository {
   @override
   Future<DatabaseSyncMapping> linkDatabaseToRemote({
     required String databasePath,
+    required String providerId,
     String? remoteFileId,
     String? remoteFileName,
   }) async => throw Exception('upload failed');

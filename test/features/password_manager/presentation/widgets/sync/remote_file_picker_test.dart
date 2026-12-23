@@ -23,25 +23,28 @@ class _RecordingSyncRepository extends FakeDatabaseSyncRepository {
   Object? listError;
 
   @override
-  Future<void> connect() async {
+  Future<void> connect({required String providerId}) async {
     calls.add('connect');
     final error = connectError;
     if (error != null) throw error;
-    await super.connect();
+    await super.connect(providerId: providerId);
   }
 
   @override
-  Future<void> disconnect() async {
+  Future<void> disconnect({required String providerId}) async {
     calls.add('disconnect');
-    await super.disconnect();
+    await super.disconnect(providerId: providerId);
   }
 
   @override
-  Future<List<RemoteFile>> listRemoteFiles({String? query}) async {
+  Future<List<RemoteFile>> listRemoteFiles({
+    required String providerId,
+    String? query,
+  }) async {
     calls.add('list');
     final error = listError;
     if (error != null) throw error;
-    return super.listRemoteFiles(query: query);
+    return super.listRemoteFiles(providerId: providerId, query: query);
   }
 }
 

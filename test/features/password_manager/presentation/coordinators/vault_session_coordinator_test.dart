@@ -1089,10 +1089,10 @@ class _FakeSyncRepository implements DatabaseSyncRepository {
   bool failNextMove = false;
 
   @override
-  Future<void> connect() async {}
+  Future<void> connect({required String providerId}) async {}
 
   @override
-  Future<void> disconnect() async {}
+  Future<void> disconnect({required String providerId}) async {}
 
   @override
   Future<Uint8List> downloadRemoteFile(
@@ -1109,11 +1109,12 @@ class _FakeSyncRepository implements DatabaseSyncRepository {
   Future<List<DatabaseSyncMapping>> getAllMappings() async => const [];
 
   @override
-  Future<bool> isConnected() async => false;
+  Future<bool> isConnected({required String providerId}) async => false;
 
   @override
   Future<DatabaseSyncMapping> linkDatabaseToRemote({
     required String databasePath,
+    required String providerId,
     String? remoteFileId,
     String? remoteFileName,
   }) async {
@@ -1121,7 +1122,10 @@ class _FakeSyncRepository implements DatabaseSyncRepository {
   }
 
   @override
-  Future<List<RemoteFile>> listRemoteFiles({String? query}) async {
+  Future<List<RemoteFile>> listRemoteFiles({
+    required String providerId,
+    String? query,
+  }) async {
     return const [];
   }
 
@@ -1170,6 +1174,7 @@ class _FakeSyncRepository implements DatabaseSyncRepository {
   }
 
   @override
-  Future<StorageAccountSummary> getConnectedAccount() async =>
-      const StorageAccountSummary(displayLabel: 'Google Drive account');
+  Future<StorageAccountSummary> getConnectedAccount({
+    required String providerId,
+  }) async => const StorageAccountSummary(displayLabel: 'Google Drive account');
 }

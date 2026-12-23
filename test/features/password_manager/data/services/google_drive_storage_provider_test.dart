@@ -162,6 +162,39 @@ void main() {
       },
     );
 
+    test(
+      'Drive has no revision, and an expected one changes no request',
+      () async {
+        final p = provider(
+          (_) => json({'id': 'n', 'name': 'n.kdbx', 'headRevisionId': 'r1'}),
+        );
+        expect((await p.getFileMetadata('n')).revision, isNull);
+        Future<List<Object>> sent(String? expectedRevision) async {
+          requests.clear();
+          await p.updateFile(
+            remoteFileId: 'n',
+            bytes: Uint8List.fromList([1, 2]),
+            expectedRevision: expectedRevision,
+          );
+          return [
+            for (final r in requests) ...[
+              r.method,
+              r.url, // The fake auth mints a new token for every request.
+              {...r.headers}..remove('Authorization'), r.bodyBytes,
+            ],
+          ];
+        }
+
+        final unconditional = await sent(null);
+        expect(
+          unconditional,
+          hasLength(8),
+          reason: 'the upload and its read-back',
+        );
+        expect(await sent('r1'), unconditional);
+      },
+    );
+
     test('account summary maps label and email; fallback preserved', () async {
       final p = provider((_) => json({}));
       auth.account = DriveAuthService.fallbackAccount;

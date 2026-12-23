@@ -42,9 +42,16 @@ abstract class CloudStorageProvider {
   });
 
   /// Replaces the bytes of [remoteFileId]; returns fresh metadata.
+  ///
+  /// [expectedRevision] is the [RemoteFile.revision] of the read the caller
+  /// decided on, never one fetched just for this call. A provider with
+  /// conditional writes must write nothing and throw
+  /// `CloudStorageErrorCode.conflict` when the file is no longer at that
+  /// revision; a provider without them ignores it.
   Future<RemoteFile> updateFile({
     required String remoteFileId,
     required Uint8List bytes,
+    String? expectedRevision,
   });
 
   Future<Uint8List> downloadFile(String remoteFileId);

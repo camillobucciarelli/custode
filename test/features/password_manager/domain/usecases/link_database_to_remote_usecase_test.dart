@@ -10,12 +10,14 @@ class _RecordingSyncRepository extends FakeDatabaseSyncRepository {
   @override
   Future<DatabaseSyncMapping> linkDatabaseToRemote({
     required String databasePath,
+    required String providerId,
     String? remoteFileId,
     String? remoteFileName,
   }) {
     calls.add((path: databasePath, id: remoteFileId, name: remoteFileName));
     return super.linkDatabaseToRemote(
       databasePath: databasePath,
+      providerId: providerId,
       remoteFileId: remoteFileId,
       remoteFileName: remoteFileName,
     );
@@ -33,7 +35,11 @@ void main() {
 
   test('blank database path is rejected before touching the repository', () {
     expect(
-      () => useCase(databasePath: '   ', remoteFileId: 'x'),
+      () => useCase(
+        databasePath: '   ',
+        providerId: 'google_drive',
+        remoteFileId: 'x',
+      ),
       throwsArgumentError,
     );
     expect(repository.calls, isEmpty);
@@ -42,7 +48,11 @@ void main() {
   test(
     'blank remote id means "create new": repository receives null',
     () async {
-      await useCase(databasePath: '/db.kdbx', remoteFileId: '  ');
+      await useCase(
+        databasePath: '/db.kdbx',
+        providerId: 'google_drive',
+        remoteFileId: '  ',
+      );
 
       expect(repository.calls.single.id, isNull);
       expect(repository.calls.single.path, '/db.kdbx');
@@ -52,6 +62,7 @@ void main() {
   test('id and name are trimmed and forwarded; mapping is returned', () async {
     final mapping = await useCase(
       databasePath: ' /db.kdbx ',
+      providerId: 'google_drive',
       remoteFileId: ' remote-7 ',
       remoteFileName: ' Vault.kdbx ',
     );

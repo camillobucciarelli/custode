@@ -8,6 +8,7 @@ import 'package:loggy/loggy.dart';
 
 import '../../domain/errors/google_authorization_required_exception.dart';
 import '../../domain/models/cloud_storage_error.dart';
+import '../../domain/models/database_sync_mapping.dart';
 import '../../domain/models/remote_file.dart';
 import '../../domain/models/storage_account_summary.dart';
 import '../../domain/repositories/cloud_storage_provider.dart';
@@ -61,10 +62,13 @@ class GoogleDriveStorageProvider implements CloudStorageProvider {
     required Uint8List bytes,
   }) => _guard(() => _api.createFile(fileName: name, bytes: bytes));
 
+  /// [expectedRevision] is ignored: Drive API v3 documents no conditional
+  /// write for files.update (no If-Match, etag or expected revision).
   @override
   Future<RemoteFile> updateFile({
     required String remoteFileId,
     required Uint8List bytes,
+    String? expectedRevision,
   }) => _guard(() => _api.updateFile(fileId: remoteFileId, bytes: bytes));
 
   @override

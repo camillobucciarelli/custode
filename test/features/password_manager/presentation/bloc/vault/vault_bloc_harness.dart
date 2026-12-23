@@ -260,7 +260,7 @@ class FakeSyncRepository implements DatabaseSyncRepository {
   Future<DatabaseSyncMapping?> getMapping(String databasePath) async => null;
 
   @override
-  Future<bool> isConnected() async => false;
+  Future<bool> isConnected({required String providerId}) async => false;
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
