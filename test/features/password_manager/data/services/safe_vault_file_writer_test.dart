@@ -3,6 +3,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:loggy/loggy.dart';
 import 'package:password_manager/features/password_manager/data/services/safe_vault_file_writer.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
@@ -97,6 +98,26 @@ void main() {
       .whereType<File>()
       .where((f) => f.path.endsWith('.bak'))
       .toList();
+
+  test('a chmod failure is logged without the path', () async {
+    final logs = _LogSink();
+    Loggy.initLoggy(logPrinter: logs);
+    final target = await targetFile(const [1]);
+
+    await SafeVaultFileWriter(io: _ChmodMissingFileIo()).write(
+      targetPath: target.path,
+      bytes: Uint8List.fromList([2]),
+      backupExistingTarget: false,
+    );
+
+    expect(await target.readAsBytes(), [2]);
+    expect(logs.messages, isNotEmpty);
+    for (final log in logs.messages) {
+      expect(log, isNot(contains(p.basename(tempDir.path))));
+      expect(log, isNot(contains('vault.kdbx')));
+      expect(log, contains('failed (exit '));
+    }
+  }, skip: Platform.isWindows ? 'No chmod on Windows.' : false);
 
   group('T108 collision-safe backup', () {
     test('two backups in the same frozen microsecond get distinct names and '
@@ -1601,6 +1622,13 @@ class _ClassifyingIo extends SafeVaultFileIo {
   }
 }
 
+/// Runs the real chmod on a missing file, so its stderr names the path.
+class _ChmodMissingFileIo extends SafeVaultFileIo {
+  @override
+  Future<void> setPermissionBits(String path, int bits) =>
+      super.setPermissionBits('$path.missing', bits);
+}
+
 /// Every chmod is refused — stands in for exFAT/FAT32/network mounts.
 class _ChmodRefusingIo extends SafeVaultFileIo {
   @override
@@ -1875,4 +1903,11 @@ class _FaultyIo extends _RecordingIo {
     }
     return super.syncDirectory(path);
   }
+}
+
+class _LogSink extends LoggyPrinter {
+  final messages = <String>[];
+
+  @override
+  void onLog(LogRecord record) => messages.add('$record ${record.error}');
 }
