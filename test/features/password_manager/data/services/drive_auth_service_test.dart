@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:google_sign_in/google_sign_in.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:password_manager/features/password_manager/data/datasources/google_token_data_source.dart';
@@ -9,6 +10,9 @@ import 'package:password_manager/features/password_manager/data/services/desktop
 import 'package:password_manager/features/password_manager/data/services/drive_auth_service.dart';
 import 'package:password_manager/features/password_manager/data/services/google_oauth_config.dart';
 import 'package:password_manager/features/password_manager/domain/errors/google_authorization_required_exception.dart';
+import 'package:password_manager/features/password_manager/domain/models/cloud_storage_error.dart';
+
+import '../../../../support/fake_google_sign_in_gateway.dart';
 
 /// spec-003 T4/C-2: desktop Drive-only OAuth cannot guarantee identity
 /// without expanding scopes, so it must always return the exact fallback
@@ -26,6 +30,7 @@ void main() {
       desktopOAuthPkceService: DesktopOAuthPkceService(
         httpClient: http.Client(),
       ),
+      googleSignInGateway: FakeGoogleSignInGateway(),
       isDesktopOverride: isDesktop,
     );
   }
@@ -262,6 +267,179 @@ void main() {
       await retry;
     });
   });
+
+  group('mobile silent-first connect', () {
+    DriveAuthService mobileService(FakeGoogleSignInGateway gateway) {
+      return DriveAuthService(
+        config: const GoogleOAuthConfig(
+          mobileClientId: 'synthetic-ios-client-id',
+          androidServerClientId: null,
+          desktopClientId: null,
+          desktopClientSecret: null,
+        ),
+        googleTokenDataSource: _NoopGoogleTokenDataSource(),
+        desktopOAuthPkceService: DesktopOAuthPkceService(
+          httpClient: http.Client(),
+        ),
+        googleSignInGateway: gateway,
+        isDesktopOverride: false,
+      );
+    }
+
+    test(
+      'an intact session and grant connect without any interactive step',
+      () async {
+        final gateway = FakeGoogleSignInGateway(
+          session: fakeGoogleSessionUser,
+          grantedToken: 'granted-access-token',
+        );
+        final service = mobileService(gateway);
+
+        await service.connect();
+
+        expect(gateway.authenticateCalls, 0);
+        expect(gateway.authorizeCalls, 0);
+        expect(await service.getValidAccessToken(), 'granted-access-token');
+      },
+    );
+
+    test('a session whose Drive grant is gone falls back to the interactive '
+        'flow', () async {
+      final gateway = FakeGoogleSignInGateway(session: fakeGoogleSessionUser);
+      final service = mobileService(gateway);
+
+      await service.connect();
+
+      expect(gateway.authenticateCalls, 1);
+      expect(gateway.authorizeCalls, 1);
+    });
+
+    test('no restorable session falls back to the interactive flow', () async {
+      final gateway = FakeGoogleSignInGateway();
+      final service = mobileService(gateway);
+
+      await service.connect();
+
+      expect(gateway.authenticateCalls, 1);
+    });
+
+    test('repeated reads of the Drive state cost one session probe', () async {
+      final gateway = FakeGoogleSignInGateway(
+        session: fakeGoogleSessionUser,
+        grantedToken: 'granted-access-token',
+      );
+      final service = mobileService(gateway);
+
+      expect(await service.isConnected(), isTrue);
+      expect(await service.isConnected(), isTrue);
+      final summary = await service.getConnectedAccountSummary();
+      await service.getValidAccessToken();
+
+      expect(summary.email, 'someone@example.com');
+      expect(gateway.restoreSessionCalls, 1);
+    });
+
+    test('concurrent readers share a single session probe', () async {
+      final gateway = FakeGoogleSignInGateway(
+        session: fakeGoogleSessionUser,
+        grantedToken: 'granted-access-token',
+      );
+      final service = mobileService(gateway);
+
+      await Future.wait([
+        service.isConnected(),
+        service.isConnected(),
+        service.getConnectedAccountSummary(),
+      ]);
+
+      expect(gateway.restoreSessionCalls, 1);
+    });
+
+    test(
+      'a revoked grant surfaces authorizationRequired without prompting',
+      () async {
+        final gateway = FakeGoogleSignInGateway(session: fakeGoogleSessionUser);
+        final service = mobileService(gateway);
+
+        await expectLater(
+          service.getValidAccessToken(),
+          throwsA(
+            isA<CloudStorageException>().having(
+              (error) => error.code,
+              'code',
+              CloudStorageErrorCode.authorizationRequired,
+            ),
+          ),
+        );
+        expect(gateway.authenticateCalls, 0);
+        expect(gateway.authorizeCalls, 0);
+      },
+    );
+
+    test(
+      'disconnect drops the cached session so the next connect prompts',
+      () async {
+        final gateway = FakeGoogleSignInGateway(
+          session: fakeGoogleSessionUser,
+          grantedToken: 'granted-access-token',
+        );
+        final service = mobileService(gateway);
+
+        await service.connect();
+        expect(gateway.authenticateCalls, 0);
+
+        await service.disconnect();
+        await service.connect();
+
+        expect(gateway.disconnectCalls, 1);
+        expect(gateway.authenticateCalls, 1);
+      },
+    );
+
+    test(
+      'a silent lookup that throws still reaches the interactive flow',
+      () async {
+        // PR #294 review: a stale credential makes the iOS plugin throw from
+        // the silent restore rather than return null. Connecting is the call
+        // that repairs that, so the failure must not reach the caller in
+        // place of the sign-in sheet.
+        final gateway = FakeGoogleSignInGateway()
+          ..restoreSessionError = const GoogleSignInException(
+            code: GoogleSignInExceptionCode.unknownError,
+            description: 'stale keychain credential',
+          );
+        final service = mobileService(gateway);
+
+        await service.connect();
+
+        expect(gateway.authenticateCalls, 1);
+        expect(
+          await service.getValidAccessToken(),
+          'interactively-granted-access-token',
+        );
+      },
+    );
+
+    test('a probe that lands after disconnect does not restore the old '
+        'session', () async {
+      final gateway = FakeGoogleSignInGateway(
+        session: fakeGoogleSessionUser,
+        grantedToken: 'granted-access-token',
+      );
+      final service = mobileService(gateway);
+      final gate = Completer<void>();
+      gateway.restoreSessionGate = gate;
+
+      // Starts a probe that cannot answer yet, then signs out underneath it.
+      final pending = service.isConnected();
+      await service.disconnect();
+      gate.complete();
+      await pending;
+
+      gateway.restoreSessionGate = null;
+      expect(await service.isConnected(), isFalse);
+    });
+  });
 }
 
 DriveAuthService _connectableDesktopService(_ControlledPkceService pkce) {
@@ -274,6 +452,7 @@ DriveAuthService _connectableDesktopService(_ControlledPkceService pkce) {
     ),
     googleTokenDataSource: _NoopGoogleTokenDataSource(),
     desktopOAuthPkceService: pkce,
+    googleSignInGateway: FakeGoogleSignInGateway(),
     isDesktopOverride: true,
   );
 }
@@ -291,6 +470,7 @@ DriveAuthService _desktopService({
     ),
     googleTokenDataSource: tokens,
     desktopOAuthPkceService: DesktopOAuthPkceService(httpClient: client),
+    googleSignInGateway: FakeGoogleSignInGateway(),
     isDesktopOverride: true,
   );
 }

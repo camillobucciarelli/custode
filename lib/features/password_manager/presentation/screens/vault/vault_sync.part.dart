@@ -385,7 +385,12 @@ Future<void> _showSyncConflictDialog(
     return;
   }
 
-  bloc.add(SyncCurrentDatabaseNow(resolution: resolution.resolution));
+  bloc.add(
+    SyncCurrentDatabaseNow(
+      resolution: resolution.resolution,
+      shownConflict: conflict,
+    ),
+  );
 }
 
 /// spec-008 T601: opens the per-field review as a full-screen route. The
