@@ -9,7 +9,7 @@ class CloudStorageProviderLookup {
 
   final CloudStorageProvider _googleDrive;
 
-  /// Null, so unsupported, until #296 T017 registers Dropbox.
+  /// Null, so unsupported, in a build without `DROPBOX_APP_KEY`.
   final CloudStorageProvider? _dropbox;
 
   /// Throws `unsupportedProvider` for any other id. Callers look the provider

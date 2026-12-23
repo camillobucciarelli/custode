@@ -37,6 +37,19 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
 
+      # A build without the key has no Dropbox and no sign-in callback scheme,
+      # and nothing else would notice. Checked here, before the version commit
+      # and tag, for every build job. Never print the file or the value.
+      - name: Check the Dropbox app key
+        env:
+          ENV_DART_DEFINE: ${{ secrets.ENV_DART_DEFINE }}
+        run: |
+          jq -e '.DROPBOX_APP_KEY | type == "string" and test("^[A-Za-z0-9-]+$") and . != "your-dropbox-app-key"' \
+            <<< "$ENV_DART_DEFINE" > /dev/null 2>&1 || {
+            echo "::error::The ENV_DART_DEFINE secret needs a valid DROPBOX_APP_KEY (issue #296 T002)."
+            exit 1
+          }
+
       - id: bump
         env:
           CHANNEL: ${{ inputs.channel }}
