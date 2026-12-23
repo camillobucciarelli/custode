@@ -765,18 +765,47 @@ void main() {
       expect(appleAutofillV2Coordinator.clearCallCount, 1);
     });
 
-    test('changeDatabase drops the active database even when clearing the '
-        'AutoFill credentials fails', () async {
-      registryRepository.activeId = 'db-1';
-      final failure = Exception('clear failed');
-      appleAutofillV2Coordinator.clearError = failure;
+    for (final (clearFails, deselectFails) in [
+      (true, false),
+      (false, true),
+      (true, true),
+    ]) {
+      test('changeDatabase finishes, then reports what failed: clear '
+          '$clearFails, deselect $deselectFails', () async {
+        sessionSecretHolder.set('secret');
+        registryRepository.activeId = 'db-1';
+        if (clearFails) {
+          appleAutofillV2Coordinator.clearError =
+              const AutofillClearException();
+        }
+        registryRepository.failSetActive = deselectFails;
+
+        await expectLater(
+          coordinator.changeDatabase(currentDatabasePath: '/tmp/a.kdbx'),
+          throwsA(
+            isA<DatabaseCloseException>()
+                .having((e) => e.autofillCleared, 'cleared', !clearFails)
+                .having((e) => e.deselected, 'deselected', !deselectFails),
+          ),
+        );
+
+        expect(sessionSecretHolder.hasSecret, isFalse);
+        expect(appleAutofillV2Coordinator.clearCallCount, 1);
+        expect(registryRepository.activeId, deselectFails ? 'db-1' : isNull);
+      });
+    }
+
+    test('lockVault drops the session secret, then reports a failed '
+        'clear', () async {
+      sessionSecretHolder.set('secret');
+      appleAutofillV2Coordinator.clearError = const AutofillClearException();
 
       await expectLater(
-        coordinator.changeDatabase(currentDatabasePath: '/tmp/a.kdbx'),
-        throwsA(same(failure)),
+        coordinator.lockVault(currentDatabasePath: '/tmp/a.kdbx'),
+        throwsA(isA<AutofillClearException>()),
       );
 
-      expect(registryRepository.activeId, isNull);
+      expect(sessionSecretHolder.hasSecret, isFalse);
     });
 
     test('lockVault clears Apple autofill credentials but keeps the stored '
@@ -868,6 +897,7 @@ class _FakeLocalDataSource implements LocalDataSource {
 class _FakeRegistryRepository implements DatabaseRegistryRepository {
   List<DatabaseRecord> records = [];
   String? activeId;
+  bool failSetActive = false;
 
   @override
   Future<DatabaseRecord?> findByHash(String fileHash) async => null;
@@ -900,6 +930,7 @@ class _FakeRegistryRepository implements DatabaseRegistryRepository {
 
   @override
   Future<void> setActive(String? databaseId) async {
+    if (failSetActive) throw Exception('registry write failed');
     activeId = databaseId;
   }
 

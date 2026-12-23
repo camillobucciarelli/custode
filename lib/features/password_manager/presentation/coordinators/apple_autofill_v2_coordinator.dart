@@ -7,12 +7,23 @@ import '../../domain/repositories/database_registry_repository.dart';
 import '../../domain/services/apple_autofill_v2_payload_mapper.dart';
 import '../../domain/services/autofill_database_id.dart';
 
+/// Published credentials may still be available to AutoFill after a clear.
+/// Carries no cause: whoever throws it has already logged the reason.
+class AutofillClearException implements Exception {
+  const AutofillClearException();
+
+  @override
+  String toString() => 'AutofillClearException';
+}
+
 abstract interface class AppleAutofillV2CoordinatorContract {
   Future<void> publishVault({
     required String databasePath,
     required List<VaultEntry> entries,
   });
 
+  /// Throws [AutofillClearException] when the credentials may not have been
+  /// removed. A platform without AutoFill has nothing to remove: not a failure.
   Future<void> clearCredentials({String? databasePath});
 
   Future<List<AppleAutofillV2PendingAssociation>> readPendingAssociations({
@@ -77,7 +88,11 @@ class AppleAutofillV2Coordinator implements AppleAutofillV2CoordinatorContract {
 
     final ids = await _idsForPath(databasePath);
     if (ids == null) {
-      await clearCredentials();
+      try {
+        await clearCredentials();
+      } on AutofillClearException {
+        // Best effort, and already logged: publishing never throws.
+      }
       return;
     }
 
@@ -99,12 +114,31 @@ class AppleAutofillV2Coordinator implements AppleAutofillV2CoordinatorContract {
     }
 
     try {
-      await client.clearCredentials(
+      final result = await client.clearCredentials(
         databaseId: (await _idsForPath(databasePath))?.published,
+      );
+      if (await _isCleared(result)) return;
+      logWarning(
+        'Apple Autofill v2 clear incomplete: ${result.warnings.join(', ')}.',
       );
     } catch (e, st) {
       logWarning('Apple Autofill v2 clear failed.', e, st);
     }
+    throw const AutofillClearException();
+  }
+
+  Future<bool> _isCleared(AppleAutofillV2ClearResult result) async {
+    if (!result.cleared) {
+      // Nothing of ours was published: no AutoFill here, or the cache belongs
+      // to another database than the one asked for.
+      return result.warnings.contains('unsupported_platform') ||
+          result.warnings.contains('database_id_mismatch');
+    }
+    if (!result.keychainKeyCleared) return false;
+    // The system refuses identity changes while the user keeps the AutoFill
+    // extension off, and then it offers none of them either.
+    return result.identityStoreCleared ||
+        await client.getExtensionEnabled() != true;
   }
 
   @override

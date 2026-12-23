@@ -18,6 +18,22 @@ import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:password_manager/features/password_manager/data/services/database_path_mutex.dart';
+import 'package:password_manager/features/password_manager/data/datasources/biometric_data_source.dart';
+import 'package:password_manager/features/password_manager/data/datasources/local_data_source.dart';
+import 'package:password_manager/features/password_manager/data/datasources/secure_data_source.dart';
+import 'package:password_manager/features/password_manager/data/services/database_rename_transaction.dart';
+import 'package:password_manager/features/password_manager/domain/entities/database_record.dart';
+import 'package:password_manager/features/password_manager/domain/models/apple_autofill_v2_models.dart';
+import 'package:password_manager/features/password_manager/domain/repositories/autofill_ports.dart';
+import 'package:password_manager/features/password_manager/domain/repositories/database_file_repository.dart';
+import 'package:password_manager/features/password_manager/domain/repositories/database_registry_repository.dart';
+import 'package:password_manager/features/password_manager/domain/repositories/database_security_repository.dart';
+import 'package:password_manager/features/password_manager/domain/services/apple_autofill_v2_payload_mapper.dart';
+import 'package:password_manager/features/password_manager/presentation/bloc/database_unlock/database_unlock_bloc.dart';
+import 'package:password_manager/features/password_manager/presentation/coordinators/desktop_browser_autofill_coordinator.dart';
+import 'package:password_manager/features/password_manager/presentation/coordinators/session_secret_holder.dart';
+import 'package:password_manager/features/password_manager/presentation/screens/database_unlock_screen.dart';
 import 'package:password_manager/features/password_manager/domain/models/database_sync_mapping.dart';
 import 'package:password_manager/features/password_manager/domain/models/sync_conflict.dart';
 import 'package:password_manager/features/password_manager/domain/models/vault_entry.dart';
@@ -306,7 +322,10 @@ void main() {
     late _GatedVaultKdbxService kdbx;
 
     /// A vault with entries, linked to a connected Drive, on Settings.
-    Future<VaultBloc> pumpSettings(WidgetTester tester) async {
+    Future<VaultBloc> pumpSettings(
+      WidgetTester tester, {
+      VaultSessionCoordinator? sessionCoordinator,
+    }) async {
       tester.view.physicalSize = const Size(1024, 900);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
@@ -326,7 +345,7 @@ void main() {
             databaseSyncRepository: sync,
             vaultKdbxService: kdbx,
             appleAutofillV2Coordinator: autofill,
-            vaultSessionCoordinator: session,
+            vaultSessionCoordinator: sessionCoordinator ?? session,
             sessionPassword: 'fixture-master',
           ),
         ),
@@ -447,33 +466,182 @@ void main() {
       expectOnSelectionScreen(tester);
     });
 
-    testWidgets('a failed close still leaves, and says what may remain', (
-      tester,
-    ) async {
-      final bloc = await pumpSettings(tester);
-      expect(bloc.state.allEntries, isNotEmpty);
-      session.changeError = Exception('clear failed');
-
-      await confirmClose(tester);
-      await tester.pumpAndSettle();
-
-      expect(tester.takeException(), isNull);
-      expect(bloc.state.allEntries, isEmpty);
-      expectOnSelectionScreen(tester);
-      expect(
-        find
-            .descendant(
-              of: find.byType(DatabaseSelectionScreen),
-              matching: find.text(
-                'Database closed, but its AutoFill credentials may not have '
-                'been removed.',
-              ),
-            )
-            .hitTestable(),
-        findsOneWidget,
+    /// The real session and AutoFill coordinators over a failing platform.
+    VaultSessionCoordinator realSession({
+      bool clearFails = false,
+      bool deselectFails = false,
+    }) {
+      final registry = _Registry(setActiveFails: deselectFails);
+      final syncRepository = _LinkedSyncRepository();
+      return VaultSessionCoordinator(
+        databaseFileRepository: _Unused(),
+        databaseRenameTransaction: DatabaseRenameTransaction(
+          mutex: DatabasePathMutex(),
+          syncRepository: syncRepository,
+        ),
+        localDataSource: _Unused(),
+        databaseRegistryRepository: registry,
+        databaseSecurityRepository: _Unused(),
+        secureDataSource: _Unused(),
+        databaseSyncRepository: syncRepository,
+        vaultKdbxService: NavigationFixtureVaultKdbxService(),
+        sessionSecretHolder: SessionSecretHolder(),
+        appleAutofillV2Coordinator: CompositeAutofillV2Coordinator([
+          AppleAutofillV2Coordinator(
+            client: _PlatformClient(clearFails: clearFails),
+            mapper: const AppleAutofillV2PayloadMapper(),
+          ),
+        ]),
       );
-    });
+    }
+
+    const closeWarnings = {
+      (clearFails: true, deselectFails: false):
+          'Database closed, but its AutoFill credentials may not have been '
+          'removed.',
+      (clearFails: false, deselectFails: true):
+          'Database closed, but it may still be selected the next time '
+          'Custode starts.',
+      (clearFails: true, deselectFails: true):
+          'Database closed, but its AutoFill credentials may not have been '
+          'removed, and it may still be selected the next time Custode '
+          'starts.',
+      (clearFails: false, deselectFails: false): null,
+    };
+    for (final MapEntry(key: failure, value: warning)
+        in closeWarnings.entries) {
+      testWidgets('a close leaves and tells the truth: $failure', (
+        tester,
+      ) async {
+        final bloc = await pumpSettings(
+          tester,
+          sessionCoordinator: realSession(
+            clearFails: failure.clearFails,
+            deselectFails: failure.deselectFails,
+          ),
+        );
+        expect(bloc.state.allEntries, isNotEmpty);
+
+        await confirmClose(tester);
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        expect(bloc.state.allEntries, isEmpty);
+        expectOnSelectionScreen(tester);
+        if (warning == null) {
+          expect(find.byType(SnackBar), findsNothing);
+          return;
+        }
+        expect(
+          find
+              .descendant(
+                of: find.byType(DatabaseSelectionScreen),
+                matching: find.text(warning),
+              )
+              .hitTestable(),
+          findsOneWidget,
+        );
+      });
+    }
+
+    for (final clearFails in [true, false]) {
+      testWidgets('a lock reaches the unlock screen, clear failing: '
+          '$clearFails', (tester) async {
+        final bloc = await pumpSettings(
+          tester,
+          sessionCoordinator: realSession(clearFails: clearFails),
+        );
+        di.sl.registerFactoryParam<DatabaseUnlockBloc, String, void>(
+          (path, _) => DatabaseUnlockBloc(
+            databasePath: path,
+            biometricDataSource: di.sl<BiometricDataSource>(),
+            databaseSessionCoordinator: _EmptyDatabaseSessionCoordinator(),
+          ),
+        );
+
+        di.sl<MenuBarPort>().initialize();
+        await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+          'dev.camillobucciarelli.custode/menu_bar',
+          const StandardMethodCodec().encodeMethodCall(
+            const MethodCall('lockVault'),
+          ),
+          (_) {},
+        );
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        expect(bloc.state.allEntries, isEmpty);
+        expect(find.byType(VaultScreen, skipOffstage: false), findsNothing);
+        expect(find.byType(DatabaseUnlockScreen), findsOneWidget);
+        expect(
+          find
+              .descendant(
+                of: find.byType(DatabaseUnlockScreen),
+                matching: find.text(
+                  'Vault locked, but its AutoFill credentials may not have '
+                  'been removed.',
+                ),
+              )
+              .hitTestable(),
+          clearFails ? findsOneWidget : findsNothing,
+        );
+      });
+    }
   });
+}
+
+class _Unused
+    implements
+        DatabaseFileRepository,
+        LocalDataSource,
+        DatabaseSecurityRepository,
+        SecureDataSource {
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _Registry implements DatabaseRegistryRepository {
+  _Registry({required this.setActiveFails});
+
+  final bool setActiveFails;
+
+  @override
+  Future<List<DatabaseRecord>> list() async => const [];
+
+  @override
+  Future<String?> getActive() async => null;
+
+  @override
+  Future<void> setActive(String? databaseId) async {
+    if (setActiveFails) throw Exception('registry write failed');
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _PlatformClient implements AppleAutofillV2Client {
+  _PlatformClient({required this.clearFails});
+
+  final bool clearFails;
+
+  @override
+  bool get isSupported => true;
+
+  @override
+  Future<AppleAutofillV2ClearResult> clearCredentials({
+    String? databaseId,
+  }) async {
+    if (clearFails) throw PlatformException(code: 'clear_failed');
+    return const AppleAutofillV2ClearResult(
+      cleared: true,
+      identityStoreCleared: true,
+      keychainKeyCleared: true,
+    );
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 class _LinkedSyncRepository implements DatabaseSyncRepository {
@@ -524,14 +692,11 @@ class _ClosingSessionCoordinator implements VaultSessionCoordinator {
   int changeDatabaseCalls = 0;
   int lockVaultCalls = 0;
   Completer<void>? changeGate;
-  Object? changeError;
 
   @override
   Future<void> changeDatabase({required String currentDatabasePath}) async {
     changeDatabaseCalls++;
     await changeGate?.future;
-    final error = changeError;
-    if (error != null) throw error;
   }
 
   @override
@@ -593,6 +758,16 @@ class _GatedVaultKdbxService extends NavigationFixtureVaultKdbxService {
 
 /// No registered database: the selection screen settles on Welcome.
 class _EmptyDatabaseSessionCoordinator implements DatabaseSessionCoordinator {
+  @override
+  Future<UnlockBootstrapResult> initializeUnlock({
+    required String databasePath,
+    required bool biometricAvailable,
+  }) async => const UnlockBootstrapResult(
+    keyFilePath: null,
+    biometricRequired: false,
+    biometricAvailable: false,
+  );
+
   @override
   Future<DatabaseSelectionSessionResult> checkInitialDatabase() async =>
       const DatabaseSelectionSessionResult(

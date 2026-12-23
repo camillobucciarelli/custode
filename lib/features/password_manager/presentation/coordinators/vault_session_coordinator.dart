@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:loggy/loggy.dart';
 import 'package:path/path.dart' as p;
 
 import '../../data/datasources/local_data_source.dart';
@@ -50,6 +51,20 @@ class DatabaseSettingsUpdateResult {
 
   final String databasePath;
   final bool passwordChanged;
+}
+
+/// The database was closed, but not everything a close promises was done.
+class DatabaseCloseException implements Exception {
+  const DatabaseCloseException({
+    required this.autofillCleared,
+    required this.deselected,
+  });
+
+  /// False when published credentials may still be available to AutoFill.
+  final bool autofillCleared;
+
+  /// False when the registry may still hold the database as the active one.
+  final bool deselected;
 }
 
 class VaultSessionCoordinator {
@@ -126,19 +141,38 @@ class VaultSessionCoordinator {
   /// spec-011 Slice 2: switching database drops only session-scoped state.
   /// The per-database biometric credential is deliberately persistent
   /// (FR-4) and is removed solely by FR-5 (flag off, database removed).
+  ///
+  /// Every step runs even if another fails; [DatabaseCloseException] then says
+  /// which one did.
   Future<void> changeDatabase({required String currentDatabasePath}) async {
     await _invalidateSyncMerge(currentDatabasePath);
     sessionSecretHolder.clear();
+    var autofillCleared = true;
+    var deselected = true;
     try {
       await appleAutofillV2Coordinator.clearCredentials();
-    } finally {
+    } catch (_) {
+      // Already logged by the coordinator.
+      autofillCleared = false;
+    }
+    try {
       await databaseRegistryRepository.setActive(null);
+    } catch (e, st) {
+      logWarning('Unable to deselect the closed database.', e, st);
+      deselected = false;
+    }
+    if (!autofillCleared || !deselected) {
+      throw DatabaseCloseException(
+        autofillCleared: autofillCleared,
+        deselected: deselected,
+      );
     }
   }
 
   /// spec-011 Slice 2: locking drops the in-memory session secret; the
   /// stored biometric credential (if any) stays so a biometric unlock of
-  /// the same database keeps working.
+  /// the same database keeps working. Throws [AutofillClearException], last,
+  /// when the published credentials may not have been removed.
   Future<void> lockVault({required String currentDatabasePath}) async {
     await _invalidateSyncMerge(currentDatabasePath);
     sessionSecretHolder.clear();
