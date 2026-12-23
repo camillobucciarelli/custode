@@ -269,7 +269,7 @@ class _UnlockReadyForm extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 SourceChip(
-                  remote: state.isRemoteLinked,
+                  providerId: state.remoteProviderId,
                   account: state.remoteAccount,
                 ),
                 const SizedBox(height: 14),
@@ -459,7 +459,7 @@ class _UnlockMissingView extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = Theme.of(context).extension<CustodeColors>()!;
     final error = state.errorMessage;
-    final canRedownload = state.isRemoteLinked;
+    final remoteProviderId = state.remoteProviderId;
 
     return SafeArea(
       bottom: false,
@@ -480,7 +480,7 @@ class _UnlockMissingView extends StatelessWidget {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         SourceChip(
-                          remote: state.isRemoteLinked,
+                          providerId: state.remoteProviderId,
                           account: state.remoteAccount,
                         ),
                         const SizedBox(height: 14),
@@ -522,10 +522,12 @@ class _UnlockMissingView extends StatelessWidget {
                         ],
                         const SizedBox(height: 20),
                         KvPillButton(label: 'Locate file', onPressed: onLocate),
-                        if (canRedownload) ...[
+                        if (remoteProviderId != null) ...[
                           const SizedBox(height: 10),
                           KvSecondaryPillButton(
-                            label: 'Download again from Google Drive',
+                            label:
+                                'Download again from '
+                                '${syncProviderById(remoteProviderId).name}',
                             onPressed: onRedownload,
                           ),
                         ],

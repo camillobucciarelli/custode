@@ -283,9 +283,9 @@ void main() {
             await showDatabaseConflictSheet(
               context,
               importedName: 'a.kdbx',
-              importedRemote: true,
+              importedProviderId: 'google_drive',
               existingName: 'b.kdbx',
-              existingRemote: false,
+              existingProviderId: null,
               recommendExisting: true,
             );
           },
@@ -861,9 +861,9 @@ void main() {
               await showDatabaseConflictSheet(
                 context,
                 importedName: 'a.kdbx',
-                importedRemote: false,
+                importedProviderId: null,
                 existingName: 'b.kdbx',
-                existingRemote: false,
+                existingProviderId: null,
                 recommendExisting: false,
               );
             },
@@ -876,7 +876,10 @@ void main() {
             '${themeMode.name}/$width', (tester) async {
           await expectSheetGeometry(
             tester,
-            showAddDatabaseSheet,
+            (context) => showAddDatabaseSheet(
+              context,
+              availableProviderIds: const {'google_drive'},
+            ),
             themeMode: themeMode,
             width: width,
           );

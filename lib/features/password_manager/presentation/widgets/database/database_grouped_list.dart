@@ -86,7 +86,7 @@ class _DatabaseGroupedListState extends State<DatabaseGroupedList> {
               label: group.key == null
                   ? 'On this device'
                   : databaseSourceLabel(
-                      remote: true,
+                      providerId: group.key,
                       account: widget.remoteAccounts[group.key],
                     ),
             ),

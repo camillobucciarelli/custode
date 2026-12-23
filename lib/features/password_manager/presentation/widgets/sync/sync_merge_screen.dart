@@ -25,7 +25,13 @@ import '../../../domain/usecases/load_sync_merge_field_display_usecase.dart';
 import '../../bloc/vault/vault_bloc.dart';
 import '../../bloc/vault/vault_event.dart';
 import '../../bloc/vault/vault_state.dart';
+import '../../utils/sync_provider_presentation.dart';
 import '../sync_merge_field_display_view.dart';
+
+/// The provider the vault is linked to, as the review names it.
+String _cloudName(BuildContext context) =>
+    syncProviderById(context.read<VaultBloc>().state.activeProviderId)
+        .shortName;
 
 class SyncMergeScreen extends StatefulWidget {
   const SyncMergeScreen({
@@ -102,10 +108,10 @@ class _SyncMergeScreenState extends State<SyncMergeScreen> {
             if (review == null) {
               return _EmptyPane(
                 text: outcome is MergeRejected
-                    ? _nothingWrittenCopy(outcome.code)
+                    ? _nothingWrittenCopy(outcome.code, _cloudName(context))
                     : switch (state.mergeFailureCode) {
                         null => 'No merge review is open.',
-                        final code => _failureCopy(code),
+                        final code => _failureCopy(code, _cloudName(context)),
                       },
                 busy: state.isMergeBusy,
                 onClose: widget.onClose,
@@ -395,17 +401,17 @@ String _rowTitle(RedactedMergeDecision d) {
   return _categoryLabel(d);
 }
 
-String _choiceLabel(RedactedMergeDecision d) {
+String _choiceLabel(RedactedMergeDecision d, String cloud) {
   final base = switch (d.choice) {
     MergeChoice.local => 'This device',
-    MergeChoice.remote => 'Drive',
+    MergeChoice.remote => cloud,
     MergeChoice.bothNotes => 'Both notes',
     MergeChoice.keep => 'Keep',
     MergeChoice.delete => 'Delete',
   };
   final when = switch (d.timestampRelation) {
     TimestampRelation.localNewer => 'this device is newer',
-    TimestampRelation.remoteNewer => 'Drive is newer',
+    TimestampRelation.remoteNewer => '$cloud is newer',
     TimestampRelation.tie => 'same time',
     _ => null,
   };
@@ -471,10 +477,11 @@ class _ReviewPane extends StatelessWidget {
                 emphasis: true,
               ),
               const SizedBox(height: 8),
-              const _Status(
+              _Status(
                 glyph: AppGlyph.info,
                 text:
-                    'Nothing written yet. Your vault and Drive stay as they '
+                    'Nothing written yet. Your vault and '
+                    '${_cloudName(context)} stay as they '
                     'are until you confirm.',
                 semanticLabel: 'Nothing written yet',
               ),
@@ -482,7 +489,7 @@ class _ReviewPane extends StatelessWidget {
                 const SizedBox(height: 8),
                 _Status(
                   glyph: AppGlyph.warning,
-                  text: _failureCopy(failure!),
+                  text: _failureCopy(failure!, _cloudName(context)),
                   semanticLabel: 'Merge problem',
                 ),
               ],
@@ -611,14 +618,15 @@ class _DecisionRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final cloud = _cloudName(context);
     final subtitle = [
-      _choiceLabel(decision),
+      _choiceLabel(decision, cloud),
       if (_isCredentialBlock(decision))
         'Choosing a side moves the other credential fields with it',
       if (_isDeletion(decision))
         decision.presence == MergePresence.localOnly
-            ? 'Deleted on Drive · still on this device'
-            : 'Deleted on this device · still on Drive',
+            ? 'Deleted on $cloud · still on this device'
+            : 'Deleted on this device · still on $cloud',
     ].join('\n');
     return Material(
       color: selected ? colors.surfaceNested : colors.surface,
@@ -742,10 +750,11 @@ class _FieldPaneState extends State<_FieldPane> {
                       _Status(
                         glyph: AppGlyph.delete,
                         text: d.presence == MergePresence.localOnly
-                            ? 'Drive deleted this; this device still has it. '
+                            ? '${_cloudName(context)} deleted this; this device still has it. '
                                   'Keeping is suggested — deleting needs your '
                                   'explicit choice.'
-                            : 'This device deleted this; Drive still has it. '
+                            : 'This device deleted this; ${_cloudName(context)} '
+                                  'still has it. '
                                   'Keeping is suggested — deleting needs your '
                                   'explicit choice.',
                         semanticLabel: 'Deletion evidence',
@@ -813,7 +822,7 @@ class _FieldPaneState extends State<_FieldPane> {
                       ),
                       const SizedBox(height: 8),
                       _SideTile(
-                        title: 'Drive',
+                        title: _cloudName(context),
                         loading: display == null,
                         present: display?.remote.isPresent ?? true,
                         text: display?.remote.isPresent == true
@@ -1022,9 +1031,11 @@ class _ReadyPane extends StatelessWidget {
                 glyph: AppGlyph.shieldCheck,
                 text:
                     '${review.localOnlyRecordCount} records only on this device, '
-                    '${review.remoteOnlyRecordCount} only on Drive and '
+                    '${review.remoteOnlyRecordCount} only on '
+                    '${_cloudName(context)} and '
                     '${review.oneSidedFieldCount} one-sided fields are kept. '
-                    '$local decisions take this device, $remote take Drive.',
+                    '$local decisions take this device, '
+                    '$remote take ${_cloudName(context)}.',
                 semanticLabel: 'Union summary',
                 emphasis: true,
               ),
@@ -1155,10 +1166,11 @@ class _RecoveryPane extends StatelessWidget {
               _Status(
                 glyph: AppGlyph.warning,
                 text: ambiguous
-                    ? 'Drive did not confirm the upload. It is not marked as '
-                          'synced: the next sync checks what Drive holds and '
+                    ? '${_cloudName(context)} did not confirm the upload. It is '
+                          'not marked as synced: the next sync checks what '
+                          '${_cloudName(context)} holds and '
                           'finishes safely.'
-                    : _failureCopy(code),
+                    : _failureCopy(code, _cloudName(context)),
                 semanticLabel: 'Recovery pending',
               ),
               const SizedBox(height: 18),
@@ -1193,7 +1205,7 @@ class _DonePane extends StatelessWidget {
                 glyph: AppGlyph.cloudDone,
                 text:
                     '${outcome.entryCount} records merged and verified on '
-                    'Drive.${outcome.backupCreated ? ' A backup was kept.' : ''}',
+                    '${_cloudName(context)}.${outcome.backupCreated ? ' A backup was kept.' : ''}',
                 semanticLabel: 'Merge verified',
                 emphasis: true,
               ),
@@ -1315,19 +1327,22 @@ class _EmptyPane extends StatelessWidget {
   }
 }
 
-/// A commit rejected before it wrote anything, locally or on Drive.
-String _nothingWrittenCopy(MergeFailureCode code) => switch (code) {
+/// A commit rejected before it wrote anything, locally or on [cloud].
+String _nothingWrittenCopy(
+  MergeFailureCode code,
+  String cloud,
+) => switch (code) {
   MergeFailureCode.uploadOutcomeAmbiguous =>
-    'Drive could not be read, so nothing was written. Try the merge again.',
+    '$cloud could not be read, so nothing was written. Try the merge again.',
   MergeFailureCode.unresolvedConflict =>
-    'Drive kept changing during the merge, so nothing was written. Start the '
+    '$cloud kept changing during the merge, so nothing was written. Start the '
         'review again.',
-  _ => _failureCopy(code),
+  _ => _failureCopy(code, cloud),
 };
 
-String _failureCopy(MergeFailureCode code) => switch (code) {
+String _failureCopy(MergeFailureCode code, String cloud) => switch (code) {
   MergeFailureCode.wrongLineage =>
-    'The Drive file is not a copy of this vault, so they cannot be merged.',
+    'The $cloud file is not a copy of this vault, so they cannot be merged.',
   MergeFailureCode.unsupportedKdbxData ||
   MergeFailureCode.unsupportedKdbxConstruct =>
     'This vault uses data the merge cannot handle safely.',
@@ -1336,7 +1351,7 @@ String _failureCopy(MergeFailureCode code) => switch (code) {
   MergeFailureCode.staleLocal =>
     'This vault changed while reviewing. Start the review again.',
   MergeFailureCode.staleRemote || MergeFailureCode.uploadConflict =>
-    'Drive changed while reviewing. Start the review again.',
+    '$cloud changed while reviewing. Start the review again.',
   MergeFailureCode.staleRecoveryLocal =>
     'This vault changed since the merge was saved. A new review is needed.',
   MergeFailureCode.backupFailed =>
@@ -1345,14 +1360,14 @@ String _failureCopy(MergeFailureCode code) => switch (code) {
   MergeFailureCode.atomicReplaceFailed =>
     'The merged vault could not be written safely. Nothing was changed.',
   MergeFailureCode.uploadRejected =>
-    'Drive rejected the upload. Nothing is marked as synced.',
+    '$cloud rejected the upload. Nothing is marked as synced.',
   MergeFailureCode.uploadOutcomeAmbiguous =>
-    'Drive did not confirm the upload.',
+    '$cloud did not confirm the upload.',
   MergeFailureCode.unresolvedConflict =>
-    'Drive kept changing during the merge. Review the new conflicts.',
+    '$cloud kept changing during the merge. Review the new conflicts.',
   MergeFailureCode.cancelled => 'The merge was cancelled.',
   MergeFailureCode.mergePreconditionFailed =>
-    'This vault is not linked to a Drive file that can be merged.',
+    'This vault is not linked to a $cloud file that can be merged.',
   MergeFailureCode.sessionInvalidated =>
     'The review is no longer valid. Start it again.',
   MergeFailureCode.platformDisabled =>

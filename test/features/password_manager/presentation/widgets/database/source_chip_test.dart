@@ -8,10 +8,10 @@ import 'package:password_manager/features/password_manager/presentation/widgets/
 void main() {
   group('databaseSourceLabel', () {
     test('local is This device even when an account is known', () {
-      expect(databaseSourceLabel(remote: false), 'This device');
+      expect(databaseSourceLabel(providerId: null), 'This device');
       expect(
         databaseSourceLabel(
-          remote: false,
+          providerId: null,
           account: const StorageAccountSummary(
             displayLabel: 'a',
             email: 'a@b.c',
@@ -24,7 +24,7 @@ void main() {
     test('remote with email appends it', () {
       expect(
         databaseSourceLabel(
-          remote: true,
+          providerId: 'google_drive',
           account: const StorageAccountSummary(
             displayLabel: 'mara@example.com',
             email: 'mara@example.com',
@@ -35,10 +35,10 @@ void main() {
     });
 
     test('remote without email or account is the bare provider name', () {
-      expect(databaseSourceLabel(remote: true), 'Google Drive');
+      expect(databaseSourceLabel(providerId: 'google_drive'), 'Google Drive');
       expect(
         databaseSourceLabel(
-          remote: true,
+          providerId: 'google_drive',
           account: const StorageAccountSummary(
             displayLabel: 'Google Drive account',
           ),
@@ -60,7 +60,7 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         theme: AppTheme.lightTheme,
-        home: const Scaffold(body: SourceChip(remote: true)),
+        home: const Scaffold(body: SourceChip(providerId: 'google_drive')),
       ),
     );
     expect(find.text('Google Drive'), findsOneWidget);

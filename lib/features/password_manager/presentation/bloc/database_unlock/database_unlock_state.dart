@@ -46,8 +46,9 @@ class DatabaseUnlockState extends Equatable {
   /// not registered.
   final String? databaseId;
 
-  /// The database has a sync mapping (any provider), whatever its source type.
-  final bool isRemoteLinked;
+  /// The provider of the database's sync mapping, whatever its source type.
+  final String? remoteProviderId;
+  bool get isRemoteLinked => remoteProviderId != null;
 
   /// Connected account label source, best-effort (spec 025 FR-U2). Null when
   /// not connected or unknown.
@@ -93,7 +94,7 @@ class DatabaseUnlockState extends Equatable {
     required this.databasePath,
     this.displayName,
     this.databaseId,
-    this.isRemoteLinked = false,
+    this.remoteProviderId,
     this.remoteAccount,
     this.keyFilePath,
     this.phase = UnlockPhase.initializing,
@@ -128,7 +129,7 @@ class DatabaseUnlockState extends Equatable {
     String? databasePath,
     String? displayName,
     String? databaseId,
-    bool? isRemoteLinked,
+    String? remoteProviderId,
     StorageAccountSummary? remoteAccount,
     String? keyFilePath,
     UnlockPhase? phase,
@@ -147,13 +148,16 @@ class DatabaseUnlockState extends Equatable {
     bool clearKeyFilePath = false,
     bool clearProgress = false,
     bool clearRemoteAccount = false,
+    bool clearRemoteProviderId = false,
     bool clearNotice = false,
   }) {
     return DatabaseUnlockState(
       databasePath: databasePath ?? this.databasePath,
       displayName: displayName ?? this.displayName,
       databaseId: databaseId ?? this.databaseId,
-      isRemoteLinked: isRemoteLinked ?? this.isRemoteLinked,
+      remoteProviderId:
+          remoteProviderId ??
+          (clearRemoteProviderId ? null : this.remoteProviderId),
       remoteAccount:
           remoteAccount ?? (clearRemoteAccount ? null : this.remoteAccount),
       keyFilePath: keyFilePath ?? (clearKeyFilePath ? null : this.keyFilePath),
@@ -178,7 +182,7 @@ class DatabaseUnlockState extends Equatable {
     databasePath,
     displayName,
     databaseId,
-    isRemoteLinked,
+    remoteProviderId,
     remoteAccount,
     RedactedValue<String?>(keyFilePath, redaction: '<redacted keyFilePath>'),
     phase,

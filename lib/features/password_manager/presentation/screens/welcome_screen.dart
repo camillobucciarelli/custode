@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../../core/theme/app_text_styles.dart';
 import '../../../../core/theme/custode_colors.dart';
 import '../../../../core/widgets/kv_pill_button.dart';
+import '../utils/sync_provider_presentation.dart';
 
 /// FR-1 "Welcome / no database" — shown when the selection list is empty.
 /// Mark 88/radius 26; hero headline 38; two stacked pills gap 10 (spec 025
@@ -10,10 +11,12 @@ import '../../../../core/widgets/kv_pill_button.dart';
 class WelcomeScreen extends StatelessWidget {
   const WelcomeScreen({
     super.key,
+    required this.availableProviderIds,
     required this.onCreateDatabase,
     required this.onOpenDatabase,
   });
 
+  final Set<String> availableProviderIds;
   final VoidCallback onCreateDatabase;
   final VoidCallback onOpenDatabase;
 
@@ -88,7 +91,8 @@ class WelcomeScreen extends StatelessWidget {
                   const SizedBox(height: 10),
                   Semantics(
                     hint:
-                        'Choose a .kdbx file from this device or Google Drive',
+                        'Choose a .kdbx file from '
+                        '${databaseSourceNames(availableProviderIds)}',
                     child: KvSecondaryPillButton(
                       label: 'Open a database',
                       onPressed: onOpenDatabase,

@@ -41,6 +41,10 @@ void main() {
       'cloud_storage.file_too_large',
       'The vault is too large for this cloud storage.',
     ),
+    CloudStorageErrorCode.storageFull: (
+      'cloud_storage.storage_full',
+      'Cloud storage has no space left.',
+    ),
     CloudStorageErrorCode.rateLimited: (
       'cloud_storage.rate_limited',
       'Cloud storage is temporarily busy. Try again later.',

@@ -654,6 +654,10 @@ class _VaultSettingsDestinationState extends State<_VaultSettingsDestination>
                             .read<VaultBloc>()
                             .state
                             .databaseLabel,
+                        providerId: context
+                            .read<VaultBloc>()
+                            .state
+                            .activeProviderId,
                       ),
                     ),
                   );

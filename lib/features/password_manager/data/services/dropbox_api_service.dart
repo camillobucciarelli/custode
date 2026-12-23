@@ -197,6 +197,8 @@ class DropboxApiService {
         409 => switch (_errorTags(response)) {
           ['path', 'conflict', ...] => CloudStorageErrorCode.conflict,
           ['path', 'not_found', ...] => CloudStorageErrorCode.notFound,
+          ['path', 'insufficient_space', ...] =>
+            CloudStorageErrorCode.storageFull,
           ['path', 'too_many_write_operations', ...] =>
             CloudStorageErrorCode.rateLimited,
           ['payload_too_large', ...] => CloudStorageErrorCode.fileTooLarge,

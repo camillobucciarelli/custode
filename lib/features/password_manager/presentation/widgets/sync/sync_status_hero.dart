@@ -66,6 +66,7 @@ class SyncStatusHero extends StatelessWidget {
     this.localChecksum,
     this.autoSyncEnabled = true,
     this.syncError,
+    this.syncFailure,
     this.reconnectRequired = false,
     this.isReconnecting = false,
     this.recentActivity = const [],
@@ -105,6 +106,9 @@ class SyncStatusHero extends StatelessWidget {
   final String? localChecksum;
   final bool autoSyncEnabled;
   final String? syncError;
+
+  /// Why the last sync failed; [syncError] is gone once it was announced.
+  final String? syncFailure;
   final bool reconnectRequired;
   final bool isReconnecting;
   final List<SyncActivityItem> recentActivity;
@@ -374,7 +378,7 @@ class SyncStatusHero extends StatelessWidget {
           const SizedBox(height: 8),
           KvListRow(
             title: 'Create a new file on ${provider.name}',
-            subtitle: 'In My Drive root',
+            subtitle: provider.newFileLocation,
             backgroundColor: colors.surfaceNested,
             onTap: onCreateNewFile,
             leading: _squareGlyph(context, AppGlyph.add),
@@ -382,7 +386,7 @@ class SyncStatusHero extends StatelessWidget {
           const SizedBox(height: 8),
           KvListRow(
             title: 'Pick an existing .kdbx',
-            subtitle: 'Browse your ${provider.name} files',
+            subtitle: provider.browseLabel,
             backgroundColor: colors.surfaceNested,
             onTap: onPickExisting,
             leading: _squareGlyph(context, AppGlyph.search),
@@ -493,7 +497,7 @@ class SyncStatusHero extends StatelessWidget {
                   ),
                 ),
                 Text(
-                  'Comparing checksums with Drive',
+                  'Comparing checksums with ${_provider.shortName}',
                   style: AppTextStyles.secondary.copyWith(
                     color: colors.textSecondary,
                   ),
@@ -763,6 +767,10 @@ class SyncStatusHero extends StatelessWidget {
     final colors = Theme.of(context).extension<CustodeColors>()!;
     final name = _provider.name;
     final canSignIn = _canSignIn;
+    // Only a lost access is repaired by signing in. Google keeps its one card
+    // for every error.
+    final isGoogle = _provider.id == googleDriveProviderId;
+    final canRetry = canSignIn && !isGoogle && !reconnectRequired;
     return _HeroCard(
       backgroundColor: colors.attentionTint,
       child: Column(
@@ -784,16 +792,23 @@ class SyncStatusHero extends StatelessWidget {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Text(
-                      canSignIn ? 'Reconnect $name' : '$name is not available',
+                      canRetry
+                          ? 'Problem with $name'
+                          : canSignIn
+                          ? 'Reconnect $name'
+                          : '$name is not available',
                       style: AppTextStyles.panelTitleLarge.copyWith(
                         color: colors.attentionText,
                       ),
                     ),
-                    if (canSignIn && syncError != null && syncError!.isNotEmpty)
+                    if (canSignIn &&
+                        !canRetry &&
+                        syncError != null &&
+                        syncError!.isNotEmpty)
                       Text(
                         syncError!,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
+                        maxLines: isGoogle ? 2 : null,
+                        overflow: isGoogle ? TextOverflow.ellipsis : null,
                         style: AppTextStyles.secondary.copyWith(
                           color: colors.attentionText,
                         ),
@@ -805,7 +820,10 @@ class SyncStatusHero extends StatelessWidget {
           ),
           const SizedBox(height: 12),
           Text(
-            canSignIn
+            canRetry
+                ? syncFailure ??
+                      'Your vault is safe on this device. You can try again.'
+                : canSignIn
                 ? 'Sync is paused, nothing was lost. Sign in again to resume '
                       'uploading changes.'
                 : 'This version of Custode cannot sync with $name. Your vault '
@@ -815,6 +833,13 @@ class SyncStatusHero extends StatelessWidget {
           if (isSignInPending) ...[
             const SizedBox(height: 14),
             _pendingSignIn(),
+          ] else if (canRetry) ...[
+            const SizedBox(height: 14),
+            KvPillButton(
+              label: 'Try again',
+              compact: true,
+              onPressed: onSyncNow,
+            ),
           ] else if (canSignIn) ...[
             const SizedBox(height: 14),
             // Persistent action, not a transient snackbar (FR-1

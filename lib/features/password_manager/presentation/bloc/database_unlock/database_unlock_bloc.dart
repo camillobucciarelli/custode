@@ -4,8 +4,12 @@ import 'package:path/path.dart' as p;
 
 import '../../../data/datasources/biometric_data_source.dart';
 import '../../../domain/errors/database_access_failure.dart';
+import '../../../domain/models/cloud_storage_error.dart';
+import '../../../domain/models/database_sync_mapping.dart';
 import '../../../domain/models/recent_database_removal_mode.dart';
 import '../../coordinators/database_session_coordinator.dart';
+import '../../utils/cloud_storage_error_presentation.dart';
+import '../../utils/sync_provider_presentation.dart';
 import '../database_selection/database_selection_bloc.dart' show failureMessage;
 import 'database_unlock_event.dart';
 import 'database_unlock_state.dart';
@@ -65,7 +69,8 @@ class DatabaseUnlockBloc
       var nextState = state.copyWith(
         displayName: bootstrap.displayName,
         databaseId: bootstrap.databaseId,
-        isRemoteLinked: bootstrap.isRemoteLinked,
+        remoteProviderId: bootstrap.remoteProviderId,
+        clearRemoteProviderId: bootstrap.remoteProviderId == null,
         remoteAccount: bootstrap.remoteAccount,
         clearRemoteAccount: bootstrap.remoteAccount == null,
         biometricEnabled: bootstrap.biometricRequired,
@@ -356,11 +361,17 @@ class DatabaseUnlockBloc
       );
     } catch (e, st) {
       logError('Recovering a missing database file failed.', e, st);
+      final providerId = previous.remoteProviderId;
+      final provider = providerId == null ? null : syncProviderById(providerId);
       _safeEmit(
         emit,
         previous.copyWith(
           errorMessage: e is DatabaseAccessFailure
               ? failureMessage(e)
+              : e is CloudStorageException &&
+                    provider != null &&
+                    provider.id != googleDriveProviderId
+              ? cloudErrorMessage(e, provider, vaultIsHere: false)
               : fallback,
         ),
       );

@@ -461,9 +461,9 @@ void main() {
           await showDatabaseConflictSheet(
             context,
             importedName: 'Personal.kdbx',
-            importedRemote: true,
+            importedProviderId: 'google_drive',
             existingName: 'Personal.kdbx',
-            existingRemote: false,
+            existingProviderId: null,
             recommendExisting: true,
           );
         },

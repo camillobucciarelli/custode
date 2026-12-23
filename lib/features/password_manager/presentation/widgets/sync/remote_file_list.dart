@@ -5,7 +5,9 @@ import '../../../../../core/theme/app_text_styles.dart';
 import '../../../../../core/theme/custode_colors.dart';
 import '../../../../../core/widgets/kv_icon.dart';
 import '../../../../../core/widgets/kv_pill_button.dart';
+import '../../../domain/models/database_sync_mapping.dart';
 import '../../../domain/models/remote_file.dart';
+import '../../utils/sync_provider_presentation.dart';
 import '../database/drive_picker_skeleton.dart';
 
 /// The one remote `.kdbx` list: optional [header], search, then skeleton
@@ -19,6 +21,7 @@ import '../database/drive_picker_skeleton.dart';
 class RemoteFileList extends StatelessWidget {
   const RemoteFileList({
     super.key,
+    required this.provider,
     required this.files,
     required this.isLoading,
     required this.rowBuilder,
@@ -28,11 +31,12 @@ class RemoteFileList extends StatelessWidget {
     this.isReconnecting = false,
     this.onReconnect,
     this.header,
-    this.emptyMessage = 'No .kdbx files found.',
+    this.emptyMessage,
     this.emptyAction,
     this.horizontalPadding = 20,
   });
 
+  final SyncProviderPresentation provider;
   final List<RemoteFile> files;
   final bool isLoading;
   final Widget Function(BuildContext context, RemoteFile file) rowBuilder;
@@ -47,7 +51,9 @@ class RemoteFileList extends StatelessWidget {
 
   /// Account line above the search field.
   final Widget? header;
-  final String emptyMessage;
+
+  /// "No .kdbx files found." when null.
+  final String? emptyMessage;
   final Widget? emptyAction;
   final double horizontalPadding;
 
@@ -67,8 +73,10 @@ class RemoteFileList extends StatelessWidget {
             children: [
               Text(
                 reconnectRequired
-                    ? 'Google authorization expired'
-                    : 'Unable to connect to Google Drive',
+                    ? provider.id == googleDriveProviderId
+                          ? 'Google authorization expired'
+                          : '${provider.name} access expired'
+                    : 'Unable to connect to ${provider.name}',
                 textAlign: TextAlign.center,
                 style: AppTextStyles.panelTitleLarge.copyWith(
                   color: colors.attentionText,
@@ -91,8 +99,8 @@ class RemoteFileList extends StatelessWidget {
                 button: true,
                 enabled: !isReconnecting,
                 label: reconnectRequired
-                    ? 'Reconnect Google Drive'
-                    : 'Retry Google Drive connection',
+                    ? 'Reconnect ${provider.name}'
+                    : 'Retry ${provider.name} connection',
                 child: ExcludeSemantics(
                   child: KvPillButton(
                     label: isReconnecting
@@ -127,7 +135,7 @@ class RemoteFileList extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             children: [
               Text(
-                emptyMessage,
+                emptyMessage ?? 'No .kdbx files found.',
                 textAlign: TextAlign.center,
                 style: AppTextStyles.body.copyWith(color: colors.textSecondary),
               ),

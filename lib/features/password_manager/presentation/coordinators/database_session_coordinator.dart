@@ -79,6 +79,7 @@ class DatabaseSelectionSessionResult {
     this.path,
     this.message,
     this.duplicatePrompt,
+    this.remoteCreateFailure,
     this.openVault = false,
     this.remoteAccounts = const {},
   });
@@ -93,6 +94,9 @@ class DatabaseSelectionSessionResult {
   final String? path;
   final String? message;
   final DatabaseDuplicatePrompt? duplicatePrompt;
+
+  /// Spec 025 FR-C5: the local database exists but its upload failed.
+  final ({String providerId, Object error})? remoteCreateFailure;
 
   /// Spec 025 FR-C6: the session already holds the secret and the profile the
   /// key path, so the screen may open the vault without asking again.
@@ -116,11 +120,6 @@ const keyFileNotRememberedNotice =
     'This key file will be used now, but the choice could not be saved. '
     'You may need to pick it again next time.';
 
-/// Spec 025 FR-C5: the local database exists but the Drive upload did not.
-const remoteCreateFailedNotice =
-    'Database created on this device. It could not be uploaded to Google '
-    'Drive. You can link it from Sync.';
-
 class UnlockBootstrapResult {
   const UnlockBootstrapResult({
     required this.keyFilePath,
@@ -128,7 +127,7 @@ class UnlockBootstrapResult {
     required this.biometricAvailable,
     this.displayName,
     this.databaseId,
-    this.isRemoteLinked = false,
+    this.remoteProviderId,
     this.remoteAccount,
     this.fileMissing = false,
     this.kdf,
@@ -138,9 +137,10 @@ class UnlockBootstrapResult {
   final bool biometricRequired;
   final bool biometricAvailable;
 
-  /// Any registered database with a sync mapping, whatever its
+  /// From the sync mapping of a registered database, whatever its
   /// `sourceType` (a vault linked later from Sync is remote too).
-  final bool isRemoteLinked;
+  final String? remoteProviderId;
+  bool get isRemoteLinked => remoteProviderId != null;
 
   /// Best-effort, only when the provider is already connected: bootstrap
   /// never opens an interactive sign-in. Null otherwise.
@@ -1040,6 +1040,7 @@ class DatabaseSessionCoordinator {
         }
       }
 
+      ({String providerId, Object error})? remoteCreateFailure;
       // spec 025 FR-C5: the upload runs after the local commit and never
       // rolls it back; a failure leaves a valid local vault.
       if (createOnProviderId != null && record != null) {
@@ -1062,7 +1063,7 @@ class DatabaseSessionCoordinator {
             null,
             st,
           );
-          notices.add(remoteCreateFailedNotice);
+          remoteCreateFailure = (providerId: createOnProviderId, error: e);
         }
       }
 
@@ -1072,6 +1073,7 @@ class DatabaseSessionCoordinator {
         items: await _loadSelectionItems(),
         remoteAccounts: _listRemoteAccounts,
         message: notices.isEmpty ? null : notices.join(' '),
+        remoteCreateFailure: remoteCreateFailure,
         openVault: sessionSecretHolder.hasSecret,
       );
     } catch (error) {
@@ -1219,7 +1221,7 @@ class DatabaseSessionCoordinator {
       biometricAvailable: biometricAvailable,
       displayName: record?.displayName,
       databaseId: record?.databaseId,
-      isRemoteLinked: mapping != null,
+      remoteProviderId: mapping?.providerId,
       remoteAccount: mapping == null
           ? null
           : await connectedAccountOrNull(providerId: mapping.providerId),

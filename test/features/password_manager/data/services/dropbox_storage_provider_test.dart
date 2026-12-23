@@ -401,7 +401,7 @@ void main() {
       ),
       '409 insufficient_space': (
         _uploadError(['path', 'insufficient_space']),
-        CloudStorageErrorCode.unknown,
+        CloudStorageErrorCode.storageFull,
       ),
       '409 content_hash_mismatch': (
         _uploadError(['content_hash_mismatch']),

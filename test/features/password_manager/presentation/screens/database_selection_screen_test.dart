@@ -23,7 +23,6 @@ import 'package:password_manager/features/password_manager/domain/models/storage
 import 'package:password_manager/core/widgets/kv_spinner.dart';
 import 'package:password_manager/features/password_manager/presentation/bloc/database_selection/database_selection_bloc.dart';
 import 'package:password_manager/features/password_manager/presentation/bloc/database_selection/database_selection_event.dart';
-import 'package:password_manager/features/password_manager/presentation/coordinators/database_session_coordinator.dart';
 import 'package:password_manager/features/password_manager/presentation/screens/create_database_screen.dart';
 import 'package:password_manager/features/password_manager/presentation/screens/database_selection_screen.dart';
 import 'package:password_manager/features/password_manager/presentation/screens/database_unlock_screen.dart';
@@ -796,7 +795,9 @@ void main() {
 
       expectLandedInVault(tester);
       expect(
-        find.text(remoteCreateFailedNotice),
+        find.text(
+          'Database created on this device. It could not be uploaded to Google Drive. You can link it from Sync.',
+        ),
         findsOneWidget,
         reason: 'the single notice shows over the vault',
       );

@@ -27,6 +27,7 @@ import '../../domain/models/vault_encryption.dart';
 import '../coordinators/android_autofill_save_coordinator.dart';
 import '../coordinators/database_session_coordinator.dart';
 import '../coordinators/pending_passkey_adoption_coordinator.dart';
+import '../utils/sync_provider_presentation.dart';
 import '../widgets/database/biometric_offer_sheet.dart';
 import '../widgets/database/source_chip.dart';
 import '../widgets/key_file_picker.dart';

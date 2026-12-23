@@ -2337,7 +2337,11 @@ void main() {
 
             expect(result.status, DatabaseSessionStatus.success);
             expect(result.openVault, isTrue);
-            expect(result.message, remoteCreateFailedNotice);
+            expect(result.message, isNull);
+            expect(result.remoteCreateFailure, (
+              providerId: 'google_drive',
+              error: failure,
+            ));
             expect(await managedFiles('databases'), hasLength(2));
             final created = registryRepository.records.firstWhere(
               (r) => r.databaseId != 'db-prior',

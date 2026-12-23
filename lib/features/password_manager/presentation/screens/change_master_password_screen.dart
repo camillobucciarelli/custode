@@ -11,6 +11,8 @@ import '../../../../injection_container.dart' as di;
 import '../../domain/utils/password_strength.dart';
 import '../coordinators/vault_session_coordinator.dart';
 import '../widgets/entry/strength_strip.dart';
+import '../../domain/models/database_sync_mapping.dart';
+import '../utils/sync_provider_presentation.dart';
 
 /// FR-2/T3 — screen 2 ("Change master password"). The three real fields
 /// are unchanged from the legacy `Database settings` dialog's password
@@ -25,6 +27,7 @@ class ChangeMasterPasswordScreen extends StatefulWidget {
     super.key,
     required this.databasePath,
     required this.databaseName,
+    this.providerId = googleDriveProviderId,
   });
 
   final String databasePath;
@@ -33,6 +36,9 @@ class ChangeMasterPasswordScreen extends StatefulWidget {
   /// at-rest file name is an opaque identifier on mobile and must never be
   /// written into the registry as a display name.
   final String databaseName;
+
+  /// The vault's sync provider, named among what stays.
+  final String providerId;
 
   @override
   State<ChangeMasterPasswordScreen> createState() =>
@@ -116,6 +122,7 @@ class _ChangeMasterPasswordScreenState
       context: context,
       useRootNavigator: true,
       builder: (_) => _ConfirmSecurityChangesDialog(
+        cloudName: syncProviderById(widget.providerId).shortName,
         keyFileLabel: _keyFilePath == null || _keyFilePath!.trim().isEmpty
             ? 'Key file · none'
             : 'Key file · ${_keyFileLabel ?? path.basename(_keyFilePath!)}',
@@ -343,8 +350,12 @@ class _PasswordFieldRow extends StatelessWidget {
 /// file, biometrics, Drive link, entries — none touched by a password-only
 /// re-key).
 class _ConfirmSecurityChangesDialog extends StatelessWidget {
-  const _ConfirmSecurityChangesDialog({required this.keyFileLabel});
+  const _ConfirmSecurityChangesDialog({
+    required this.keyFileLabel,
+    required this.cloudName,
+  });
 
+  final String cloudName;
   final String keyFileLabel;
 
   @override
@@ -382,7 +393,7 @@ class _ConfirmSecurityChangesDialog extends StatelessWidget {
             tag: 'Keep',
             tagBackground: colors.surfaceNested,
             tagColor: colors.textSecondary,
-            label: 'Biometric protection · Drive link · entries',
+            label: 'Biometric protection · $cloudName link · entries',
             dimmed: true,
           ),
         ],

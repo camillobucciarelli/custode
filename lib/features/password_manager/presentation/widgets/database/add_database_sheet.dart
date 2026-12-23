@@ -4,13 +4,17 @@ import '../../../../../core/theme/app_glyph.dart';
 import '../../../../../core/theme/app_text_styles.dart';
 import '../../../../../core/theme/custode_colors.dart';
 import '../../../../../core/widgets/kv_bottom_sheet.dart';
+import '../../utils/sync_provider_presentation.dart';
 import 'source_option_card.dart';
 
 enum AddDatabaseAction { create, open }
 
 /// Spec 025 FR-L1: the two entry actions behind the Databases "+". Null when
 /// dismissed.
-Future<AddDatabaseAction?> showAddDatabaseSheet(BuildContext context) {
+Future<AddDatabaseAction?> showAddDatabaseSheet(
+  BuildContext context, {
+  required Set<String> availableProviderIds,
+}) {
   return KvBottomSheet.show<AddDatabaseAction>(
     context: context,
     builder: (sheetContext) {
@@ -45,7 +49,7 @@ Future<AddDatabaseAction?> showAddDatabaseSheet(BuildContext context) {
             SourceOptionCard(
               glyph: AppGlyph.folderOpen,
               title: 'Open a database',
-              subtitle: 'From this device or Google Drive',
+              subtitle: 'From ${databaseSourceNames(availableProviderIds)}',
               onTap: () =>
                   Navigator.of(sheetContext).pop(AddDatabaseAction.open),
             ),
