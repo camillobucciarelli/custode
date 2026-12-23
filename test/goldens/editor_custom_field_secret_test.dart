@@ -1,3 +1,6 @@
+@Tags(['golden'])
+library;
+
 // spec 023 T104: the editor's per-field Secret switch, light and dark, with
 // the toggle label's contrast asserted (Constitution V). Same deterministic-
 // render pattern as entry_editor_generator_test.dart.

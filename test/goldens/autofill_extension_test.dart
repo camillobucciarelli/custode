@@ -1,3 +1,6 @@
+@Tags(['golden'])
+library;
+
 // spec-006 T16: goldens for screens 6 (iOS autofill enablement), 7 (Link
 // AutoFill credential sheet), 8 (Browser setup, 3 steps) and 9
 // (Host-not-found diagnostic).

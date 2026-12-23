@@ -1,3 +1,6 @@
+@Tags(['golden'])
+library;
+
 // spec 017 T501: the history view's golden inventory (plan.md) — the list
 // at both widths in light and dark, the empty state, and a revealed
 // revision. Same deterministic-render pattern as

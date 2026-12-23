@@ -1,3 +1,6 @@
+@Tags(['golden'])
+library;
+
 // spec-008 T606 — the exact 12-entry golden inventory from FR-11.
 //
 // One case table; `cases.length == 12` is asserted before any case runs and

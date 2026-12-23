@@ -1,3 +1,6 @@
+@Tags(['golden'])
+library;
+
 // spec-006 T4/T5/T16, AC3: goldens for screens 4 (Lock overlay) and 5
 // (Privacy overlay), plus the AC3 non-negotiable — the privacy overlay
 // renders literally zero `Text` widgets, so the OS app-switcher preview

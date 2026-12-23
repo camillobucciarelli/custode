@@ -1,3 +1,6 @@
+@Tags(['golden'])
+library;
+
 // spec-002 T13: the four shell goldens (spec.md "Exact golden inventory").
 //
 // spec-018 VR-001 adds three wide cases at 1024x768 in light and dark, using

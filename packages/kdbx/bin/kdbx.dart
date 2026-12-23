@@ -22,12 +22,12 @@ void main(List<String> arguments) {
   });
 
   //  final inputFile = args['input'] as String;
-//  if (inputFile == null) {
-//    print('Missing Argument --input');
-//    print(parser.usage);
-//    exitCode = 1;
-//    return;
-//  }
+  //  if (inputFile == null) {
+  //    print('Missing Argument --input');
+  //    print(parser.usage);
+  //    exitCode = 1;
+  //    return;
+  //  }
   _logger.info('done.');
 }
 
@@ -77,11 +77,13 @@ abstract class KdbxFileCommand extends Command<void> {
       usageException('Required argument: --input');
     }
     final bytes = await File(inputFile).readAsBytes();
-    final password = argResults!['password'] as String? ??
+    final password =
+        argResults!['password'] as String? ??
         _readPassword('Password for $inputFile: ');
     final keyFile = argResults!['keyfile'] as String?;
-    final keyFileData =
-        keyFile == null ? null : await File(keyFile).readAsBytes();
+    final keyFileData = keyFile == null
+        ? null
+        : await File(keyFile).readAsBytes();
 
     final file = await KdbxFormat().read(
       bytes,
@@ -110,10 +112,14 @@ String _readPassword(String prompt) {
 
 class CatCommand extends KdbxFileCommand {
   CatCommand() {
-    argParser.addFlag('decrypt',
-        help: 'Force decryption of all protected strings.');
-    argParser.addFlag('all-fields',
-        help: 'Force decryption of all protected strings.');
+    argParser.addFlag(
+      'decrypt',
+      help: 'Force decryption of all protected strings.',
+    );
+    argParser.addFlag(
+      'all-fields',
+      help: 'Force decryption of all protected strings.',
+    );
   }
 
   @override
@@ -129,8 +135,10 @@ class CatCommand extends KdbxFileCommand {
   @override
   Future<void> runWithFile(KdbxFile file) async {
     final buf = StringBuffer();
-    KdbxPrintUtils(forceDecrypt: forceDecrypt, allFields: allFields)
-        .catGroup(buf, file.body.rootGroup);
+    KdbxPrintUtils(
+      forceDecrypt: forceDecrypt,
+      allFields: allFields,
+    ).catGroup(buf, file.body.rootGroup);
     print(buf.toString());
   }
 }

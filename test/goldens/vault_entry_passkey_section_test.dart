@@ -1,3 +1,6 @@
+@Tags(['golden'])
+library;
+
 // spec 024 T006 (023 T211): the entry detail's passkey section, phone and
 // wide in both themes, plus the unusable state (plan.md "Golden inventory").
 import 'package:flutter_test/flutter_test.dart';
