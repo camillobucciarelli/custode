@@ -57,7 +57,8 @@ const List<SyncProviderPresentation> kSyncProviders = [
     checksumSource: 'metadata-md5',
     safetyLine:
         'If two devices save at the same moment, one save can replace the '
-        'other until the device that made it connects again.',
+        'other. The replaced save then stays as a backup on the device that '
+        'made it.',
     glyph: AppGlyph.cloud,
   ),
   SyncProviderPresentation(

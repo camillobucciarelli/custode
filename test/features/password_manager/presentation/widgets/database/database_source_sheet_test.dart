@@ -150,8 +150,8 @@ void main() {
     expect(
       find.bySemanticsLabel(
         'Google Drive, mara@example.com. If two devices save at the same '
-        'moment, one save can replace the other until the device that made it '
-        'connects again.',
+        'moment, one save can replace the other. The replaced save then stays '
+        'as a backup on the device that made it.',
       ),
       findsOneWidget,
     );
