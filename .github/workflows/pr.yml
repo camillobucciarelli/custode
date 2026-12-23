@@ -1,6 +1,10 @@
 name: PR Checks
 
 on:
+  # Every push to main too: the Gate PR builds every platform on any event other
+  # than a PR, so what a PR skips or narrows is checked before a release.
+  push:
+    branches: [main]
   pull_request:
     # `main` plus the maintenance lines: a PR into release/X.Y.x ships to users
     # exactly like one into main, so it gets the same gate. Without the second
@@ -13,10 +17,11 @@ permissions:
   contents: read
 
 # A new push to the same PR makes the running checks obsolete: cancel them
-# instead of letting two full runs race for runners.
+# instead of letting two full runs race for runners. A run on main is never
+# cancelled by a newer one.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # Format, analyze, tests on Linux and Windows, goldens on macOS, native builds,
