@@ -1,6 +1,6 @@
 /// Sign-in and tokens, as `DropboxStorageProvider` and `DropboxApiService`
-/// need them. Issue #296 T014 and T015 implement it; until then nothing does
-/// and Dropbox is not registered.
+/// need them. `DropboxDesktopAuthService` implements it; Android and iOS follow
+/// with issue #296 T015, and only then is Dropbox registered (T017).
 abstract interface class DropboxAuthService {
   Future<void> connect();
   Future<void> disconnect();

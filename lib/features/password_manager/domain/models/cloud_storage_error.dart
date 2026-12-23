@@ -8,6 +8,7 @@
 enum CloudStorageErrorCode {
   cancelled,
   authenticationFailed,
+  signInPortsBusy,
   authorizationRequired,
   forbidden,
   unsupportedProvider,
@@ -31,6 +32,7 @@ final class CloudStorageException implements Exception {
     CloudStorageErrorCode.cancelled => 'cloud_storage.cancelled',
     CloudStorageErrorCode.authenticationFailed =>
       'cloud_storage.authentication_failed',
+    CloudStorageErrorCode.signInPortsBusy => 'cloud_storage.sign_in_ports_busy',
     CloudStorageErrorCode.authorizationRequired =>
       'cloud_storage.authorization_required',
     CloudStorageErrorCode.forbidden => 'cloud_storage.forbidden',
@@ -53,6 +55,7 @@ final class CloudStorageException implements Exception {
     CloudStorageErrorCode.cancelled => 'Cloud storage operation was cancelled.',
     CloudStorageErrorCode.authenticationFailed =>
       'Unable to authenticate with cloud storage.',
+    CloudStorageErrorCode.signInPortsBusy => 'The local ports needed to sign in are in use. Close other apps and try again.',
     CloudStorageErrorCode.authorizationRequired =>
       'Cloud storage authorization is required.',
     CloudStorageErrorCode.forbidden => 'Cloud storage access was denied.',

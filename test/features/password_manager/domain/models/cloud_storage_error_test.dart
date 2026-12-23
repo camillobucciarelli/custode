@@ -13,6 +13,10 @@ void main() {
       'cloud_storage.authentication_failed',
       'Unable to authenticate with cloud storage.',
     ),
+    CloudStorageErrorCode.signInPortsBusy: (
+      'cloud_storage.sign_in_ports_busy',
+      'The local ports needed to sign in are in use. Close other apps and try again.',
+    ),
     CloudStorageErrorCode.authorizationRequired: (
       'cloud_storage.authorization_required',
       'Cloud storage authorization is required.',
