@@ -1,6 +1,6 @@
 /// Sign-in and tokens, as `DropboxStorageProvider` and `DropboxApiService`
 /// need them. `DropboxDesktopAuthService` and `DropboxMobileAuthService`
-/// implement it; neither is registered until issue #296 T017.
+/// implement it; one of them is registered when `DROPBOX_APP_KEY` is set.
 abstract interface class DropboxAuthService {
   Future<void> connect();
 

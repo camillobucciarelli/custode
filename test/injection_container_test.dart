@@ -235,7 +235,7 @@ void main() {
     // One instance behind the lookup, and no way to a provider around it.
     expect(identical(providers.byId('google_drive'), adapter), isTrue);
     expect(di.sl.isRegistered<CloudStorageProvider>(), isFalse);
-    // Issue #296: not offered before its adapter exists (T016/T017).
+    // Issue #296: the tests define no DROPBOX_APP_KEY.
     expect(
       () => providers.byId('dropbox'),
       throwsA(isA<CloudStorageException>()),

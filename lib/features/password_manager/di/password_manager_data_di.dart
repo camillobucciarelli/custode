@@ -1,8 +1,11 @@
+import 'dart:io';
+
 import 'package:get_it/get_it.dart';
 
 import '../data/datasources/biometric_data_source.dart';
 import '../data/datasources/database_registry_local_data_source.dart';
 import '../data/datasources/database_security_local_data_source.dart';
+import '../data/datasources/dropbox_token_data_source.dart';
 import '../data/datasources/google_token_data_source.dart';
 import '../data/datasources/key_file_names_data_source.dart';
 import '../data/datasources/local_data_source.dart';
@@ -30,6 +33,11 @@ import '../data/services/desktop_browser_autofill_reveal_bridge_service.dart';
 import '../data/services/desktop_browser_pending_generation_service.dart';
 import '../data/services/desktop_passkey_approval_service.dart';
 import '../data/services/drive_auth_service.dart';
+import '../data/services/dropbox_api_service.dart';
+import '../data/services/dropbox_auth_service.dart';
+import '../data/services/dropbox_desktop_auth_service.dart';
+import '../data/services/dropbox_mobile_auth_service.dart';
+import '../data/services/dropbox_storage_provider.dart';
 import '../data/services/google_drive_api_service.dart';
 import '../data/services/google_drive_storage_provider.dart';
 import '../data/services/google_oauth_config.dart';
@@ -56,9 +64,14 @@ import '../domain/services/vault_autofill_matcher.dart';
 /// [keepVaultsOpenWhile] is "a session is unlocked": decrypted vaults stay in
 /// memory only while it holds. The composition root supplies it, since the
 /// session lives in presentation.
+///
+/// Without [dropboxAppKey] the build has no Dropbox: nothing of it is
+/// registered and its provider id is unsupported. [isMobile] is for tests.
 void registerPasswordManagerDataDependencies(
   GetIt sl, {
   required bool Function() keepVaultsOpenWhile,
+  String dropboxAppKey = const String.fromEnvironment('DROPBOX_APP_KEY'),
+  bool? isMobile,
 }) {
   sl.registerLazySingleton<DatabaseRegistryRepository>(
     () => DatabaseRegistryRepositoryImpl(localDataSource: sl()),
@@ -224,14 +237,24 @@ void registerPasswordManagerDataDependencies(
   sl.registerLazySingleton(
     () => GoogleDriveApiService(driveAuthService: sl(), httpClient: sl()),
   );
-  // spec 010: one Google adapter, bound directly as the sole provider port.
-  // No registry, factory or map; a second provider is a future spec.
+  // spec 010: each adapter is bound behind the two-entry lookup, never as the
+  // port itself. No registry, factory or map.
   sl.registerLazySingleton<GoogleDriveStorageProvider>(
     () => GoogleDriveStorageProvider(authService: sl(), apiService: sl()),
   );
+  if (dropboxAppKey.isNotEmpty) {
+    _registerDropbox(
+      sl,
+      appKey: dropboxAppKey,
+      isMobile: isMobile ?? (Platform.isAndroid || Platform.isIOS),
+    );
+  }
   sl.registerLazySingleton(
     () => CloudStorageProviderLookup(
       googleDrive: sl<GoogleDriveStorageProvider>(),
+      dropbox: sl.isRegistered<DropboxStorageProvider>()
+          ? sl<DropboxStorageProvider>()
+          : null,
     ),
   );
   sl.registerLazySingleton(
@@ -243,6 +266,43 @@ void registerPasswordManagerDataDependencies(
           resolveDatabaseIdForSync(databasePath, sl()),
       mutex: sl(),
       fileHashRecorder: sl(),
+    ),
+  );
+}
+
+/// Issue #296 T017. Dropbox has its own PKCE service: the registered one is
+/// Google's.
+void _registerDropbox(
+  GetIt sl, {
+  required String appKey,
+  required bool isMobile,
+}) {
+  DesktopOAuthPkceService oauth() => DesktopOAuthPkceService(
+    httpClient: sl(),
+    provider: const DesktopOAuthProvider.dropbox(),
+  );
+  sl.registerLazySingleton<DropboxAuthService>(
+    () => isMobile
+        ? DropboxMobileAuthService(
+            tokens: DropboxTokenDataSource(secureStorage: sl()),
+            pendingSignIn: DropboxTokenDataSource.pendingSignIn(
+              secureStorage: sl(),
+            ),
+            oauth: oauth(),
+            httpClient: sl(),
+            appKey: appKey,
+          )
+        : DropboxDesktopAuthService(
+            tokens: DropboxTokenDataSource(secureStorage: sl()),
+            oauth: oauth(),
+            httpClient: sl(),
+            appKey: appKey,
+          ),
+  );
+  sl.registerLazySingleton(
+    () => DropboxStorageProvider(
+      authService: sl(),
+      apiService: DropboxApiService(authService: sl(), httpClient: sl()),
     ),
   );
 }

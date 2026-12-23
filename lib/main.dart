@@ -29,8 +29,8 @@ Future<void> _bootstrapApp() async {
   _configureLogging();
   await di.init();
   await di.sl<OtpAuthDeepLinkCoordinator>().initialize();
-  // A Dropbox sign-in may outlive the process that began it. Does nothing
-  // until issue #296 T017 registers Dropbox.
+  // A Dropbox sign-in may outlive the process that began it. Registered only
+  // with DROPBOX_APP_KEY; only the mobile service listens, without waiting.
   if (di.sl.isRegistered<DropboxAuthService>()) {
     final dropbox = di.sl<DropboxAuthService>();
     if (dropbox is DropboxMobileAuthService) dropbox.listenForCallbacks();
