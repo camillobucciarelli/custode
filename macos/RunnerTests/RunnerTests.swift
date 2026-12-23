@@ -597,6 +597,82 @@ final class PasskeyRegistrationAndPendingTests: XCTestCase {
 #endif
   }
 
+  /// A file the clear cannot delete must reach the caller as `cleared: false`,
+  /// and must not stop the other deletions. iOS simulator only, as above.
+  func testClearReportsEveryFileLeftBehind() throws {
+#if os(macOS)
+    throw XCTSkip("touches the real macOS App Group container and keychain")
+#else
+    let container = try XCTUnwrap(SharedAutofillPaths.containerURL())
+    let warningByFile = [
+      SharedAutofillPaths.metadataFileName: "cache_files_not_cleared",
+      SharedAutofillPaths.encryptedCacheFileName: "cache_files_not_cleared",
+      SharedAutofillPaths.legacyPlaintextFileNames[0]: "cache_files_not_cleared",
+      SharedAutofillPaths.pendingAssociationsFileName: "pending_associations_not_cleared",
+    ]
+    let store = SharedAutofillStore()
+    func clear() throws -> AutofillClearOutcome {
+      let done = expectation(description: "clear")
+      var outcome: Result<AutofillClearOutcome, Error>?
+      store.clearCredentials(databaseId: "db-1") {
+        outcome = $0
+        done.fulfill()
+      }
+      wait(for: [done], timeout: 30)
+      return try XCTUnwrap(outcome).get()
+    }
+    func remaining() -> [String] {
+      warningByFile.keys.filter {
+        FileManager.default.fileExists(atPath: container.appendingPathComponent($0).path)
+      }
+    }
+
+    for (locked, warning) in warningByFile {
+      // Not JSON: a corrupt file must be deleted too.
+      for name in warningByFile.keys {
+        try Data("corrupt".utf8).write(to: container.appendingPathComponent(name))
+      }
+      let path = container.appendingPathComponent(locked).path
+      try FileManager.default.setAttributes([.immutable: true], ofItemAtPath: path)
+      defer { try? FileManager.default.setAttributes([.immutable: false], ofItemAtPath: path) }
+
+      let failed = try clear()
+      XCTAssertFalse(failed.cleared, locked)
+      XCTAssertTrue(failed.warnings.contains(warning), locked)
+      XCTAssertTrue(failed.keychainKeyCleared, locked)
+      XCTAssertEqual(remaining(), [locked])
+
+      try FileManager.default.setAttributes([.immutable: false], ofItemAtPath: path)
+      XCTAssertTrue(try clear().cleared, locked)
+      XCTAssertEqual(remaining(), [])
+    }
+    XCTAssertTrue(try clear().cleared, "already missing files are a success")
+#endif
+  }
+
+  /// The system can drop the identity store completion; the caller must still
+  /// get exactly one answer. Touches no container, keychain or identity store.
+  func testAnswerOnceBoundsAnOperationThatNeverAnswers() {
+    func answers(timeout: TimeInterval, operation: (@escaping (Bool) -> Void) -> Void) -> [Bool] {
+      var received: [Bool] = []
+      SharedAutofillStore.answerOnce(within: timeout, operation: operation) { received.append($0) }
+      // Queued after the deadline, so late and second answers have had their turn.
+      let settled = expectation(description: "settled")
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { settled.fulfill() }
+      wait(for: [settled], timeout: 30)
+      return received
+    }
+
+    XCTAssertEqual(answers(timeout: 0.1) { _ in }, [false], "no answer")
+    XCTAssertEqual(answers(timeout: 0.1) { answer in
+      answer(true)
+      answer(false)
+    }, [true], "second answer and deadline ignored")
+    XCTAssertEqual(answers(timeout: 0.1) { answer in
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { answer(true) }
+    }, [false], "late answer ignored")
+  }
+
   /// Listing and matching never touch the key; tampered plaintext metadata is
   /// listed as written but can never be opened, so it can never sign.
   func testMetadataReadNeverAsksForTheKey() throws {
