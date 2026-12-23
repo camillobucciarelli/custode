@@ -24,8 +24,8 @@ const _dropbox = dropboxProviderId;
 const _names = {_google: 'Google Drive', _dropbox: 'Dropbox'};
 const _safety = {
   _google:
-      'If two devices save at the same moment, one save can replace the other '
-      'until the device that made it connects again.',
+      'If two devices save at the same moment, one save can replace the other. '
+      'The replaced save then stays as a backup on the device that made it.',
   _dropbox:
       'If two devices save at the same moment, Dropbox refuses the second '
       'save, so nothing is replaced silently.',
