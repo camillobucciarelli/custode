@@ -300,8 +300,12 @@ class DatabaseSyncOrchestrator {
         previousRemote == null || previousRemote != remoteChecksum;
 
     // After an overwritten upload the user always decides, even if the remote
-    // is back at the old baseline: uploading again could race forever.
-    if (localChanged && (remoteChanged || uploadOverwritten)) {
+    // is back at the old baseline: uploading again could race forever. "Use
+    // remote" must then be honored here, or local would be uploaded below.
+    if (localChanged &&
+        (remoteChanged ||
+            uploadOverwritten ||
+            resolution == SyncConflictResolution.useRemote)) {
       _logSyncConflict(
         databasePath: databasePath,
         remoteFileName: mapping.remoteFileName,

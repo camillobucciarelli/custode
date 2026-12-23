@@ -658,6 +658,51 @@ void main() {
       expect(await metadata.getMapping(localFile.path), before);
     });
 
+    Future<(File, SyncConflict)> conflictOnOldBaseline() async {
+      final localFile = await seedSynced(remote: baseBytes);
+      provider.onUpdate = (_) => baseBytes;
+      final result = await orchestrator.syncNow(localFile.path);
+      provider.onUpdate = null;
+      return (localFile, (result as SyncNowConflict).conflict);
+    }
+
+    test('old-baseline conflict, use remote: the remote replaces local, '
+        'nothing is uploaded', () async {
+      final (localFile, shown) = await conflictOnOldBaseline();
+
+      final result = await orchestrator.syncNow(
+        localFile.path,
+        resolution: SyncConflictResolution.useRemote,
+        shownConflict: shown,
+      );
+
+      expect(result, isA<SyncNowSuccess>());
+      expect(provider.updateCalls, 1);
+      expect(await localFile.readAsBytes(), baseBytes);
+      final mapping = (await metadata.getMapping(localFile.path))!;
+      expect(mapping.lastSyncedLocalChecksum, _md5(baseBytes));
+      expect(mapping.lastSyncedRemoteChecksum, _md5(baseBytes));
+
+      final downloads = provider.downloadCalls;
+      expect(await orchestrator.syncNow(localFile.path), isA<SyncNowSuccess>());
+      expect(provider.updateCalls, 1);
+      expect(provider.downloadCalls, downloads);
+    });
+
+    test('old-baseline conflict, keep local: local is uploaded', () async {
+      final (localFile, shown) = await conflictOnOldBaseline();
+
+      final result = await orchestrator.syncNow(
+        localFile.path,
+        resolution: SyncConflictResolution.keepLocal,
+        shownConflict: shown,
+      );
+
+      expect(result, isA<SyncNowSuccess>());
+      expect(provider.updateCalls, 2);
+      expect(await provider.downloadFile(remoteFileId), localBytes);
+    });
+
     test('the remote changes again before the re-run: the conflict shows the '
         'newest version, and keep local is bound to that one', () async {
       final newest = Uint8List.fromList([16, 17]);
