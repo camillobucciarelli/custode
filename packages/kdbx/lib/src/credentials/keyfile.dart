@@ -21,7 +21,21 @@ const _nodeKeyFile = 'KeyFile';
 const _nodeHash = 'Hash';
 
 class KeyFileCredentials implements CredentialsPart {
+  /// Custode: exactly 32 bytes are the raw key, as in KeePass and KeePassXC.
+  /// Older versions parsed or hashed them like any other file; that reading is
+  /// kept as [legacy]. For every other length the two are the same.
   factory KeyFileCredentials(Uint8List keyFileContents) {
+    final parsed = KeyFileCredentials._parse(keyFileContents);
+    if (keyFileContents.length != 32) {
+      return parsed;
+    }
+    return KeyFileCredentials._(
+      ProtectedValue.fromBinary(Uint8List.fromList(keyFileContents)),
+      legacy: parsed,
+    );
+  }
+
+  factory KeyFileCredentials._parse(Uint8List keyFileContents) {
     try {
       final keyFileAsString = utf8.decode(keyFileContents);
       if (_hexValuePattern.hasMatch(keyFileAsString)) {
@@ -65,12 +79,10 @@ class KeyFileCredentials implements CredentialsPart {
       }
       _logger.finer('Decoded base64 of keyfile.');
       return KeyFileCredentials._(ProtectedValue.fromBinary(dataBytes));
-    } catch (e, stackTrace) {
-      _logger.warning(
-        'Unable to parse key file as hex or XML, use as is.',
-        e,
-        stackTrace,
-      );
+    } catch (_) {
+      // Custode: never log the exception, a FormatException carries its source,
+      // which here is key material.
+      _logger.warning('Unable to parse key file as hex or XML, use as is.');
       final bytes = crypto.sha256.convert(keyFileContents).bytes as Uint8List;
       return KeyFileCredentials._(ProtectedValue.fromBinary(bytes));
     }
@@ -84,7 +96,11 @@ class KeyFileCredentials implements CredentialsPart {
   factory KeyFileCredentials.fromBytes(Uint8List bytes) =>
       KeyFileCredentials._(ProtectedValue.fromBinary(bytes));
 
-  KeyFileCredentials._(this._keyFileValue);
+  KeyFileCredentials._(this._keyFileValue, {this.legacy});
+
+  /// Custode: how versions before the raw 32 byte key read the same file, or
+  /// `null` when nothing changed for it.
+  final KeyFileCredentials? legacy;
 
   static final RegExp _hexValuePattern = RegExp(
     r'^[a-f\d]{64}',
@@ -171,6 +187,15 @@ class KeyFileComposite implements Credentials {
 
   PasswordCredentials? password;
   KeyFileCredentials? keyFile;
+
+  /// Custode: the same factors with [KeyFileCredentials.legacy], or `null` if
+  /// the key file has no other reading.
+  KeyFileComposite? get legacy {
+    final legacyKeyFile = keyFile?.legacy;
+    return legacyKeyFile == null
+        ? null
+        : KeyFileComposite(password: password, keyFile: legacyKeyFile);
+  }
 
   @override
   Uint8List getHash() {
