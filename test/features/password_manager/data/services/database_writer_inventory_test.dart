@@ -726,9 +726,12 @@ const _baseline = <String, List<String>>{
   // `build/safety-evidence/`. `dropbox_live_probe.dart` (issue #296, T003)
   // writes only sanitized evidence JSON under `specs/010-multi-cloud-storage/`;
   // its vaults are generated in memory and its one path argument, the
-  // dart-define file, is only read. None is reachable from the app: `tool/` is
-  // not compiled into any build, and nothing in `lib/` imports them.
+  // dart-define file, is only read. `dropbox_sign_in_live.dart` (T014) writes
+  // no file: its `create` is `KdbxFormat.create`, in memory. None is reachable
+  // from the app: `tool/` is not compiled into any build, and nothing in `lib/`
+  // imports them.
   'tool/dropbox_live_probe.dart': ['create', 'writeAsString'],
+  'tool/dropbox_sign_in_live.dart': ['create'],
   'tool/file_safety_evidence.dart': ['copy', 'create', 'writeAsString'],
   'tool/safe_vault_writer_harness.dart': [
     'create',

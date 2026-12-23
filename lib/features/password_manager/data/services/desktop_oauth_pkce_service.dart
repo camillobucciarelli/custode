@@ -47,39 +47,90 @@ class DesktopOAuthTokenSet {
   }
 }
 
-class DesktopOAuthPkceService {
-  DesktopOAuthPkceService({required this._httpClient});
+/// What differs between the two services [DesktopOAuthPkceService] signs in to.
+class DesktopOAuthProvider {
+  const DesktopOAuthProvider.google()
+    : name = 'Google',
+      authEndpoint = 'https://accounts.google.com/o/oauth2/v2/auth',
+      tokenEndpoint = 'https://oauth2.googleapis.com/token',
+      scope = 'https://www.googleapis.com/auth/drive',
+      offlineParameters = const {'access_type': 'offline', 'prompt': 'consent'},
+      redirectHost = '127.0.0.1',
+      redirectPath = '/oauth2callback',
+      ports = const [],
+      endedSessionErrors = const {'invalid_grant', 'unauthorized_client'},
+      typesServerErrors = false;
 
-  static const _authEndpoint = 'https://accounts.google.com/o/oauth2/v2/auth';
-  static const _tokenEndpoint = 'https://oauth2.googleapis.com/token';
+  /// Issue #296. Dropbox accepts only redirect URIs registered in its console,
+  /// so [ports] must match them.
+  const DesktopOAuthProvider.dropbox({this.ports = const [17853, 22853, 27853]})
+    : name = 'Dropbox',
+      authEndpoint = 'https://www.dropbox.com/oauth2/authorize',
+      tokenEndpoint = 'https://api.dropboxapi.com/oauth2/token',
+      scope =
+          'account_info.read files.metadata.read '
+          'files.content.read files.content.write',
+      offlineParameters = const {'token_access_type': 'offline'},
+      redirectHost = 'localhost',
+      redirectPath = '/callback',
+      endedSessionErrors = const {'invalid_grant'},
+      typesServerErrors = true;
+
+  final String name;
+  final String authEndpoint;
+  final String tokenEndpoint;
+  final String scope;
+  final Map<String, String> offlineParameters;
+  final String redirectHost;
+  final String redirectPath;
+
+  /// Tried in order; empty for any free port.
+  final List<int> ports;
+
+  /// Refresh errors that mean the user must sign in again.
+  final Set<String> endedSessionErrors;
+
+  /// Whether a 429 or 5xx of the token endpoint keeps its own error code
+  /// instead of becoming `authenticationFailed`.
+  final bool typesServerErrors;
+}
+
+class DesktopOAuthPkceService {
+  DesktopOAuthPkceService({
+    required this._httpClient,
+    this._provider = const DesktopOAuthProvider.google(),
+    this._callbackTimeout = const Duration(minutes: 3),
+  });
+
   static const _tokenInfoEndpoint = 'https://oauth2.googleapis.com/tokeninfo';
-  static const _scope = 'https://www.googleapis.com/auth/drive';
-  static const _loopbackHost = '127.0.0.1';
 
   final http.Client _httpClient;
+  final DesktopOAuthProvider _provider;
+  final Duration _callbackTimeout;
 
   Future<DesktopOAuthTokenSet> interactiveSignIn({
     required String clientId,
-    required String clientSecret,
+    String? clientSecret,
   }) async {
-    final server = await HttpServer.bind(_loopbackHost, 0);
+    final servers = await _bindLoopback();
     try {
-      final redirectUri = 'http://$_loopbackHost:${server.port}/oauth2callback';
+      final redirectUri =
+          'http://${_provider.redirectHost}:${servers.first.port}'
+          '${_provider.redirectPath}';
       final state = _randomUrlSafe(32);
       final codeVerifier = _randomUrlSafe(64);
       final codeChallenge = base64Url
           .encode(sha256.convert(utf8.encode(codeVerifier)).bytes)
           .replaceAll('=', '');
 
-      final authUri = Uri.parse(_authEndpoint).replace(
+      final authUri = Uri.parse(_provider.authEndpoint).replace(
         queryParameters: {
           'client_id': clientId,
           'redirect_uri': redirectUri,
           'response_type': 'code',
-          'scope': _scope,
+          'scope': _provider.scope,
           'state': state,
-          'access_type': 'offline',
-          'prompt': 'consent',
+          ..._provider.offlineParameters,
           'code_challenge': codeChallenge,
           'code_challenge_method': 'S256',
         },
@@ -91,27 +142,32 @@ class DesktopOAuthPkceService {
       );
       if (!launched) {
         throw _authenticationFailed(
-          'Unable to open system browser for Google sign-in.',
+          'Unable to open system browser for ${_provider.name} sign-in.',
         );
       }
 
-      final callback = await server.first.timeout(
-        const Duration(minutes: 3),
-        onTimeout: () =>
-            throw const CloudStorageException(CloudStorageErrorCode.timeout),
-      );
+      final callback = await Future.any(servers.map((server) => server.first))
+          .timeout(
+            _callbackTimeout,
+            onTimeout: () => throw const CloudStorageException(
+              CloudStorageErrorCode.timeout,
+            ),
+          );
       final code = callback.uri.queryParameters['code'];
       final returnedState = callback.uri.queryParameters['state'];
-      final error = callback.uri.queryParameters['error'];
 
-      if (error != null) {
+      if (callback.uri.queryParameters['error'] case final rawError?) {
+        // Any local page can call this URL: never echo or log its raw text.
+        final error = _oauthErrorCode(rawError) ?? 'unknown';
         await _respond(callback, 'Authentication denied: $error');
         // `access_denied` is the user closing the consent screen; anything
         // else is an OAuth error code (spec-defined token, not free text).
         if (error == 'access_denied') {
           throw const CloudStorageException(CloudStorageErrorCode.cancelled);
         }
-        throw _authenticationFailed('Google authentication denied: $error');
+        throw _authenticationFailed(
+          '${_provider.name} authentication denied: $error',
+        );
       }
       if (code == null || returnedState != state) {
         await _respond(callback, 'Authentication failed.');
@@ -133,21 +189,55 @@ class DesktopOAuthPkceService {
         codeVerifier: codeVerifier,
       );
     } finally {
-      await server.close(force: true);
+      for (final server in servers) {
+        await server.close(force: true);
+      }
     }
+  }
+
+  /// A browser may resolve `localhost` to either loopback address, so a fixed
+  /// port must be ours on both: another process holding one of them would
+  /// receive the authorization code.
+  Future<List<HttpServer>> _bindLoopback() async {
+    if (_provider.ports.isEmpty) {
+      return [await HttpServer.bind(InternetAddress.loopbackIPv4, 0)];
+    }
+    final addresses = [InternetAddress.loopbackIPv4];
+    try {
+      final probe = await ServerSocket.bind(InternetAddress.loopbackIPv6, 0);
+      await probe.close();
+      addresses.add(InternetAddress.loopbackIPv6);
+    } on SocketException {
+      // This machine has no IPv6.
+    }
+    for (final port in _provider.ports) {
+      final servers = <HttpServer>[];
+      try {
+        for (final address in addresses) {
+          servers.add(await HttpServer.bind(address, port));
+        }
+        return servers;
+      } on SocketException {
+        for (final server in servers) {
+          await server.close(force: true);
+        }
+      }
+    }
+    logWarning('${_provider.name} sign-in: every loopback port is busy.');
+    throw const CloudStorageException(CloudStorageErrorCode.signInPortsBusy);
   }
 
   Future<DesktopOAuthTokenSet> refreshToken({
     required String clientId,
-    required String clientSecret,
+    String? clientSecret,
     required String refreshToken,
   }) async {
     final response = await _httpClient.post(
-      Uri.parse(_tokenEndpoint),
+      Uri.parse(_provider.tokenEndpoint),
       headers: {'Content-Type': 'application/x-www-form-urlencoded'},
       body: {
         'client_id': clientId,
-        'client_secret': clientSecret,
+        'client_secret': ?clientSecret,
         'grant_type': 'refresh_token',
         'refresh_token': refreshToken,
       },
@@ -158,19 +248,13 @@ class DesktopOAuthPkceService {
       try {
         final payload = jsonDecode(response.body);
         final value = payload is Map<String, dynamic> ? payload['error'] : null;
-        if (value is String &&
-            RegExp(r'^[a-z][a-z0-9_]{0,63}$').hasMatch(value)) {
-          oauthError = value;
-        }
+        if (value is String) oauthError = _oauthErrorCode(value);
       } catch (_) {}
       if ((response.statusCode == 400 || response.statusCode == 401) &&
-          (oauthError == 'invalid_grant' ||
-              oauthError == 'unauthorized_client')) {
+          _provider.endedSessionErrors.contains(oauthError)) {
         throw const GoogleAuthorizationRequiredException();
       }
-      throw _authenticationFailed(
-        'Google token refresh failed (${response.statusCode}).',
-      );
+      throw _tokenRequestFailed('refresh', response.statusCode);
     }
 
     final payload = jsonDecode(response.body) as Map<String, dynamic>;
@@ -217,17 +301,17 @@ class DesktopOAuthPkceService {
 
   Future<DesktopOAuthTokenSet> _exchangeCodeForToken({
     required String clientId,
-    required String clientSecret,
+    String? clientSecret,
     required String code,
     required String redirectUri,
     required String codeVerifier,
   }) async {
     final response = await _httpClient.post(
-      Uri.parse(_tokenEndpoint),
+      Uri.parse(_provider.tokenEndpoint),
       headers: {'Content-Type': 'application/x-www-form-urlencoded'},
       body: {
         'client_id': clientId,
-        'client_secret': clientSecret,
+        'client_secret': ?clientSecret,
         'code': code,
         'grant_type': 'authorization_code',
         'redirect_uri': redirectUri,
@@ -236,9 +320,7 @@ class DesktopOAuthPkceService {
     );
 
     if (response.statusCode < 200 || response.statusCode >= 300) {
-      throw _authenticationFailed(
-        'Google token exchange failed (${response.statusCode}).',
-      );
+      throw _tokenRequestFailed('exchange', response.statusCode);
     }
 
     final payload = jsonDecode(response.body) as Map<String, dynamic>;
@@ -273,10 +355,29 @@ class DesktopOAuthPkceService {
     return base64Url.encode(values).replaceAll('=', '');
   }
 
+  /// The error code at the start of [value], or null. Dropbox may append a
+  /// message to it: `invalid_client: Invalid client_id`.
+  static String? _oauthErrorCode(String value) =>
+      RegExp(r'^([a-z][a-z0-9_]{0,63})(?::|$)').firstMatch(value)?.group(1);
+
+  CloudStorageException _tokenRequestFailed(String step, int status) {
+    final failure = _authenticationFailed(
+      '${_provider.name} token $step failed ($status).',
+    );
+    if (!_provider.typesServerErrors) return failure;
+    if (status == 429) {
+      return const CloudStorageException(CloudStorageErrorCode.rateLimited);
+    }
+    if (status >= 500) {
+      return const CloudStorageException(CloudStorageErrorCode.serverFailure);
+    }
+    return failure;
+  }
+
   /// spec 010 T203: app-authored [hint] to the log (status codes and OAuth
   /// error tokens only, never a body, token or URL); fixed error outward.
   CloudStorageException _authenticationFailed(String hint) {
-    logWarning('Google OAuth unavailable: $hint');
+    logWarning('${_provider.name} OAuth unavailable: $hint');
     return const CloudStorageException(
       CloudStorageErrorCode.authenticationFailed,
     );

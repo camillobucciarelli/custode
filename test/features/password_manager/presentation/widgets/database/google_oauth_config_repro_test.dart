@@ -446,7 +446,7 @@ class _RecordingPkceService extends DesktopOAuthPkceService {
   @override
   Future<DesktopOAuthTokenSet> interactiveSignIn({
     required String clientId,
-    required String clientSecret,
+    String? clientSecret,
   }) async {
     receivedExpectedConfig =
         clientId == _syntheticDesktopConfig.desktopClientId &&

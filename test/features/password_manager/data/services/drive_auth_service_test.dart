@@ -495,7 +495,7 @@ class _ControlledPkceService extends DesktopOAuthPkceService {
   @override
   Future<DesktopOAuthTokenSet> interactiveSignIn({
     required String clientId,
-    required String clientSecret,
+    String? clientSecret,
   }) {
     interactiveSignInCalls += 1;
     final signIn = Completer<DesktopOAuthTokenSet>();
