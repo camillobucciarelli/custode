@@ -113,7 +113,8 @@ class DatabaseSyncOrchestrator {
         remoteFileId: remote.id,
         remoteFileName: remote.name,
         lastSyncedLocalChecksum: checksum,
-        lastSyncedRemoteChecksum: remote.contentChecksum ?? checksum,
+        // Not the read-back: another device may already have written since.
+        lastSyncedRemoteChecksum: checksum,
         lastSyncedRemoteModifiedTime: remote.modifiedTime,
         lastSyncAt: DateTime.now(),
         autoSyncEnabled: true,
@@ -173,6 +174,7 @@ class DatabaseSyncOrchestrator {
     String databasePath, {
     SyncConflictResolution? resolution,
     SyncConflict? shownConflict,
+    bool uploadOverwritten = false,
   }) async {
     final mapping = await _mappingForPath(databasePath);
     if (mapping == null) {
@@ -266,22 +268,12 @@ class DatabaseSyncOrchestrator {
       }
 
       if (resolution == SyncConflictResolution.keepLocal) {
-        final updated = await _remote(
-          _provider.updateFile(
-            remoteFileId: mapping.remoteFileId,
-            bytes: localBytes,
-          ),
+        return _uploadLocked(
+          databasePath,
+          mapping,
+          localBytes: localBytes,
+          localChecksum: localChecksum,
         );
-        await _upsertMappingKeyed(
-          mapping.copyWith(
-            lastSyncedLocalChecksum: localChecksum,
-            lastSyncedRemoteChecksum: updated.contentChecksum ?? localChecksum,
-            lastSyncedRemoteModifiedTime: updated.modifiedTime,
-            lastSyncAt: DateTime.now(),
-            clearError: true,
-          ),
-        );
-        return const SyncNowSuccess();
       }
 
       final downloaded = await _remote(
@@ -307,7 +299,13 @@ class DatabaseSyncOrchestrator {
     final remoteChanged =
         previousRemote == null || previousRemote != remoteChecksum;
 
-    if (localChanged && remoteChanged) {
+    // After an overwritten upload the user always decides, even if the remote
+    // is back at the old baseline: uploading again could race forever. "Use
+    // remote" must then be honored here, or local would be uploaded below.
+    if (localChanged &&
+        (remoteChanged ||
+            uploadOverwritten ||
+            resolution == SyncConflictResolution.useRemote)) {
       _logSyncConflict(
         databasePath: databasePath,
         remoteFileName: mapping.remoteFileName,
@@ -343,22 +341,12 @@ class DatabaseSyncOrchestrator {
       }
 
       if (resolution == SyncConflictResolution.keepLocal) {
-        final updated = await _remote(
-          _provider.updateFile(
-            remoteFileId: mapping.remoteFileId,
-            bytes: localBytes,
-          ),
+        return _uploadLocked(
+          databasePath,
+          mapping,
+          localBytes: localBytes,
+          localChecksum: localChecksum,
         );
-        await _upsertMappingKeyed(
-          mapping.copyWith(
-            lastSyncedLocalChecksum: localChecksum,
-            lastSyncedRemoteChecksum: updated.contentChecksum ?? localChecksum,
-            lastSyncedRemoteModifiedTime: updated.modifiedTime,
-            lastSyncAt: DateTime.now(),
-            clearError: true,
-          ),
-        );
-        return const SyncNowSuccess();
       }
 
       final downloaded = await _remote(
@@ -380,22 +368,12 @@ class DatabaseSyncOrchestrator {
     }
 
     if (localChanged) {
-      final updated = await _remote(
-        _provider.updateFile(
-          remoteFileId: mapping.remoteFileId,
-          bytes: localBytes,
-        ),
+      return _uploadLocked(
+        databasePath,
+        mapping,
+        localBytes: localBytes,
+        localChecksum: localChecksum,
       );
-      await _upsertMappingKeyed(
-        mapping.copyWith(
-          lastSyncedLocalChecksum: localChecksum,
-          lastSyncedRemoteChecksum: updated.contentChecksum ?? localChecksum,
-          lastSyncedRemoteModifiedTime: updated.modifiedTime,
-          lastSyncAt: DateTime.now(),
-          clearError: true,
-        ),
-      );
-      return const SyncNowSuccess();
     }
 
     if (remoteChanged) {
@@ -419,6 +397,42 @@ class DatabaseSyncOrchestrator {
 
     await _upsertMappingKeyed(
       mapping.copyWith(lastSyncAt: DateTime.now(), clearError: true),
+    );
+    return const SyncNowSuccess();
+  }
+
+  /// Uploads the local database and stores it as the new baseline, unless the
+  /// read-back shows that another device wrote in the meantime. Then the old
+  /// baseline stays and the sync runs once more, without the resolution (it was
+  /// about an earlier remote version), so that version reaches the user as a
+  /// conflict. A failed read-back throws and also leaves the old baseline.
+  Future<SyncNowResult> _uploadLocked(
+    String databasePath,
+    DatabaseSyncMapping mapping, {
+    required Uint8List localBytes,
+    required String localChecksum,
+  }) async {
+    final updated = await _remote(
+      _provider.updateFile(
+        remoteFileId: mapping.remoteFileId,
+        bytes: localBytes,
+      ),
+    );
+    final readBack = await _resolveRemoteChecksum(
+      remoteFileId: mapping.remoteFileId,
+      metadataChecksum: updated.contentChecksum,
+    );
+    if (readBack.value != localChecksum) {
+      return _syncNowLocked(databasePath, uploadOverwritten: true);
+    }
+    await _upsertMappingKeyed(
+      mapping.copyWith(
+        lastSyncedLocalChecksum: localChecksum,
+        lastSyncedRemoteChecksum: localChecksum,
+        lastSyncedRemoteModifiedTime: updated.modifiedTime,
+        lastSyncAt: DateTime.now(),
+        clearError: true,
+      ),
     );
     return const SyncNowSuccess();
   }
