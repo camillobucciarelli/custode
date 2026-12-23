@@ -14,6 +14,8 @@ import 'package:password_manager/features/password_manager/data/services/google_
 import 'package:password_manager/features/password_manager/data/services/google_oauth_config.dart';
 import 'package:password_manager/features/password_manager/domain/models/remote_file.dart';
 
+import '../../../../support/fake_google_sign_in_gateway.dart';
+
 // =============================================================================
 // spec 008 Gate 0 (T005) — Drive conditional upload spike.
 //
@@ -395,6 +397,7 @@ class _FixedTokenDriveAuthService extends DriveAuthService {
         desktopOAuthPkceService: DesktopOAuthPkceService(
           httpClient: http.Client(),
         ),
+        googleSignInGateway: FakeGoogleSignInGateway(),
       );
 
   @override

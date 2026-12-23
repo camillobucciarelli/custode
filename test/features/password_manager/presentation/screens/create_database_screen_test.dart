@@ -9,9 +9,12 @@ import 'package:material_ui/material_ui.dart';
 import 'package:password_manager/core/widgets/kv_switch.dart';
 import 'package:password_manager/features/password_manager/domain/models/create_database_step.dart';
 import 'package:password_manager/features/password_manager/domain/models/storage_account_summary.dart';
+import 'package:password_manager/features/password_manager/domain/models/vault_encryption.dart';
 import 'package:password_manager/features/password_manager/presentation/bloc/database_selection/database_selection_bloc.dart';
+import 'package:password_manager/features/password_manager/presentation/bloc/database_selection/database_selection_event.dart';
 import 'package:password_manager/features/password_manager/presentation/bloc/database_selection/database_selection_state.dart';
 import 'package:password_manager/features/password_manager/presentation/screens/create_database_screen.dart';
+import 'package:password_manager/features/password_manager/presentation/widgets/database/source_option_card.dart';
 
 import '../coordinators/fake_database_ports.dart';
 import 'database_selection_unlock_test_utils.dart';
@@ -53,6 +56,13 @@ void main() {
   }
 
   const password = 'kv-test-only-not-a-real-password';
+
+  Future<void> enterPasswordAndConfirm(WidgetTester tester) async {
+    await tester.enterText(find.byType(TextFormField).at(0), password);
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextFormField).at(1), password);
+    await tester.pumpAndSettle();
+  }
 
   testWidgets('FR-X6: while creating, the action names the database', (
     tester,
@@ -356,6 +366,85 @@ void main() {
     });
   });
 
+  group('encryption', () {
+    testWidgets('defaults to AES-256 with Argon2id and sends the sheet\'s '
+        'choice with the create event', (tester) async {
+      final events = <Object?>[];
+      final previousObserver = Bloc.observer;
+      Bloc.observer = _EventRecorder(events);
+      addTearDown(() => Bloc.observer = previousObserver);
+
+      await pumpWizard(tester);
+      await goToCredentials(tester);
+      expect(
+        find.text('AES-256 \u00b7 Argon2id (recommended)'),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.text('Encryption'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('The recommended setting suits almost everyone.'),
+        findsOneWidget,
+      );
+      expect(find.text('Recommended'), findsNWidgets(2));
+      const keePassNote = 'KeePass 2 needs a plugin to open it';
+      Finder noteIn(String cipher) => find.descendant(
+        of: find.widgetWithText(SourceOptionCard, cipher),
+        matching: find.textContaining(keePassNote),
+      );
+      expect(noteIn('Twofish'), findsOneWidget);
+      expect(noteIn('AES-256'), findsNothing);
+      expect(noteIn('ChaCha20'), findsNothing);
+      expect(
+        tester.getSemantics(find.text('AES-256')),
+        isSemantics(isSelected: true),
+      );
+
+      await tester.tap(find.text('ChaCha20'));
+      await tester.pump();
+      await tester.ensureVisible(find.text('AES-KDF'));
+      await tester.tap(find.text('AES-KDF'));
+      await tester.pump();
+      await tester.ensureVisible(find.text('Done'));
+      await tester.tap(find.text('Done'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('ChaCha20 \u00b7 AES-KDF'), findsOneWidget);
+
+      await enterPasswordAndConfirm(tester);
+      await tester.tap(find.text('Create database'));
+      await tester.pumpAndSettle();
+
+      final create = events.whereType<CreateNewDatabase>().single;
+      expect(
+        create.encryption,
+        const VaultEncryption(
+          cipher: VaultCipher.chaCha20,
+          kdf: VaultKdf.aesKdf,
+        ),
+      );
+    });
+
+    testWidgets('dismissing the sheet keeps the previous choice', (
+      tester,
+    ) async {
+      await pumpWizard(tester);
+      await goToCredentials(tester);
+      await tester.tap(find.text('Encryption'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Twofish'));
+      await tester.pump();
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text('AES-256 \u00b7 Argon2id (recommended)'),
+        findsOneWidget,
+      );
+    });
+  });
+
   group('issue #276: system back is the on-screen back', () {
     testWidgets('from credentials it returns to step 1 with the draft', (
       tester,
@@ -417,6 +506,18 @@ void main() {
       expect(find.text('MyVault'), findsOneWidget);
     });
   });
+}
+
+class _EventRecorder extends BlocObserver {
+  _EventRecorder(this.events);
+
+  final List<Object?> events;
+
+  @override
+  void onEvent(Bloc<dynamic, dynamic> bloc, Object? event) {
+    super.onEvent(bloc, event);
+    events.add(event);
+  }
 }
 
 class _RefusingSyncRepository extends FakeDatabaseSyncRepository {

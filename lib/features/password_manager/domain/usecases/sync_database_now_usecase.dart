@@ -12,6 +12,7 @@ class SyncDatabaseNowUseCase {
   Future<SyncNowResult> call(
     String databasePath, {
     SyncConflictResolution? resolution,
+    SyncConflict? shownConflict,
   }) {
     final path = databasePath.trim();
     if (path.isEmpty) {
@@ -21,6 +22,10 @@ class SyncDatabaseNowUseCase {
         'must not be blank',
       );
     }
-    return repository.syncNow(path, resolution: resolution);
+    return repository.syncNow(
+      path,
+      resolution: resolution,
+      shownConflict: shownConflict,
+    );
   }
 }

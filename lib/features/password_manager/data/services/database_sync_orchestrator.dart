@@ -157,15 +157,22 @@ class DatabaseSyncOrchestrator {
   Future<SyncNowResult> syncNow(
     String databasePath, {
     SyncConflictResolution? resolution,
+    SyncConflict? shownConflict,
   }) {
-    return _mutex.withDatabaseLock([
-      databasePath,
-    ], () => _syncNowLocked(databasePath, resolution: resolution));
+    return _mutex.withDatabaseLock(
+      [databasePath],
+      () => _syncNowLocked(
+        databasePath,
+        resolution: resolution,
+        shownConflict: shownConflict,
+      ),
+    );
   }
 
   Future<SyncNowResult> _syncNowLocked(
     String databasePath, {
     SyncConflictResolution? resolution,
+    SyncConflict? shownConflict,
   }) async {
     final mapping = await _mappingForPath(databasePath);
     if (mapping == null) {
@@ -188,6 +195,20 @@ class DatabaseSyncOrchestrator {
       metadataChecksum: remote.contentChecksum,
     );
     final remoteChecksum = remoteChecksumSnapshot.value;
+
+    // "Keep local" is a decision about the remote version the user was shown.
+    // If the remote moved on since then, uploading would overwrite a version
+    // nobody has seen, so the new conflict goes back to the user instead.
+    // A small window remains between the metadata read above and the upload:
+    // Drive API v3 documents no conditional write for files.update (no
+    // If-Match, etag or expected revision).
+    final needsUserDecision = switch (resolution) {
+      null || SyncConflictResolution.cancel => true,
+      SyncConflictResolution.keepLocal =>
+        shownConflict?.remoteFileId != mapping.remoteFileId ||
+            shownConflict?.remoteChecksum != remoteChecksum,
+      SyncConflictResolution.useRemote => false,
+    };
 
     final previousLocal = mapping.lastSyncedLocalChecksum;
     final previousRemote = mapping.lastSyncedRemoteChecksum;
@@ -224,7 +245,7 @@ class DatabaseSyncOrchestrator {
             remoteChecksumSnapshot.computedFromDownload,
       );
 
-      if (resolution == null || resolution == SyncConflictResolution.cancel) {
+      if (needsUserDecision) {
         return SyncNowConflict(
           SyncConflict(
             databasePath: databasePath,
@@ -301,7 +322,7 @@ class DatabaseSyncOrchestrator {
             remoteChecksumSnapshot.computedFromDownload,
       );
 
-      if (resolution == null || resolution == SyncConflictResolution.cancel) {
+      if (needsUserDecision) {
         return SyncNowConflict(
           SyncConflict(
             databasePath: databasePath,
