@@ -95,6 +95,8 @@ Future<Widget> pumpableVaultShell({
   DuplicateMergeCoordinator? duplicateMergeCoordinator,
   // Passkeys-all-platforms T014: drives the adoption questions.
   PendingPasskeyAdoptionCoordinator? pendingPasskeyAdoptionCoordinator,
+  // Lets a caller tell the session's password from a dropped (blank) one.
+  String sessionPassword = '',
 }) async {
   SharedPreferences.setMockInitialValues({});
   final sharedPreferences = await SharedPreferences.getInstance();
@@ -152,7 +154,7 @@ Future<Widget> pumpableVaultShell({
     (path, _) => VaultBloc(
       databasePath: path,
       getSelectedKeyFilePath: () async => null,
-      sessionSecretHolder: SessionSecretHolder()..set(''),
+      sessionSecretHolder: SessionSecretHolder()..set(sessionPassword),
       vaultKdbxService: vaultKdbxService ?? _FakeVaultKdbxService(),
       vaultCsvImportService: VaultCsvImportService(),
       vaultDuplicateService: VaultDuplicateService(),

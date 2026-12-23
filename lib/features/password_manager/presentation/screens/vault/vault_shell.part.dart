@@ -133,7 +133,8 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
   // macOS: closing the window only hides it, so the full lock cannot wait for
   // a resume that may never come.
   Timer? _hiddenLockTimer;
-  bool _fullLockStarted = false;
+  // A full lock or a close has started: whichever came first owns the exit.
+  bool _leavingVault = false;
   StreamSubscription<OtpAuthDeepLinkEvent>? _otpAuthSubscription;
   StreamSubscription<void>? _menuBarLockSubscription;
   final List<OtpAuthDeepLinkEvent> _otpAuthEventQueue = [];
@@ -420,11 +421,24 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
   /// caller's Navigator replaced whichever of those happened to be on top and
   /// left the unlocked shell alive underneath it.
   Future<void> _lockAndReauthenticate(String databasePath) async {
+    if (!_beginLeavingVault()) return;
+    try {
+      await di.sl<VaultSessionCoordinator>().lockVault(
+        currentDatabasePath: databasePath,
+      );
+    } finally {
+      // The session is over either way: fail towards the unlock screen.
+      _leaveFor(DatabaseUnlockScreen(databasePath: databasePath));
+    }
+  }
+
+  /// Ends the session, before a full lock or a close clears its credentials.
+  /// False when one of the two is already under way.
+  bool _beginLeavingVault() {
     // While hidden no frames run, so this shell stays mounted after it has
     // been replaced: a second request must not navigate again.
-    if (_fullLockStarted) return;
-    _fullLockStarted = true;
-    final coordinator = di.sl<VaultSessionCoordinator>();
+    if (_leavingVault) return false;
+    _leavingVault = true;
     // First, so nothing can publish AutoFill credentials after the clear.
     if (mounted) context.read<VaultBloc>().endSession();
     // This shell stays subscribed until a frame disposes it: links arriving
@@ -432,24 +446,16 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
     // vault available again.
     _otpAuthVaultMarkedAvailable = true;
     _otpAuthCoordinator.markVaultUnavailable();
-    try {
-      await coordinator.lockVault(currentDatabasePath: databasePath);
-    } finally {
-      // The session is over either way: fail towards the unlock screen.
-      _leaveForUnlockScreen(databasePath);
-    }
+    return true;
   }
 
-  void _leaveForUnlockScreen(String databasePath) {
+  void _leaveFor(Widget screen) {
     if (!mounted) return;
     final shellRoute = ModalRoute.of(context);
     if (shellRoute != null) {
       Navigator.of(context).popUntil((route) => route == shellRoute);
     }
-    AppNavigation.pushFadeReplacement(
-      context,
-      DatabaseUnlockScreen(databasePath: databasePath),
-    );
+    AppNavigation.pushFadeReplacement(context, screen);
   }
 
   /// Full lock requested from outside the shell: menu bar or hidden window.
@@ -527,8 +533,8 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
   void _onAppResumed() {
     _hiddenLockTimer?.cancel();
     _hiddenLockTimer = null;
-    // Already leaving for the unlock screen: keep the privacy cover up.
-    if (!mounted || _fullLockStarted) return;
+    // Already leaving the vault: keep the privacy cover up.
+    if (!mounted || _leavingVault) return;
 
     final backgroundedAt = _backgroundedAt;
     _backgroundedAt = null;
@@ -582,27 +588,28 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
       return;
     }
 
+    final databasePath = context.read<VaultBloc>().state.databasePath;
+    if (!_beginLeavingVault()) return;
+    // The app's messenger, not this route's: its SnackBar outlives the shell.
+    final messenger = ScaffoldMessenger.of(context);
+    var failed = false;
     try {
-      final databasePath = context.read<VaultBloc>().state.databasePath;
       await di.sl<VaultSessionCoordinator>().changeDatabase(
         currentDatabasePath: databasePath,
       );
-
-      if (!mounted) {
-        return;
-      }
-
-      await AppNavigation.pushFadeReplacement(
-        context,
-        const DatabaseSelectionScreen(),
-      );
     } catch (_) {
-      if (!mounted) {
-        return;
-      }
-
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Unable to close current database.')),
+      failed = true;
+    }
+    // An ended session cannot be revived, so a failure leaves too.
+    _leaveFor(const DatabaseSelectionScreen());
+    if (failed) {
+      messenger.showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Database closed, but its AutoFill credentials may not have been '
+            'removed.',
+          ),
+        ),
       );
     }
   }

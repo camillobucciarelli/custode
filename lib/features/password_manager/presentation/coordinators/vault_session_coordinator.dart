@@ -129,8 +129,11 @@ class VaultSessionCoordinator {
   Future<void> changeDatabase({required String currentDatabasePath}) async {
     await _invalidateSyncMerge(currentDatabasePath);
     sessionSecretHolder.clear();
-    await appleAutofillV2Coordinator.clearCredentials();
-    await databaseRegistryRepository.setActive(null);
+    try {
+      await appleAutofillV2Coordinator.clearCredentials();
+    } finally {
+      await databaseRegistryRepository.setActive(null);
+    }
   }
 
   /// spec-011 Slice 2: locking drops the in-memory session secret; the

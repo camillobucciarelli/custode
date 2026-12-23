@@ -240,7 +240,7 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
   bool _sessionEnded = false;
   int _runningHandlers = 0;
 
-  /// Lock: no event is handled and nothing is published from here on.
+  /// Lock or close: no event is handled and nothing is published from here on.
   ///
   /// `close` cannot do this: the shell stays mounted while the macOS window is
   /// hidden, and `add` on a closed bloc throws. A handler already running
