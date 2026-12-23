@@ -787,6 +787,109 @@ void main() {
     }
   });
 
+  group('the download does not match the metadata checksum', () {
+    final local = Uint8List.fromList([1, 2, 3]);
+    final base = Uint8List.fromList([4, 4, 4]);
+    final remote = Uint8List.fromList([7, 7, 7]);
+    final stale = Uint8List.fromList([8, 8, 8]);
+    final edited = Uint8List.fromList([5, 5, 5]);
+
+    // Each path that replaces local with the remote: the local bytes and the
+    // baseline that lead into it, and the resolution that takes it.
+    final paths = {
+      'first sync, use remote': (
+        local: local,
+        baseline: null,
+        resolution: SyncConflictResolution.useRemote,
+      ),
+      'conflict, use remote': (
+        local: local,
+        baseline: base,
+        resolution: SyncConflictResolution.useRemote,
+      ),
+      'remote-only change': (local: base, baseline: base, resolution: null),
+    };
+
+    Future<File> pull(String path, {required bool blank}) async {
+      final setup = paths[path]!;
+      final file = await _createTempDatabase(setup.local);
+      addTearDown(() => file.parent.delete(recursive: true));
+      final baseline = setup.baseline == null
+          ? null
+          : provider.hash(setup.baseline!);
+      await metadata.upsertMapping(
+        file.path,
+        DatabaseSyncMapping(
+          databasePath: file.path,
+          providerId: 'google_drive',
+          remoteFileId: 'r',
+          remoteFileName: 'vault.kdbx',
+          lastSyncedLocalChecksum: baseline,
+          lastSyncedRemoteChecksum: baseline,
+        ),
+      );
+      provider.setFile(
+        id: 'r',
+        name: 'vault.kdbx',
+        bytes: remote,
+        md5Checksum: blank ? ' ' : provider.hash(remote),
+      );
+      final result = await orchestrator.syncNow(
+        file.path,
+        resolution: setup.resolution,
+      );
+      expect(result, isA<SyncNowSuccess>());
+      return file;
+    }
+
+    for (final path in paths.keys) {
+      for (final blank in [false, true]) {
+        final label = '$path, ${blank ? 'blank' : 'reported'} checksum';
+
+        test('$label: a later edit does not overwrite the unseen remote', () async {
+          // With a blank checksum the first download is the one that is hashed.
+          provider.downloadQueue.addAll([if (blank) null, stale]);
+          final file = await pull(path, blank: blank);
+          expect(await file.readAsBytes(), stale);
+          await file.writeAsBytes(edited);
+
+          final result = await orchestrator.syncNow(file.path);
+
+          expect(provider.updateCalls, 0, reason: 'unseen remote overwritten');
+          expect(result, isA<SyncNowConflict>());
+          expect(
+            (result as SyncNowConflict).conflict.remoteChecksum,
+            provider.hash(remote),
+          );
+        });
+
+        test(
+          '$label, not MD5, no race: no conflict and no new download',
+          () async {
+            provider.hash = (bytes) => sha256.convert(bytes).toString();
+            final file = await pull(path, blank: blank);
+            var downloads = provider.downloadCalls;
+
+            expect(
+              await orchestrator.syncNow(file.path),
+              isA<SyncNowSuccess>(),
+            );
+            // A blank checksum costs the one download that computes it.
+            expect(provider.downloadCalls, downloads += blank ? 1 : 0);
+            expect(provider.updateCalls, 0);
+
+            await file.writeAsBytes(edited);
+            expect(
+              await orchestrator.syncNow(file.path),
+              isA<SyncNowSuccess>(),
+            );
+            expect(provider.updateCalls, 1);
+          },
+        );
+      }
+    }
+  });
+
   group('spec 026 T005 upload outcomes', () {
     final oldBytes = Uint8List.fromList([1, 2, 3]);
     final newLocal = Uint8List.fromList([4, 5, 6]);
@@ -1473,6 +1576,10 @@ class _FakeCloudStorageProvider implements CloudStorageProvider {
   void Function()? onGetFileMetadata;
   Object? downloadError;
 
+  /// Answers for the next downloads, in order: stale bytes the metadata does
+  /// not describe, or null for what the file currently holds.
+  final List<Uint8List?> downloadQueue = [];
+
   int isConnectedCalls = 0;
   int connectCalls = 0;
   int disconnectCalls = 0;
@@ -1607,7 +1714,8 @@ class _FakeCloudStorageProvider implements CloudStorageProvider {
   Future<Uint8List> downloadFile(String remoteFileId) async {
     downloadCalls += 1;
     if (downloadError != null) throw downloadError!;
-    return _require(remoteFileId).bytes;
+    final stale = downloadQueue.isEmpty ? null : downloadQueue.removeAt(0);
+    return stale ?? _require(remoteFileId).bytes;
   }
 }
 

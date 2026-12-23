@@ -314,8 +314,9 @@ class SyncMergeRepositoryImpl implements SyncMergeRepository {
         // Divergence found BEFORE anything is written this round: there is no
         // candidate yet to short-circuit against, so the only sound move is
         // to re-merge against what the remote actually holds now.
+        final Uint8List downloaded;
         try {
-          remoteBytes =
+          downloaded =
               beforeWrite.bytes ??
               await _sync.downloadRemoteFile(
                 mapping.remoteFileId,
@@ -327,6 +328,11 @@ class SyncMergeRepositoryImpl implements SyncMergeRepository {
             localCommitCompleted: localWritten,
           );
         }
+        // Only the downloaded bytes say what gets merged. If they are not the
+        // reported version, recording that version as expected would upload
+        // over it unseen: spend a round and read the metadata again.
+        if (_provider.checksumOf(downloaded) != beforeWrite.checksum) continue;
+        remoteBytes = downloaded;
         expectedRemoteChecksum = beforeWrite.checksum;
       }
 
@@ -525,6 +531,9 @@ class SyncMergeRepositoryImpl implements SyncMergeRepository {
           localCommitCompleted: true,
         );
       }
+      // Same rule as before the write, ahead of the short-circuit: a stale
+      // download of our own upload must not stand in for the reported version.
+      if (_provider.checksumOf(redownloaded) != observedChecksum) continue;
       final redownloadedFile = await _open(redownloaded, session.credentials);
       final redownloadedManifestDigest = kdbxManifestDigest(
         kdbxSemanticManifest(redownloadedFile),
@@ -555,13 +564,14 @@ class SyncMergeRepositoryImpl implements SyncMergeRepository {
       expectedRemoteChecksum = observedChecksum;
     }
 
-    // Budget exhausted: the merged local file and its backup are retained
-    // (SafeVaultFileWriter never deletes what it just wrote), the mapping is
-    // never marked synced.
+    // Budget exhausted: whatever merged local file and backup exist are
+    // retained (SafeVaultFileWriter never deletes what it just wrote), the
+    // mapping is never marked synced. Every round may have ended before the
+    // write, so the flag is not necessarily true.
     _disposeSession(session);
-    return const MergeRejected(
+    return MergeRejected(
       MergeFailureCode.unresolvedConflict,
-      localCommitCompleted: true,
+      localCommitCompleted: localWritten,
     );
   }
 

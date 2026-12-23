@@ -284,7 +284,7 @@ class DatabaseSyncOrchestrator {
       await _upsertMappingKeyed(
         mapping.copyWith(
           lastSyncedLocalChecksum: refreshedLocal,
-          lastSyncedRemoteChecksum: remoteChecksum,
+          lastSyncedRemoteChecksum: refreshedLocal,
           lastSyncedRemoteModifiedTime: remote.modifiedTime,
           lastSyncAt: DateTime.now(),
           clearError: true,
@@ -357,7 +357,7 @@ class DatabaseSyncOrchestrator {
       await _upsertMappingKeyed(
         mapping.copyWith(
           lastSyncedLocalChecksum: refreshedLocal,
-          lastSyncedRemoteChecksum: remoteChecksum,
+          lastSyncedRemoteChecksum: refreshedLocal,
           lastSyncedRemoteModifiedTime: remote.modifiedTime,
           lastSyncAt: DateTime.now(),
           clearError: true,
@@ -385,7 +385,7 @@ class DatabaseSyncOrchestrator {
       await _upsertMappingKeyed(
         mapping.copyWith(
           lastSyncedLocalChecksum: refreshedLocal,
-          lastSyncedRemoteChecksum: remoteChecksum,
+          lastSyncedRemoteChecksum: refreshedLocal,
           lastSyncedRemoteModifiedTime: remote.modifiedTime,
           lastSyncAt: DateTime.now(),
           clearError: true,
@@ -492,6 +492,10 @@ class DatabaseSyncOrchestrator {
   /// Every `syncNow` branch that installs remote bytes locally converges
   /// here: one guarded writer path so hash invalidation and backup can
   /// never be skipped by a branch (GAP 4).
+  ///
+  /// Those branches store the hash of [bytes] as both baselines, never the
+  /// metadata checksum: when the download is not the version the metadata
+  /// described, that version must still read as a remote change next time.
   Future<void> _replaceLocalDatabase(String databasePath, Uint8List bytes) {
     Future<void> write() => _safeWriter.write(
       targetPath: databasePath,
