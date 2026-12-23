@@ -1081,8 +1081,10 @@ void main() {
       String cacheGeneration = 'cache-a',
       String bridgeGeneration = 'bridge-a',
       List<DesktopBrowserAutofillCredentialMetadata>? entries,
+      DesktopBrowserAutofillCacheStore? into,
     }) async {
-      await store.writeMetadataCache(
+      final target = into ?? store;
+      await target.writeMetadataCache(
         DesktopBrowserAutofillMetadataCache(
           version: desktopBrowserAutofillCacheVersion,
           databaseId: databaseId,
@@ -1091,13 +1093,42 @@ void main() {
           entries: entries ?? [_overlayEntry()],
         ),
       );
-      await store.writeBridgeDescriptor(
+      await target.writeBridgeDescriptor(
         bridge.descriptor(
           databaseId: databaseId,
           cacheGeneration: cacheGeneration,
           bridgeGeneration: bridgeGeneration,
         ),
       );
+    }
+
+    /// Makes the bridge republish the vault while the reveal is in flight.
+    ///
+    /// The host waits only two seconds for the app's answer, and one store
+    /// write costs two `chmod` processes and an fsync: on a loaded machine a
+    /// whole [publish] outlasts that budget and the host rightly reports
+    /// `app_bridge_timeout`. So the files are written beforehand, and only two
+    /// renames happen inside the timed window.
+    Future<void> republishInFlight({
+      String databaseId = 'db-a',
+      required String cacheGeneration,
+      String bridgeGeneration = 'bridge-a',
+    }) async {
+      final staged = DesktopBrowserAutofillCacheStore(
+        directory: await Directory.systemTemp.createTemp('kv-overlay-staged-'),
+      );
+      await publish(
+        databaseId: databaseId,
+        cacheGeneration: cacheGeneration,
+        bridgeGeneration: bridgeGeneration,
+        into: staged,
+      );
+      bridge.onRequest = () async {
+        staged.metadataFile!.renameSync(store.metadataFile!.path);
+        staged.bridgeDescriptorFile!.renameSync(
+          store.bridgeDescriptorFile!.path,
+        );
+      };
     }
 
     setUp(() async {
@@ -1243,9 +1274,7 @@ void main() {
         // Weaker signal than a vault switch — the database id never changes —
         // so the post-response re-read has to compare the generations, not just
         // the database.
-        bridge.onRequest = () async {
-          await publish(cacheGeneration: 'cache-a2');
-        };
+        await republishInFlight(cacheGeneration: 'cache-a2');
 
         final response = await _overlayReveal(
           store: store,
@@ -1305,14 +1334,11 @@ void main() {
       // The app answers under vault A's binding, but by the time it answers,
       // vault B — same entry UUID, same origin, different secret — is the
       // published one. Only the post-response re-read catches this.
-      bridge.onRequest = () async {
-        await publish(
-          databaseId: 'db-b',
-          cacheGeneration: 'cache-b',
-          bridgeGeneration: 'bridge-b',
-          entries: [_overlayEntry()],
-        );
-      };
+      await republishInFlight(
+        databaseId: 'db-b',
+        cacheGeneration: 'cache-b',
+        bridgeGeneration: 'bridge-b',
+      );
 
       final response = await _overlayReveal(
         store: store,
