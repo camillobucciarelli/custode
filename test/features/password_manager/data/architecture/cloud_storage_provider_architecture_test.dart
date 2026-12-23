@@ -18,6 +18,8 @@ const _feature = 'lib/features/password_manager';
 const _domain = '$_feature/domain';
 const _presentation = '$_feature/presentation';
 const _orchestrator = '$_feature/data/services/database_sync_orchestrator.dart';
+const _syncMerge =
+    '$_feature/data/repositories/sync_merge_repository_impl.dart';
 
 /// spec.md acceptance criterion 3 — banned contract/state identifiers.
 // Each name is split across two adjacent string literals (concatenated at
@@ -159,6 +161,24 @@ void main() {
         isFalse,
       );
       expect(source, contains('CloudStorageProvider'));
+    });
+
+    test('spec 026 T006: the merge has no Google/Drive dependency', () {
+      final source = _read(_syncMerge);
+      expect(
+        RegExp(r'GoogleDrive|DriveAuthService|google_drive_|drive_auth_service')
+            .hasMatch(source),
+        isFalse,
+      );
+      expect(source, contains('CloudStorageProvider'));
+    });
+
+    test('spec 026 T007: sync hashes only through the provider', () {
+      for (final path in [_orchestrator, _syncMerge]) {
+        final source = _read(path);
+        expect(source, isNot(contains('package:crypto')), reason: path);
+        expect(source, contains('_provider.checksumOf('), reason: path);
+      }
     });
 
     test('T501: exactly one port, exactly one production implementation', () {

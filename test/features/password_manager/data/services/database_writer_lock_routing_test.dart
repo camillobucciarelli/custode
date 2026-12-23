@@ -1083,6 +1083,9 @@ class _HangingProvider implements CloudStorageProvider {
   String get providerId => 'google_drive';
 
   @override
+  String checksumOf(Uint8List bytes) => md5.convert(bytes).toString();
+
+  @override
   Future<RemoteFile> getFileMetadata(String remoteFileId) {
     return Completer<RemoteFile>().future;
   }
@@ -1098,6 +1101,9 @@ class _FakeProvider implements CloudStorageProvider {
 
   @override
   String get providerId => 'google_drive';
+
+  @override
+  String checksumOf(Uint8List bytes) => md5.convert(bytes).toString();
 
   @override
   Future<RemoteFile> getFileMetadata(String remoteFileId) async =>

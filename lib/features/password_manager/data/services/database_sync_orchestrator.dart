@@ -1,7 +1,6 @@
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:crypto/crypto.dart';
 import 'package:loggy/loggy.dart';
 
 import '../../../../core/utils/portable_path.dart';
@@ -106,7 +105,7 @@ class DatabaseSyncOrchestrator {
       );
       remote = await _provider.createFile(name: desiredName, bytes: bytes);
 
-      final checksum = md5.convert(bytes).toString();
+      final checksum = _provider.checksumOf(bytes);
       mapping = DatabaseSyncMapping(
         databasePath: databasePath,
         providerId: _provider.providerId,
@@ -188,7 +187,7 @@ class DatabaseSyncOrchestrator {
     }
 
     final localBytes = await dbFile.readAsBytes();
-    final localChecksum = md5.convert(localBytes).toString();
+    final localChecksum = _provider.checksumOf(localBytes);
     final remote = await _remote(
       _provider.getFileMetadata(mapping.remoteFileId),
     );
@@ -280,7 +279,7 @@ class DatabaseSyncOrchestrator {
         _provider.downloadFile(mapping.remoteFileId),
       );
       await _replaceLocalDatabase(databasePath, downloaded);
-      final refreshedLocal = md5.convert(downloaded).toString();
+      final refreshedLocal = _provider.checksumOf(downloaded);
 
       await _upsertMappingKeyed(
         mapping.copyWith(
@@ -353,7 +352,7 @@ class DatabaseSyncOrchestrator {
         _provider.downloadFile(mapping.remoteFileId),
       );
       await _replaceLocalDatabase(databasePath, downloaded);
-      final refreshedLocal = md5.convert(downloaded).toString();
+      final refreshedLocal = _provider.checksumOf(downloaded);
 
       await _upsertMappingKeyed(
         mapping.copyWith(
@@ -381,7 +380,7 @@ class DatabaseSyncOrchestrator {
         _provider.downloadFile(mapping.remoteFileId),
       );
       await _replaceLocalDatabase(databasePath, downloaded);
-      final refreshedLocal = md5.convert(downloaded).toString();
+      final refreshedLocal = _provider.checksumOf(downloaded);
 
       await _upsertMappingKeyed(
         mapping.copyWith(
@@ -535,7 +534,7 @@ class DatabaseSyncOrchestrator {
     }
 
     final downloaded = await _remote(_provider.downloadFile(remoteFileId));
-    final checksum = md5.convert(downloaded).toString();
+    final checksum = _provider.checksumOf(downloaded);
     return _RemoteChecksumSnapshot(value: checksum, computedFromDownload: true);
   }
 

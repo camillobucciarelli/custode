@@ -41,7 +41,6 @@ import 'package:password_manager/features/password_manager/data/datasources/secu
 import 'package:password_manager/features/password_manager/data/datasources/sync_metadata_data_source.dart';
 import 'package:password_manager/features/password_manager/data/repositories/sync_merge_repository_impl.dart';
 import 'package:password_manager/features/password_manager/data/services/database_path_mutex.dart';
-import 'package:password_manager/features/password_manager/data/services/google_drive_api_service.dart';
 import 'package:password_manager/features/password_manager/data/services/kdbx_merge_adapter.dart';
 import 'package:password_manager/features/password_manager/data/services/kdbx_semantic_manifest.dart';
 import 'package:password_manager/features/password_manager/data/services/safe_vault_file_writer.dart';
@@ -49,6 +48,7 @@ import 'package:password_manager/features/password_manager/domain/entities/datab
 import 'package:password_manager/features/password_manager/domain/entities/database_security_profile.dart';
 import 'package:password_manager/features/password_manager/domain/models/database_sync_mapping.dart';
 import 'package:password_manager/features/password_manager/domain/models/remote_file.dart';
+import 'package:password_manager/features/password_manager/domain/repositories/cloud_storage_provider.dart';
 import 'package:password_manager/features/password_manager/domain/repositories/database_registry_repository.dart';
 import 'package:password_manager/features/password_manager/domain/repositories/database_security_repository.dart';
 import 'package:password_manager/features/password_manager/domain/repositories/database_sync_repository.dart';
@@ -830,14 +830,15 @@ void main() {
       );
     });
 
-    test('a non-executable read-back (no checksum returned) is ambiguous: '
-        'local is written but the mapping is never finalized, and the upload '
+    test('a non-executable read-back (no checksum returned and the download '
+        'that replaces it fails) is ambiguous: local is written but the mapping is never finalized, and the upload '
         'is not retried blindly', () async {
       final fixture = await _t401Fixture(t401Temp);
       final harness = await _Harness.build(t401Temp, fixture: fixture);
       final summary = await harness.repository.startReview(harness.databaseId);
       final before = await File(harness.databasePath).readAsBytes();
       harness.remote.suppressChecksumOnUpdate = true;
+      harness.remote.downloadError = Exception('network boom');
 
       final outcome = await harness.repository.commit(summary.sessionId);
 
@@ -1013,6 +1014,74 @@ void main() {
       );
       expect(harness.drive.updateCalls, isEmpty);
       expect(await File(harness.databasePath).readAsBytes(), before);
+    });
+
+    test('a write that lands between the metadata read and the download it '
+        'triggered is the version that gets merged', () async {
+      final fixture = await _t401Fixture(t401Temp);
+      final harness = await _Harness.build(t401Temp, fixture: fixture);
+      final summary = await harness.repository.startReview(harness.databaseId);
+      final newer = await _withDescription(
+        fixture.remoteBytes,
+        fixture.credentials,
+        'downloaded',
+        DateTime.utc(2031),
+      );
+      harness.remote.content = await _withDescription(
+        fixture.remoteBytes,
+        fixture.credentials,
+        'in-metadata',
+        DateTime.utc(2030),
+      );
+      harness.remote.onDownload = () => harness.remote.content = newer;
+
+      final outcome = await harness.repository.commit(summary.sessionId);
+
+      expect(outcome, isA<MergeApplied>());
+      expect(harness.drive.updateCalls, hasLength(1));
+      final onDisk = await File(harness.databasePath).readAsBytes();
+      expect(harness.remote.content, onDisk);
+      final merged = await KdbxFormat().read(onDisk, fixture.credentials);
+      expect(merged.body.meta.databaseDescription.get(), 'downloaded');
+      final mapping = harness.syncMetadata.upsertCalls.single;
+      expect(mapping.lastSyncedLocalChecksum, harness.remote.checksum());
+      expect(mapping.lastSyncedRemoteChecksum, harness.remote.checksum());
+    });
+
+    test('a failed download after a divergence found before the write is '
+        'ambiguous and touches nothing', () async {
+      final fixture = await _t401Fixture(t401Temp);
+      final harness = await _Harness.build(t401Temp, fixture: fixture);
+      final summary = await harness.repository.startReview(harness.databaseId);
+      final remoteV2 = await _withDescription(
+        fixture.remoteBytes,
+        fixture.credentials,
+        'v2-description',
+        DateTime.utc(2030),
+      );
+      harness.remote.content = remoteV2;
+      harness.remote.downloadError = Exception('network boom');
+
+      final outcome = await harness.repository.commit(summary.sessionId);
+
+      expect(
+        outcome,
+        isA<MergeRejected>()
+            .having(
+              (r) => r.code,
+              'code',
+              MergeFailureCode.uploadOutcomeAmbiguous,
+            )
+            .having((r) => r.localCommitCompleted, 'localCommitted', isFalse),
+      );
+      expect(harness.drive.updateCalls, isEmpty);
+      expect(harness.syncMetadata.pendingUploadCalls, isEmpty);
+      expect(harness.syncMetadata.upsertCalls, isEmpty);
+      expect(harness.remote.content, remoteV2);
+      expect(
+        await File(harness.databasePath).readAsBytes(),
+        fixture.localBytes,
+      );
     });
 
     test('a post-upload checksum mismatch that is semantically identical '
@@ -2498,11 +2567,12 @@ void main() {
         expect(record!.outcomeAmbiguous, isTrue);
       });
 
-      test('T410 a recovery re-put whose read-back returns no checksum is '
-          'ambiguous, not finalized', () async {
+      test('T410 a recovery re-put whose read-back returns no checksum and '
+          'cannot be downloaded either is ambiguous, not finalized', () async {
         final fixture = await _t401Fixture(g4Temp);
         final harness = await _ambiguousCommit(g4Temp, fixture);
         harness.remote.suppressChecksumOnUpdate = true;
+        harness.remote.downloadError = Exception('network boom');
 
         final outcome = await harness.restart().recoverPending(
           harness.databaseId,
@@ -2546,6 +2616,64 @@ void main() {
         expect(harness.syncMetadata.upsertCalls, isEmpty);
       });
 
+      test('a missing local file is staleRecoveryLocal: zero remote calls, '
+          'record retained', () async {
+        final fixture = await _t401Fixture(g4Temp);
+        final harness = await _ambiguousCommit(g4Temp, fixture);
+        await File(harness.databasePath).delete();
+        final metadataCallsBefore = harness.drive.getMetadataCalls;
+        final uploadsBefore = harness.drive.updateCalls.length;
+
+        final outcome = await harness.restart().recoverPending(
+          harness.databaseId,
+        );
+
+        expect(
+          outcome.disposition,
+          MergeRecoveryDisposition.staleRecoveryLocal,
+        );
+        expect(harness.drive.getMetadataCalls, metadataCallsBefore);
+        expect(harness.drive.updateCalls.length, uploadsBefore);
+        expect(
+          await harness.syncMetadata.getPendingUpload(harness.databasePath),
+          isNotNull,
+        );
+      });
+
+      for (final (label, moved) in [
+        ('gone', null),
+        ('linked to another remote file', 'another-remote-file'),
+      ]) {
+        test('a mapping that is $label stays ambiguous: zero remote calls, '
+            'record retained', () async {
+          final fixture = await _t401Fixture(g4Temp);
+          final harness = await _ambiguousCommit(g4Temp, fixture);
+          harness.sync.mapping = moved == null
+              ? null
+              : DatabaseSyncMapping(
+                  databasePath: harness.databasePath,
+                  providerId: 'google_drive',
+                  remoteFileId: moved,
+                  remoteFileName: 'other.kdbx',
+                );
+          final metadataCallsBefore = harness.drive.getMetadataCalls;
+          final uploadsBefore = harness.drive.updateCalls.length;
+
+          final outcome = await harness.restart().recoverPending(
+            harness.databaseId,
+          );
+
+          expect(outcome.disposition, MergeRecoveryDisposition.stillAmbiguous);
+          expect(harness.drive.getMetadataCalls, metadataCallsBefore);
+          expect(harness.drive.updateCalls.length, uploadsBefore);
+          expect(harness.syncMetadata.upsertCalls, isEmpty);
+          final record = await harness.syncMetadata.getPendingUpload(
+            harness.databasePath,
+          );
+          expect(record!.outcomeAmbiguous, isTrue);
+        });
+      }
+
       test('the local guard runs under the database mutex: a held lock '
           'blocks recovery until released', () async {
         final fixture = await _t401Fixture(g4Temp);
@@ -2580,6 +2708,277 @@ void main() {
       });
     });
 
+    group('spec 026 T008 metadata without a checksum', () {
+      for (final reported in [null, ' ']) {
+        test('"$reported": commit hashes the downloaded bytes and finalizes on '
+            'them', () async {
+          final fixture = await _t401Fixture(g4Temp);
+          final harness = await _Harness.build(g4Temp, fixture: fixture);
+          harness.remote.reportChecksum = () => reported;
+          final summary = await harness.repository.startReview(
+            harness.databaseId,
+          );
+
+          final outcome = await harness.repository.commit(summary.sessionId);
+
+          expect(outcome, isA<MergeApplied>());
+          expect(harness.drive.updateCalls, hasLength(1));
+          final onDisk = await File(harness.databasePath).readAsBytes();
+          expect(harness.remote.content, onDisk);
+          final mapping = harness.syncMetadata.upsertCalls.single;
+          expect(mapping.lastSyncedLocalChecksum, harness.remote.checksum());
+          expect(mapping.lastSyncedRemoteChecksum, harness.remote.checksum());
+          expect(
+            await harness.syncMetadata.getPendingUpload(harness.databasePath),
+            isNull,
+          );
+        });
+      }
+
+      test('a remote that changed since the review is merged, not '
+          'overwritten', () async {
+        final fixture = await _t401Fixture(g4Temp);
+        final harness = await _Harness.build(g4Temp, fixture: fixture);
+        harness.remote.reportChecksum = () => null;
+        final summary = await harness.repository.startReview(
+          harness.databaseId,
+        );
+        harness.remote.content = await _withDescription(
+          fixture.remoteBytes,
+          fixture.credentials,
+          'other-device',
+          DateTime.utc(2030),
+        );
+
+        final outcome = await harness.repository.commit(summary.sessionId);
+
+        expect(outcome, isA<MergeApplied>());
+        final merged = await KdbxFormat().read(
+          harness.remote.content,
+          fixture.credentials,
+        );
+        expect(merged.body.meta.databaseDescription.get(), 'other-device');
+      });
+
+      test('a write that lands between the upload and its read-back is merged '
+          'in the next round', () async {
+        final fixture = await _t401Fixture(g4Temp);
+        final harness = await _Harness.build(g4Temp, fixture: fixture);
+        harness.remote.reportChecksum = () => null;
+        final summary = await harness.repository.startReview(
+          harness.databaseId,
+        );
+        harness.remote.onUpload = (uploaded) {
+          harness.remote.onUpload = null;
+          return _withDescription(
+            uploaded,
+            fixture.credentials,
+            'other-device',
+            DateTime.utc(2030),
+          );
+        };
+
+        final outcome = await harness.repository.commit(summary.sessionId);
+
+        expect(outcome, isA<MergeApplied>());
+        expect(harness.drive.updateCalls, hasLength(2));
+        final merged = await KdbxFormat().read(
+          harness.remote.content,
+          fixture.credentials,
+        );
+        expect(merged.body.meta.databaseDescription.get(), 'other-device');
+        expect(
+          await File(harness.databasePath).readAsBytes(),
+          harness.remote.content,
+        );
+      });
+
+      test('bytes downloaded to compute the checksum are reused, before and '
+          'after the write', () async {
+        final fixture = await _t401Fixture(g4Temp);
+        final harness = await _Harness.build(g4Temp, fixture: fixture);
+        harness.remote.reportChecksum = () => null;
+        final summary = await harness.repository.startReview(
+          harness.databaseId,
+        );
+        harness.remote.content = await _withDescription(
+          fixture.remoteBytes,
+          fixture.credentials,
+          'before-write',
+          DateTime.utc(2030),
+        );
+        harness.remote.onUpload = (uploaded) {
+          harness.remote.onUpload = null;
+          return _withDescription(
+            uploaded,
+            fixture.credentials,
+            'after-write',
+            DateTime.utc(2031),
+          );
+        };
+        final downloadsBefore = harness.sync.downloadCalls;
+
+        final outcome = await harness.repository.commit(summary.sessionId);
+
+        expect(outcome, isA<MergeApplied>());
+        expect(harness.drive.updateCalls, hasLength(2));
+        // Two rounds, each with one read before the write and one read-back.
+        expect(harness.sync.downloadCalls - downloadsBefore, 4);
+        final merged = await KdbxFormat().read(
+          harness.remote.content,
+          fixture.credentials,
+        );
+        expect(merged.body.meta.databaseDescription.get(), 'after-write');
+      });
+
+      test('a failed download before the write is ambiguous and touches '
+          'nothing', () async {
+        final fixture = await _t401Fixture(g4Temp);
+        final harness = await _Harness.build(g4Temp, fixture: fixture);
+        final summary = await harness.repository.startReview(
+          harness.databaseId,
+        );
+        harness.remote.reportChecksum = () => null;
+        harness.remote.downloadError = Exception('network boom');
+
+        final outcome = await harness.repository.commit(summary.sessionId);
+
+        expect(
+          outcome,
+          isA<MergeRejected>()
+              .having(
+                (r) => r.code,
+                'code',
+                MergeFailureCode.uploadOutcomeAmbiguous,
+              )
+              .having((r) => r.localCommitCompleted, 'local', isFalse),
+        );
+        expect(harness.drive.updateCalls, isEmpty);
+        expect(harness.syncMetadata.pendingUploadCalls, isEmpty);
+        expect(
+          await File(harness.databasePath).readAsBytes(),
+          fixture.localBytes,
+        );
+      });
+
+      for (final (label, applyRemote, disposition, uploads) in [
+        (
+          'applied',
+          (_FakeRemoteDrive remote, Uint8List sent, _FixturePair _) =>
+              remote.content = sent,
+          MergeRecoveryDisposition.finalizedApplied,
+          0,
+        ),
+        ('not applied', null, MergeRecoveryDisposition.retriedAndFinalized, 1),
+        (
+          'third state',
+          (_FakeRemoteDrive remote, Uint8List _, _FixturePair fixture) =>
+              remote.content = fixture.localBytes,
+          MergeRecoveryDisposition.needsNewConflict,
+          0,
+        ),
+      ]) {
+        test('recovery triages the downloaded bytes: $label', () async {
+          final fixture = await _t401Fixture(g4Temp);
+          final harness = await _ambiguousCommit(
+            g4Temp,
+            fixture,
+            applyRemote: applyRemote == null
+                ? null
+                : (remote, sent) => applyRemote(remote, sent, fixture),
+          );
+          harness.remote.reportChecksum = () => null;
+          final uploadsBefore = harness.drive.updateCalls.length;
+          final remoteBefore = harness.remote.content;
+
+          final outcome = await harness.restart().recoverPending(
+            harness.databaseId,
+          );
+
+          expect(outcome.disposition, disposition);
+          expect(harness.drive.updateCalls.length, uploadsBefore + uploads);
+          if (uploads == 0) expect(harness.remote.content, remoteBefore);
+          expect(
+            await harness.syncMetadata.getPendingUpload(harness.databasePath),
+            isNull,
+          );
+          if (disposition == MergeRecoveryDisposition.needsNewConflict) {
+            expect(harness.syncMetadata.upsertCalls, isEmpty);
+          } else {
+            expect(
+              harness.syncMetadata.upsertCalls.single.lastSyncedRemoteChecksum,
+              harness.remote.checksum(),
+            );
+          }
+        });
+      }
+
+      test('a failed download during recovery stays ambiguous and uploads '
+          'nothing', () async {
+        final fixture = await _t401Fixture(g4Temp);
+        final harness = await _ambiguousCommit(g4Temp, fixture);
+        harness.remote.reportChecksum = () => null;
+        harness.remote.downloadError = Exception('offline');
+        final uploadsBefore = harness.drive.updateCalls.length;
+
+        final outcome = await harness.restart().recoverPending(
+          harness.databaseId,
+        );
+
+        expect(outcome.disposition, MergeRecoveryDisposition.stillAmbiguous);
+        expect(harness.drive.updateCalls.length, uploadsBefore);
+        expect(harness.syncMetadata.upsertCalls, isEmpty);
+        final record = await harness.syncMetadata.getPendingUpload(
+          harness.databasePath,
+        );
+        expect(record!.outcomeAmbiguous, isTrue);
+      });
+    });
+
+    group('spec 026 T007 a provider whose checksum is not MD5', () {
+      String sha(List<int> bytes) => sha256.convert(bytes).toString();
+
+      test('commit verifies the upload and stores its checksums', () async {
+        final fixture = await _t401Fixture(g4Temp);
+        final harness = await _Harness.build(g4Temp, fixture: fixture);
+        harness.remote.checksumOf = sha;
+        final summary = await harness.repository.startReview(
+          harness.databaseId,
+        );
+
+        final outcome = await harness.repository.commit(summary.sessionId);
+
+        expect(outcome, isA<MergeApplied>());
+        expect(harness.drive.updateCalls, hasLength(1));
+        final expected = sha(await File(harness.databasePath).readAsBytes());
+        final mapping = harness.syncMetadata.upsertCalls.single;
+        expect(mapping.lastSyncedLocalChecksum, expected);
+        expect(mapping.lastSyncedRemoteChecksum, expected);
+      });
+
+      test('recovery triages with its checksums', () async {
+        final fixture = await _t401Fixture(g4Temp);
+        final harness = await _ambiguousCommit(
+          g4Temp,
+          fixture,
+          checksumOf: sha,
+        );
+
+        final outcome = await harness.restart().recoverPending(
+          harness.databaseId,
+        );
+
+        expect(
+          outcome.disposition,
+          MergeRecoveryDisposition.retriedAndFinalized,
+        );
+        expect(
+          harness.syncMetadata.upsertCalls.single.lastSyncedRemoteChecksum,
+          sha(harness.remote.content),
+        );
+      });
+    });
+
     group('T509 serialization', () {
       test('commit, restart recovery and an external writer on the same '
           'database never overlap inside the shared mutex', () async {
@@ -2592,7 +2991,7 @@ void main() {
           syncRepository: harness.sync,
           secureDataSource: harness.secure,
           mutex: mutex,
-          driveApiService: harness.drive,
+          cloudStorageProvider: harness.drive,
           syncMetadataDataSource: harness.syncMetadata,
         );
 
@@ -2667,8 +3066,8 @@ void main() {
       // Three "adapters" that differ only in what they COULD offer. The
       // repository must not notice: same decisions, same outcome, same calls.
       final adapters =
-          <String, _FakeGoogleDriveApiService Function(_FakeRemoteDrive)>{
-            'bare get/put': _FakeGoogleDriveApiService.new,
+          <String, _FakeCloudStorageProvider Function(_FakeRemoteDrive)>{
+            'bare get/put': _FakeCloudStorageProvider.new,
             'versionHistory': _VersionHistoryFakeDrive.new,
             'conditionalWrite': _ConditionalWriteFakeDrive.new,
           };
@@ -3025,7 +3424,7 @@ class _Harness {
     syncRepository: sync,
     secureDataSource: secure,
     mutex: mutex,
-    driveApiService: drive,
+    cloudStorageProvider: drive,
     syncMetadataDataSource: syncMetadata,
   );
   final MergeDatabaseId databaseId;
@@ -3040,7 +3439,7 @@ class _Harness {
 
   /// spec-008 T401 — the write-verify-converge cycle's dependencies.
   final _FakeRemoteDrive remote;
-  final _FakeGoogleDriveApiService drive;
+  final _FakeCloudStorageProvider drive;
   final _FakeSyncMetadataDataSource syncMetadata;
 
   /// A key-file-only vault: no password factor at all, exactly what KeePassXC
@@ -3161,7 +3560,7 @@ class _Harness {
     bool withoutRemoteMapping = false,
     _FixturePair? fixture,
     SafeVaultFileWriter? safeWriter,
-    _FakeGoogleDriveApiService Function(_FakeRemoteDrive)? driveFactory,
+    _FakeCloudStorageProvider Function(_FakeRemoteDrive)? driveFactory,
     KdbxMergeAdapter adapter = const KdbxMergeAdapter(),
   }) async {
     final built =
@@ -3201,7 +3600,7 @@ class _Harness {
     // A key-file-only vault has no secret to store: biometric enrolment skips
     // an empty session secret, so the keystore really holds nothing.
     final secure = _FakeSecureDataSource(keyFileOnly ? null : _password);
-    final drive = (driveFactory ?? _FakeGoogleDriveApiService.new)(remote);
+    final drive = (driveFactory ?? _FakeCloudStorageProvider.new)(remote);
     final syncMetadata = _FakeSyncMetadataDataSource();
     final mutex = DatabasePathMutex();
     final registry = _FakeRegistryRepository(
@@ -3230,7 +3629,7 @@ class _Harness {
         syncRepository: sync,
         secureDataSource: secure,
         mutex: mutex,
-        driveApiService: drive,
+        cloudStorageProvider: drive,
         syncMetadataDataSource: syncMetadata,
         safeWriter: safeWriter,
         adapter: adapter,
@@ -3440,7 +3839,7 @@ class _FakeSecurityRepository implements DatabaseSecurityRepository {
 class _FakeSyncRepository implements DatabaseSyncRepository {
   _FakeSyncRepository({required this.mapping, required this.remote});
 
-  final DatabaseSyncMapping? mapping;
+  DatabaseSyncMapping? mapping;
   final _FakeRemoteDrive remote;
 
   /// Deliberately never written to: `DatabaseSyncRepository` exposes no raw
@@ -3448,6 +3847,7 @@ class _FakeSyncRepository implements DatabaseSyncRepository {
   /// populate it. A test asserting it is empty is what makes that a fact
   /// rather than an intention.
   final List<Uint8List> uploads = <Uint8List>[];
+  int downloadCalls = 0;
 
   @override
   Future<DatabaseSyncMapping?> getMapping(String databasePath) async =>
@@ -3461,6 +3861,8 @@ class _FakeSyncRepository implements DatabaseSyncRepository {
     if (fileId != mapping?.remoteFileId) {
       throw StateError('unexpected remote file id');
     }
+    downloadCalls++;
+    remote.onDownload?.call();
     if (remote.downloadError != null) throw remote.downloadError!;
     return remote.content;
   }
@@ -3471,7 +3873,7 @@ class _FakeSyncRepository implements DatabaseSyncRepository {
 }
 
 /// spec-008 T401 — the single mutable "what Drive actually holds" fixture
-/// shared by [_FakeSyncRepository] (downloads) and [_FakeGoogleDriveApiService]
+/// shared by [_FakeSyncRepository] (downloads) and [_FakeCloudStorageProvider]
 /// (metadata + uploads), so a test can simulate a concurrent writer by
 /// mutating [content] directly, or by racing it mid-upload via [onUpload].
 class _FakeRemoteDrive {
@@ -3487,36 +3889,55 @@ class _FakeRemoteDrive {
   /// the remote strictly between this upload and its own read-back.
   Future<Uint8List> Function(Uint8List uploaded)? onUpload;
 
+  /// Runs right before a download is served: a write that lands between the
+  /// metadata read and the download it triggered.
+  void Function()? onDownload;
+
   /// When true, `updateFile`'s response carries no checksum — the
   /// non-executable read-back FR-7 calls `ambiguous`.
   bool suppressChecksumOnUpdate = false;
 
-  String checksum() => md5.convert(content).toString();
+  /// The provider's checksum algorithm. MD5, as Google reports it, unless a
+  /// test swaps it to prove the repository treats checksums as opaque.
+  String Function(Uint8List bytes) checksumOf = (bytes) =>
+      md5.convert(bytes).toString();
+
+  String checksum() => checksumOf(content);
+
+  /// What metadata says the checksum is. A test overrides it to model a
+  /// provider that reports none.
+  late String? Function() reportChecksum = checksum;
 }
 
-class _FakeGoogleDriveApiService implements GoogleDriveApiService {
-  _FakeGoogleDriveApiService(this.remote);
+class _FakeCloudStorageProvider implements CloudStorageProvider {
+  _FakeCloudStorageProvider(this.remote);
 
   final _FakeRemoteDrive remote;
   final List<Uint8List> updateCalls = <Uint8List>[];
   int getMetadataCalls = 0;
 
   @override
-  Future<RemoteFile> getFileMetadata(String fileId) async {
+  String get providerId => 'google_drive';
+
+  @override
+  String checksumOf(Uint8List bytes) => remote.checksumOf(bytes);
+
+  @override
+  Future<RemoteFile> getFileMetadata(String remoteFileId) async {
     getMetadataCalls++;
     if (remote.getMetadataError != null) throw remote.getMetadataError!;
     return RemoteFile(
       providerId: 'google_drive',
-      id: fileId,
+      id: remoteFileId,
       name: 'fixture.kdbx',
-      contentChecksum: remote.checksum(),
+      contentChecksum: remote.reportChecksum(),
       modifiedTime: DateTime.now(),
     );
   }
 
   @override
   Future<RemoteFile> updateFile({
-    required String fileId,
+    required String remoteFileId,
     required Uint8List bytes,
   }) async {
     updateCalls.add(bytes);
@@ -3525,11 +3946,11 @@ class _FakeGoogleDriveApiService implements GoogleDriveApiService {
     remote.content = race == null ? bytes : await race(bytes);
     return RemoteFile(
       providerId: 'google_drive',
-      id: fileId,
+      id: remoteFileId,
       name: 'fixture.kdbx',
       contentChecksum: remote.suppressChecksumOnUpdate
           ? null
-          : remote.checksum(),
+          : remote.reportChecksum(),
       modifiedTime: DateTime.now(),
     );
   }
@@ -3598,8 +4019,10 @@ Future<_Harness> _ambiguousCommit(
   Directory temp,
   _FixturePair fixture, {
   void Function(_FakeRemoteDrive remote, Uint8List uploaded)? applyRemote,
+  String Function(Uint8List bytes)? checksumOf,
 }) async {
   final harness = await _Harness.build(temp, fixture: fixture);
+  if (checksumOf != null) harness.remote.checksumOf = checksumOf;
   final summary = await harness.repository.startReview(harness.databaseId);
   if (applyRemote == null) {
     harness.remote.updateFileError = Exception('timeout');
@@ -3644,7 +4067,7 @@ class _BackupRefusingWriter extends SafeVaultFileWriter {
 }
 
 /// T412: an adapter that COULD serve revisions. Nothing asks it to.
-class _VersionHistoryFakeDrive extends _FakeGoogleDriveApiService {
+class _VersionHistoryFakeDrive extends _FakeCloudStorageProvider {
   _VersionHistoryFakeDrive(super.remote);
 
   int revisionCalls = 0;
@@ -3656,7 +4079,7 @@ class _VersionHistoryFakeDrive extends _FakeGoogleDriveApiService {
 }
 
 /// T412: an adapter that COULD enforce a precondition. Nothing sends one.
-class _ConditionalWriteFakeDrive extends _FakeGoogleDriveApiService {
+class _ConditionalWriteFakeDrive extends _FakeCloudStorageProvider {
   _ConditionalWriteFakeDrive(super.remote);
 
   int conditionalCalls = 0;
@@ -3670,7 +4093,7 @@ class _ConditionalWriteFakeDrive extends _FakeGoogleDriveApiService {
     if (expectedToken != remote.checksum()) {
       throw StateError('precondition failed');
     }
-    return updateFile(fileId: fileId, bytes: bytes);
+    return updateFile(remoteFileId: fileId, bytes: bytes);
   }
 }
 

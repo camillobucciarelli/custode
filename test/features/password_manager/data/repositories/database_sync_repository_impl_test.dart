@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:password_manager/features/password_manager/data/datasources/sync_metadata_data_source.dart';
 import 'package:password_manager/features/password_manager/data/repositories/database_sync_repository_impl.dart';
@@ -87,6 +88,9 @@ class _CountingProvider implements CloudStorageProvider {
 
   @override
   String get providerId => 'google_drive';
+
+  @override
+  String checksumOf(Uint8List bytes) => md5.convert(bytes).toString();
 
   @override
   Future<bool> isConnected() async {
