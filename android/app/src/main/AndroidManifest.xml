@@ -37,6 +37,28 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+        <!-- issue #296 T015: the Dropbox sign-in callback, db-<APP_KEY>://2/token.
+             Its own activity, so that the URL never becomes a Flutter route or
+             MainActivity's intent, and a browser never starts a second
+             MainActivity, with a second Dart isolate, in its own task. -->
+        <activity
+            android:name=".DropboxCallbackActivity"
+            android:enabled="${dropboxCallbackEnabled}"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.NoDisplay">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="${dropboxCallbackScheme}"
+                    android:host="2"
+                    android:path="/token" />
+            </intent-filter>
+        </activity>
         <activity
             android:name=".autofill.AutofillAuthActivity"
             android:exported="false"

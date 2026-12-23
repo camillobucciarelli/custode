@@ -204,6 +204,21 @@ void main() {
       expect(opened, hasLength(1));
     });
 
+    test('an explicit cancel ends the wait and allows a new sign-in', () async {
+      final auth = service();
+      await auth.cancelSignIn();
+      browser = (_) => unawaited(auth.cancelSignIn());
+
+      await expectLater(auth.connect(), fails(CloudStorageErrorCode.cancelled));
+      expect(requests, isEmpty);
+      await expectPortsFree();
+
+      browser = approve;
+      await auth.connect();
+      await auth.cancelSignIn();
+      expect(await auth.isConnected(), isTrue);
+    });
+
     test('a busy port moves on to the next', () async {
       final busy = await ServerSocket.bind(
         InternetAddress.loopbackIPv4,

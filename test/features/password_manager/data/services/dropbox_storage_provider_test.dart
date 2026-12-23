@@ -486,6 +486,9 @@ class _FakeAuth implements DropboxAuthService {
   }
 
   @override
+  Future<void> cancelSignIn() async {}
+
+  @override
   Future<void> disconnect() async {
     _maybeThrow();
     connected = false;

@@ -1,8 +1,12 @@
 /// Sign-in and tokens, as `DropboxStorageProvider` and `DropboxApiService`
-/// need them. `DropboxDesktopAuthService` implements it; Android and iOS follow
-/// with issue #296 T015, and only then is Dropbox registered (T017).
+/// need them. `DropboxDesktopAuthService` and `DropboxMobileAuthService`
+/// implement it; neither is registered until issue #296 T017.
 abstract interface class DropboxAuthService {
   Future<void> connect();
+
+  /// Ends a [connect] that is waiting for the browser with `cancelled`. Does
+  /// nothing when none is waiting. Once it returns, [connect] starts afresh.
+  Future<void> cancelSignIn();
   Future<void> disconnect();
   Future<bool> isConnected();
 
