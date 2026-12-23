@@ -33,7 +33,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: read # gitleaks lists the PR commits through the API
-    uses: camillobucciarelli/officina/.github/workflows/pr.yml@cd9fd115a68d6a8eeec0be78637b10a4bdc5d38f
+    uses: camillobucciarelli/officina/.github/workflows/pr.yml@8ff3a5b140af3281f0e8d761933f84c1f18927a6 # v1.3.0
 
   # Separate from the Flutter jobs on purpose: these checks share no toolchain
   # with them, so a failure here names the extension directly instead of hiding
