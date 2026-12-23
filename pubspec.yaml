@@ -9,7 +9,7 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
-  bloc: ^9.2.1
+  bloc: ^9.2.2
   equatable: ^3.0.0
   # Held at 11.x: from 12.0 `saveFile` requires `bytes` and writes the file
   # itself (no path-only save dialog). Exports and new-database paths here
