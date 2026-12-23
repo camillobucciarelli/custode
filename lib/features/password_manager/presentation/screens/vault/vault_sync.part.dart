@@ -16,14 +16,27 @@ class _VaultSyncDestination extends StatefulWidget {
 class _VaultSyncDestinationState extends State<_VaultSyncDestination> {
   bool _isReconnecting = false;
 
+  /// A Dropbox sign-in may end after the session that started it, because of
+  /// a lock or a restart, and then no event tells this one.
+  @override
+  void initState() {
+    super.initState();
+    final bloc = context.read<VaultBloc>();
+    if (bloc.state.activeProviderId != googleDriveProviderId &&
+        !bloc.state.isDriveConnected) {
+      bloc.add(const BackgroundDriveSync());
+    }
+  }
+
   Future<void> _reconnectAndResume() async {
     if (_isReconnecting) return;
     setState(() => _isReconnecting = true);
     final bloc = context.read<VaultBloc>();
-    await di.sl<GoogleDriveReconnectCoordinator>().reconnect(
+    await di.sl<CloudReconnectCoordinator>().reconnect(
       owner: this,
       bloc: bloc,
-      continuation: GoogleDriveReconnectContinuation.resumeSync,
+      providerId: bloc.state.activeProviderId,
+      continuation: CloudReconnectContinuation.resumeSync,
       isOwnerActive: () => mounted,
     );
     if (!mounted) return;
@@ -65,8 +78,12 @@ class _VaultSyncDestinationState extends State<_VaultSyncDestination> {
                 isReconnecting: _isReconnecting,
                 recentActivity: _recentActivity(state),
                 isOffline: state.isOffline,
-                onConnect: () =>
-                    context.read<VaultBloc>().add(const ConnectGoogleDrive()),
+                onConnect: () => unawaited(
+                  di.sl<CloudReconnectCoordinator>().connect(
+                    bloc: context.read<VaultBloc>(),
+                    providerId: state.activeProviderId,
+                  ),
+                ),
                 onExportBackup: () => _exportDatabaseBackup(
                   context,
                   state.databasePath,
@@ -130,6 +147,7 @@ String _suggestedRemoteFileName(String databaseLabel) {
 void _createNewDriveFile(BuildContext context, VaultState state) {
   context.read<VaultBloc>().add(
     LinkCurrentDatabaseToDrive(
+      providerId: state.activeProviderId,
       remoteFileName: _suggestedRemoteFileName(state.databaseLabel),
     ),
   );
@@ -137,14 +155,15 @@ void _createNewDriveFile(BuildContext context, VaultState state) {
 
 Future<void> _pickExistingDriveFile(BuildContext context) async {
   final bloc = context.read<VaultBloc>();
-  bloc.add(const LoadRemoteFiles());
+  final providerId = bloc.state.activeProviderId;
+  bloc.add(LoadRemoteFiles(providerId: providerId));
 
   final result = await VaultShellRouterScope.of(context).open<DriveLinkResult>(
     context: context,
     surface: SyncLinkSurface<DriveLinkResult>(
       builder: (dialogContext) => BlocProvider.value(
         value: bloc,
-        child: const _RemoteFilePickerScreen(),
+        child: _RemoteFilePickerScreen(providerId: providerId),
       ),
     ),
   );
@@ -154,12 +173,19 @@ Future<void> _pickExistingDriveFile(BuildContext context) async {
   // the captured bloc, never through the dead context (the "Link does
   // nothing" defect, 2026-08-31).
   if (result is ExistingDriveLinkResult && !bloc.isClosed) {
-    bloc.add(LinkCurrentDatabaseToDrive(remoteFileId: result.remoteFileId));
+    bloc.add(
+      LinkCurrentDatabaseToDrive(
+        providerId: result.providerId,
+        remoteFileId: result.remoteFileId,
+      ),
+    );
   }
 }
 
 class _RemoteFilePickerScreen extends StatefulWidget {
-  const _RemoteFilePickerScreen();
+  const _RemoteFilePickerScreen({required this.providerId});
+
+  final String providerId;
 
   @override
   State<_RemoteFilePickerScreen> createState() =>
@@ -202,30 +228,35 @@ class _RemoteFilePickerScreenState extends State<_RemoteFilePickerScreen> {
   void _completeSelectedLink() {
     final selectedId = _selectedId;
     final state = context.read<VaultBloc>().state;
-    final valid =
-        selectedId != null &&
-        state.isDriveConnected &&
-        !state.isLoadingRemoteFiles &&
-        state.remoteFilesError == null &&
-        state.remoteFiles.any((file) => file.id == selectedId);
-    if (!valid) {
+    final selected = state.remoteFiles
+        .where((file) => file.id == selectedId)
+        .firstOrNull;
+    if (selected == null ||
+        !state.isDriveConnected ||
+        state.isLoadingRemoteFiles ||
+        state.remoteFilesError != null) {
       if (_selectedId != null) {
         setState(() => _selectedId = null);
       }
       return;
     }
-    VaultOperationScope.of(context)
-        .complete(DriveLinkResult.existing(selectedId));
+    VaultOperationScope.of(context).complete(
+      DriveLinkResult.existing(
+        providerId: selected.providerId,
+        remoteFileId: selected.id,
+      ),
+    );
   }
 
   Future<void> _reconnectAndReload() async {
     if (_isReconnecting) return;
     setState(() => _isReconnecting = true);
     final bloc = context.read<VaultBloc>();
-    await di.sl<GoogleDriveReconnectCoordinator>().reconnect(
+    await di.sl<CloudReconnectCoordinator>().reconnect(
       owner: this,
       bloc: bloc,
-      continuation: GoogleDriveReconnectContinuation.reloadRemoteFiles,
+      providerId: widget.providerId,
+      continuation: CloudReconnectContinuation.reloadRemoteFiles,
       remoteFilesQuery: _query,
       isOwnerActive: () => mounted,
     );
@@ -300,7 +331,12 @@ class _RemoteFilePickerScreenState extends State<_RemoteFilePickerScreen> {
                           !state.isDriveConnected) {
                         return;
                       }
-                      bloc.add(LoadRemoteFiles(query: value));
+                      bloc.add(
+                        LoadRemoteFiles(
+                          providerId: widget.providerId,
+                          query: value,
+                        ),
+                      );
                     },
                     rowBuilder: (context, file) => RemoteFileRow(
                       file: file,

@@ -62,8 +62,9 @@ VaultBloc buildTestVaultBloc({
   PasskeyCoordinator? passkeyCoordinator,
   PendingPasskeyAdoptionCoordinator? pendingPasskeyAdoptionCoordinator,
   SessionSecretHolder? sessionSecretHolder,
+  DatabaseSyncRepository? databaseSyncRepository,
 }) {
-  final syncRepository = FakeSyncRepository();
+  final syncRepository = databaseSyncRepository ?? FakeSyncRepository();
   return VaultBloc(
     databasePath: databasePath,
     getSelectedKeyFilePath: () async => null,

@@ -40,6 +40,9 @@ class DropboxStorageProvider implements CloudStorageProvider {
   Future<void> connect() => _guard(_auth.connect);
 
   @override
+  Future<void> cancelConnect() => _guard(_auth.cancelSignIn);
+
+  @override
   Future<void> disconnect() => _guard(_auth.disconnect);
 
   @override

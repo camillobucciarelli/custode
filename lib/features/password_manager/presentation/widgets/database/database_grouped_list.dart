@@ -17,7 +17,7 @@ class DatabaseGroupedList extends StatefulWidget {
   const DatabaseGroupedList({
     super.key,
     required this.items,
-    this.remoteAccount,
+    this.remoteAccounts = const {},
     required this.onOpen,
     required this.onExport,
     required this.onRemove,
@@ -26,8 +26,9 @@ class DatabaseGroupedList extends StatefulWidget {
 
   final List<DatabaseSelectionItem> items;
 
-  /// Connected account for the remote header; null gives the bare label.
-  final StorageAccountSummary? remoteAccount;
+  /// Connected account of each remote header, by provider id; a missing one
+  /// gives the bare label.
+  final Map<String, StorageAccountSummary> remoteAccounts;
   final Future<void> Function(DatabaseSelectionItem item) onOpen;
   final Future<void> Function(DatabaseSelectionItem item) onExport;
   final Future<void> Function(DatabaseSelectionItem item) onRemove;
@@ -86,7 +87,7 @@ class _DatabaseGroupedListState extends State<DatabaseGroupedList> {
                   ? 'On this device'
                   : databaseSourceLabel(
                       remote: true,
-                      account: widget.remoteAccount,
+                      account: widget.remoteAccounts[group.key],
                     ),
             ),
             for (final item in group.value)

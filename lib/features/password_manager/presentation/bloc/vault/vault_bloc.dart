@@ -111,10 +111,12 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
     on<ExportVaultAttachment>(_onExportVaultAttachment);
     on<ImportVaultEntriesFromCsv>(_onImportVaultEntriesFromCsv);
     on<ClearVaultInfo>(_onClearVaultInfo);
-    on<ConnectGoogleDrive>(_onConnectGoogleDrive);
-    on<GoogleDriveReconnectSucceeded>(_onGoogleDriveReconnectSucceeded);
-    on<GoogleDriveReconnectFailed>(_onGoogleDriveReconnectFailed);
-    on<DisconnectGoogleDrive>(_onDisconnectGoogleDrive);
+    on<CloudConnectStarted>(_onCloudConnectStarted);
+    on<CloudConnectSucceeded>(_onCloudConnectSucceeded);
+    on<CloudConnectFailed>(_onCloudConnectFailed);
+    on<CloudReconnectSucceeded>(_onCloudReconnectSucceeded);
+    on<CloudReconnectFailed>(_onCloudReconnectFailed);
+    on<DisconnectCloudAccount>(_onDisconnectCloudAccount);
     on<LinkCurrentDatabaseToDrive>(_onLinkCurrentDatabaseToDrive);
     on<SyncCurrentDatabaseNow>(_onSyncCurrentDatabaseNow);
     on<ToggleCurrentDatabaseAutoSync>(_onToggleCurrentDatabaseAutoSync);
@@ -159,8 +161,12 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
       _onLoadRemoteFiles,
       transformer: (events, mapper) => events
           .debounce(const Duration(milliseconds: 300))
+          // Not only the previous event's provider: the list may have been
+          // cleared since, by the choice of another one.
           .distinct(
-            (previous, next) => previous.query?.trim() == next.query?.trim(),
+            (previous, next) =>
+                previous.query?.trim() == next.query?.trim() &&
+                next.providerId == _listedProviderId,
           )
           .switchMap(mapper),
     );
@@ -238,6 +244,9 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
   String? _lastRegularGroupId;
   Timer? _autoSyncDebounce;
 
+  /// The provider of the last [LoadRemoteFiles], null once another is active.
+  String? _listedProviderId;
+
   bool _sessionEnded = false;
   int _runningHandlers = 0;
 
@@ -289,7 +298,7 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
     if (mapping != null) {
       _safeEmit(
         emit,
-        state.copyWith(
+        _withProvider(mapping.providerId).copyWith(
           isDriveLinked: true,
           linkedRemoteFileName: mapping.remoteFileName,
           autoSyncEnabled: mapping.autoSyncEnabled,
@@ -2449,21 +2458,52 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
     }
   }
 
-  Future<void> _onConnectGoogleDrive(
-    ConnectGoogleDrive event,
+  bool _isActiveProvider(String providerId) =>
+      providerId == state.activeProviderId;
+
+  /// The state with [providerId] as the vault's provider. What it said about
+  /// another one goes, including a sign-in still waiting for it.
+  VaultState _withProvider(String providerId) {
+    if (_isActiveProvider(providerId)) {
+      return state.copyWith(syncProviderId: providerId);
+    }
+    _listedProviderId = null;
+    return state.copyWith(
+      syncProviderId: providerId,
+      isDriveConnected: false,
+      driveReconnectRequired: false,
+      isOffline: false,
+      syncStatus: DatabaseSyncStatus.idle,
+      remoteFiles: const [],
+      isLoadingRemoteFiles: false,
+      clearSyncError: true,
+      clearRemoteFilesError: true,
+      clearSyncConflict: true,
+    );
+  }
+
+  void _onCloudConnectStarted(
+    CloudConnectStarted event,
     Emitter<VaultState> emit,
-  ) async {
+  ) {
     _safeEmit(
       emit,
-      state.copyWith(
+      _withProvider(event.providerId).copyWith(
         syncStatus: DatabaseSyncStatus.syncing,
         clearSyncError: true,
         driveReconnectRequired: false,
       ),
     );
+  }
+
+  Future<void> _onCloudConnectSucceeded(
+    CloudConnectSucceeded event,
+    Emitter<VaultState> emit,
+  ) async {
+    if (!_isActiveProvider(event.providerId)) return;
     try {
-      await databaseSyncRepository.connect(providerId: googleDriveProviderId);
       await _refreshSyncState(emit);
+      if (!_isActiveProvider(event.providerId)) return;
       _safeEmit(
         emit,
         state.copyWith(
@@ -2473,22 +2513,56 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
         ),
       );
     } catch (e, st) {
-      logError('Google Drive connect failed.', e, st);
-      _safeEmit(
-        emit,
-        state.copyWith(
-          syncStatus: DatabaseSyncStatus.error,
-          syncError: _buildDriveConnectErrorMessage(e),
-          driveReconnectRequired: false,
-        ),
-      );
+      _emitConnectFailure(emit, e, st);
     }
   }
 
-  void _onGoogleDriveReconnectSucceeded(
-    GoogleDriveReconnectSucceeded event,
+  Future<void> _onCloudConnectFailed(
+    CloudConnectFailed event,
+    Emitter<VaultState> emit,
+  ) async {
+    if (!_isActiveProvider(event.providerId)) return;
+    if (_isQuietCancel(event.providerId, event.error)) {
+      // Back to before the choice.
+      _safeEmit(
+        emit,
+        _withProvider(googleDriveProviderId)
+            .copyWith(clearSyncProviderId: true),
+      );
+      await _refreshSyncState(emit);
+      return;
+    }
+    _emitConnectFailure(emit, event.error, event.stackTrace);
+  }
+
+  void _emitConnectFailure(
+    Emitter<VaultState> emit,
+    Object error,
+    StackTrace stackTrace,
+  ) {
+    logError('Cloud storage connect failed.', error, stackTrace);
+    _safeEmit(
+      emit,
+      state.copyWith(
+        syncStatus: DatabaseSyncStatus.error,
+        syncError: _buildDriveConnectErrorMessage(error),
+        driveReconnectRequired: false,
+      ),
+    );
+  }
+
+  /// The user gave up the sign-in from the app, so there is nothing to tell.
+  /// Google's is given up in its own sheet, and keeps its message.
+  static bool _isQuietCancel(String providerId, Object error) =>
+      providerId != googleDriveProviderId &&
+      error is CloudStorageException &&
+      error.code == CloudStorageErrorCode.cancelled;
+
+  void _onCloudReconnectSucceeded(
+    CloudReconnectSucceeded event,
     Emitter<VaultState> emit,
   ) {
+    if (!_isActiveProvider(event.providerId)) return;
     _safeEmit(
       emit,
       state.copyWith(
@@ -2503,11 +2577,15 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
     );
   }
 
-  void _onGoogleDriveReconnectFailed(
-    GoogleDriveReconnectFailed event,
+  void _onCloudReconnectFailed(
+    CloudReconnectFailed event,
     Emitter<VaultState> emit,
   ) {
-    logError('Google Drive reconnect failed.', null, event.stackTrace);
+    if (!_isActiveProvider(event.providerId) ||
+        _isQuietCancel(event.providerId, event.error)) {
+      return;
+    }
+    logError('Cloud storage reconnect failed.', null, event.stackTrace);
     final authorizationRequired = _requiresDrivePermissionReauth(event.error);
     final message = authorizationRequired
         ? _driveAuthorizationRequiredMessage
@@ -2549,10 +2627,13 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
   ) async {
     // Silently refresh Drive state without touching syncStatus (no UI flash).
     final mapping = await databaseSyncRepository.getMapping(state.databasePath);
-    final connected = await _isProviderConnected(mapping);
+    final providerId = mapping?.providerId ?? state.activeProviderId;
+    final connected = await _isProviderConnected(providerId);
+    // Another provider was chosen meanwhile: its own events tell its state.
+    if (mapping == null && !_isActiveProvider(providerId)) return;
     _safeEmit(
       emit,
-      state.copyWith(
+      (mapping == null ? state : _withProvider(providerId)).copyWith(
         isDriveConnected: connected,
         isDriveLinked: mapping != null,
         linkedRemoteFileName: mapping?.remoteFileName,
@@ -2587,31 +2668,36 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
       }
     } catch (e, st) {
       if (isCloudAuthorizationRequired(e)) {
-        _emitDriveAuthorizationRequired(emit);
+        _emitDriveAuthorizationRequired(emit, providerId);
       } else {
         logError('Background Drive sync failed.', e, st);
-        _safeEmit(emit, state.copyWith(isDriveConnected: false));
+        if (_isActiveProvider(providerId)) {
+          _safeEmit(emit, state.copyWith(isDriveConnected: false));
+        }
       }
     } finally {
       _safeEmit(emit, state.copyWith(isSyncing: false));
     }
   }
 
-  Future<void> _onDisconnectGoogleDrive(
-    DisconnectGoogleDrive event,
+  /// The account belongs to every vault, but the state here only to this one:
+  /// it changes only when the vault uses that provider.
+  Future<void> _onDisconnectCloudAccount(
+    DisconnectCloudAccount event,
     Emitter<VaultState> emit,
   ) async {
-    _safeEmit(
-      emit,
-      state.copyWith(
-        syncStatus: DatabaseSyncStatus.syncing,
-        driveReconnectRequired: false,
-      ),
-    );
-    try {
-      await databaseSyncRepository.disconnect(
-        providerId: googleDriveProviderId,
+    if (_isActiveProvider(event.providerId)) {
+      _safeEmit(
+        emit,
+        state.copyWith(
+          syncStatus: DatabaseSyncStatus.syncing,
+          driveReconnectRequired: false,
+        ),
       );
+    }
+    try {
+      await databaseSyncRepository.disconnect(providerId: event.providerId);
+      if (!_isActiveProvider(event.providerId)) return;
       _safeEmit(
         emit,
         state.copyWith(
@@ -2625,7 +2711,8 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
         ),
       );
     } catch (e, st) {
-      logError('Google Drive disconnect failed.', e, st);
+      logError('Cloud storage disconnect failed.', e, st);
+      if (!_isActiveProvider(event.providerId)) return;
       _safeEmit(
         emit,
         state.copyWith(
@@ -2648,7 +2735,7 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
       return;
     }
 
-    if (!state.isDriveConnected) {
+    if (!_isActiveProvider(event.providerId) || !state.isDriveConnected) {
       _safeEmit(
         emit,
         state.copyWith(
@@ -2669,13 +2756,13 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
     try {
       final mapping = await linkDatabaseToRemote(
         databasePath: state.databasePath,
-        providerId: googleDriveProviderId,
+        providerId: event.providerId,
         remoteFileId: event.remoteFileId,
         remoteFileName: event.remoteFileName,
       );
       _safeEmit(
         emit,
-        state.copyWith(
+        _withProvider(mapping.providerId).copyWith(
           isDriveLinked: true,
           linkedRemoteFileName: mapping.remoteFileName,
           autoSyncEnabled: mapping.autoSyncEnabled,
@@ -2687,7 +2774,7 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
       );
     } catch (e, st) {
       if (isCloudAuthorizationRequired(e)) {
-        _emitDriveAuthorizationRequired(emit);
+        _emitDriveAuthorizationRequired(emit, event.providerId);
         return;
       }
       logError('Link database to Drive failed.', e, st);
@@ -2795,6 +2882,19 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
     LoadRemoteFiles event,
     Emitter<VaultState> emit,
   ) async {
+    final providerId = event.providerId;
+    if (!_isActiveProvider(providerId)) {
+      final mapping = await databaseSyncRepository.getMapping(
+        state.databasePath,
+      );
+      // A linked vault changes provider only by unlinking it first.
+      if (mapping != null && mapping.providerId != providerId) return;
+      _safeEmit(emit, _withProvider(providerId));
+      final connected = await _isProviderConnected(providerId);
+      if (!_isActiveProvider(providerId)) return;
+      _safeEmit(emit, state.copyWith(isDriveConnected: connected));
+    }
+    _listedProviderId = providerId;
     if (!state.isDriveConnected) {
       _safeEmit(
         emit,
@@ -2810,6 +2910,7 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
     _safeEmit(
       emit,
       state.copyWith(
+        syncProviderId: providerId,
         isLoadingRemoteFiles: true,
         clearSyncError: true,
         clearRemoteFilesError: true,
@@ -2817,9 +2918,10 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
     );
     try {
       final files = await databaseSyncRepository.listRemoteFiles(
-        providerId: googleDriveProviderId,
+        providerId: providerId,
         query: event.query,
       );
+      if (!_isActiveProvider(providerId)) return;
       _safeEmit(
         emit,
         state.copyWith(
@@ -2830,6 +2932,7 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
         ),
       );
     } catch (e, st) {
+      if (!_isActiveProvider(providerId)) return;
       if (_requiresDrivePermissionReauth(e)) {
         _safeEmit(
           emit,
@@ -2873,7 +2976,12 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
         message.contains('google account not connected');
   }
 
-  void _emitDriveAuthorizationRequired(Emitter<VaultState> emit) {
+  /// [providerId] is the one that refused.
+  void _emitDriveAuthorizationRequired(
+    Emitter<VaultState> emit,
+    String providerId,
+  ) {
+    if (!_isActiveProvider(providerId)) return;
     _safeEmit(
       emit,
       state.copyWith(
@@ -2932,13 +3040,9 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
   static String _withoutExceptionPrefix(Object error) =>
       error.toString().replaceFirst(RegExp(r'^Exception:\s*'), '');
 
-  /// Whether the provider that owns [mapping] is connected. Without a mapping
-  /// that is Google Drive, the only provider the screens offer.
-  Future<bool> _isProviderConnected(DatabaseSyncMapping? mapping) async {
+  Future<bool> _isProviderConnected(String providerId) async {
     try {
-      return await databaseSyncRepository.isConnected(
-        providerId: mapping?.providerId ?? googleDriveProviderId,
-      );
+      return await databaseSyncRepository.isConnected(providerId: providerId);
     } on CloudStorageException catch (error) {
       if (error.code != CloudStorageErrorCode.unsupportedProvider) rethrow;
       // Not a disconnected account: signing in cannot help. The sync that
@@ -2949,10 +3053,13 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
 
   Future<void> _refreshSyncState(Emitter<VaultState> emit) async {
     final mapping = await databaseSyncRepository.getMapping(state.databasePath);
-    final connected = await _isProviderConnected(mapping);
+    final providerId = mapping?.providerId ?? state.activeProviderId;
+    final connected = await _isProviderConnected(providerId);
+    // Another provider was chosen meanwhile: its own events tell its state.
+    if (mapping == null && !_isActiveProvider(providerId)) return;
     _safeEmit(
       emit,
-      state.copyWith(
+      (mapping == null ? state : _withProvider(providerId)).copyWith(
         isDriveConnected: connected,
         isDriveLinked: mapping != null,
         linkedRemoteFileName: mapping?.remoteFileName,
@@ -3455,6 +3562,8 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
       );
     }
 
+    final providerId = state.activeProviderId;
+
     // spec-008 T507: an interrupted merge upload is triaged before any
     // ordinary sync touches the remote. The disposition is not surfaced
     // here — a stale or handed-off record simply lets `syncNow` find the
@@ -3467,6 +3576,7 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
         resolution: resolution,
         shownConflict: shownConflict,
       );
+      if (!_isActiveProvider(providerId)) return;
 
       if (result is SyncNowConflict) {
         _safeEmit(
@@ -3505,8 +3615,9 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
         ),
       );
     } catch (e, st) {
+      if (!_isActiveProvider(providerId)) return;
       if (isCloudAuthorizationRequired(e)) {
-        _emitDriveAuthorizationRequired(emit);
+        _emitDriveAuthorizationRequired(emit, providerId);
         return;
       }
       if (e is SocketException || _isNetworkUnavailable(e)) {

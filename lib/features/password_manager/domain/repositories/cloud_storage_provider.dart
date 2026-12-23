@@ -25,6 +25,10 @@ abstract class CloudStorageProvider {
 
   Future<bool> isConnected();
   Future<void> connect();
+
+  /// Ends a [connect] that is waiting for the user with `cancelled`, where the
+  /// provider can. Does nothing otherwise, or when none is waiting.
+  Future<void> cancelConnect();
   Future<void> disconnect();
   Future<StorageAccountSummary> getConnectedAccount();
 

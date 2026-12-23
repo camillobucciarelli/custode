@@ -2,8 +2,10 @@
 // re-download, and the one-time biometric offer with its immediate keystore
 // write; S4: the selection list's source grouping. Built on the in-memory
 // domain fakes, like the bloc tests.
+import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:password_manager/features/password_manager/data/datasources/local_data_source.dart';
 import 'package:password_manager/features/password_manager/data/datasources/secure_data_source.dart';
@@ -119,7 +121,7 @@ void main() {
         expect(byId['db-1']!.remoteProviderId, 'google_drive');
         expect(byId['db-1']!.lastSyncAt, DateTime(2026, 3, 1));
         expect(byId['db-2']!.remoteProviderId, isNull);
-        expect(result.remoteAccount, account);
+        expect(result.remoteAccounts['google_drive'], account);
       },
     );
 
@@ -135,7 +137,7 @@ void main() {
         result.items.map((item) => item.remoteProviderId),
         everyElement(isNull),
       );
-      expect(result.remoteAccount, isNull);
+      expect(result.remoteAccounts['google_drive'], isNull);
     });
 
     test('the account is read only when already connected, never by '
@@ -149,7 +151,7 @@ void main() {
             result.items.last.remoteProviderId,
         'google_drive',
       );
-      expect(result.remoteAccount, isNull);
+      expect(result.remoteAccounts['google_drive'], isNull);
       expect(sync.connectCalls, 0);
     });
 
@@ -160,8 +162,53 @@ void main() {
 
       final result = await coordinator.checkInitialDatabase();
 
-      expect(result.remoteAccount, isNull);
+      expect(result.remoteAccounts['google_drive'], isNull);
       expect(sync.connectCalls, 0);
+    });
+
+    test('each provider heads its own group; one that does not answer in '
+        'time is left out and never holds the list', () async {
+      const work = StorageAccountSummary(displayLabel: 'work@example.com');
+      sync.mappings['/tmp/a.kdbx'] = mapping('/tmp/a.kdbx');
+      sync.mappings['/tmp/b.kdbx'] = mapping('/tmp/b.kdbx')
+          .copyWith(providerId: 'dropbox');
+      sync.connectedProviderIds.addAll(['google_drive', 'dropbox']);
+
+      sync.accountAnswers['dropbox'] = Future.value(work);
+      expect((await coordinator.checkInitialDatabase()).remoteAccounts, {
+        'google_drive': account,
+        'dropbox': work,
+      });
+
+      sync.connected = false;
+      expect((await coordinator.checkInitialDatabase()).remoteAccounts, {
+        'dropbox': work,
+      });
+
+      sync.connected = true;
+      sync.accountAnswers['dropbox'] =
+          Completer<StorageAccountSummary>().future;
+      final result = await coordinator.checkInitialDatabase().timeout(
+        const Duration(seconds: 10),
+      );
+      expect(result.remoteAccounts, {'google_drive': account});
+      expect(sync.connectCalls, 0);
+    });
+
+    test('the timeout never applies to Google', () {
+      fakeAsync((async) {
+        sync.connected = true;
+        sync.accountAnswers['google_drive'] = Future.delayed(
+          const Duration(seconds: 30),
+          () => account,
+        );
+        StorageAccountSummary? read;
+        coordinator
+            .connectedAccountOrNull(providerId: 'google_drive')
+            .then((value) => read = value);
+        async.elapse(const Duration(minutes: 1));
+        expect(read, account);
+      });
     });
 
     test('no remote row means no account lookup result', () async {
@@ -169,7 +216,7 @@ void main() {
 
       final result = await coordinator.checkInitialDatabase();
 
-      expect(result.remoteAccount, isNull);
+      expect(result.remoteAccounts['google_drive'], isNull);
     });
   });
 
@@ -877,15 +924,21 @@ void main() {
         ..mappings['/tmp/a.kdbx'] = mapping('/tmp/a.kdbx')
         ..connected = true
         ..account = before;
-      expect((await switching.checkInitialDatabase()).remoteAccount, before);
+      expect(
+        (await switching.checkInitialDatabase()).remoteAccounts['google_drive'],
+        before,
+      );
 
       sync.account = after;
-      await switching.switchRemoteAccount();
+      await switching.switchRemoteAccount(providerId: 'google_drive');
       // A list reload that fails keeps whatever account was cached: it must
       // not be the one the user just signed out of.
       flaky.failList = true;
 
-      expect((await switching.openRecentDatabase('')).remoteAccount, after);
+      expect(
+        (await switching.openRecentDatabase('')).remoteAccounts['google_drive'],
+        after,
+      );
     });
   });
 }

@@ -426,7 +426,7 @@ class DatabaseSelectionScreen extends StatelessWidget {
     final header = _RecentHeader(onAdd: () => _onAddDatabase(context));
     final list = DatabaseGroupedList(
       items: state.items,
-      remoteAccount: state.remoteAccount,
+      remoteAccounts: state.remoteAccounts,
       onOpen: (item) => _onOpenRecentDatabase(context, item),
       onExport: (item) => _onExportRecentDatabase(context, item),
       onRemove: (item) => _onRemoveRecentDatabase(context, item),

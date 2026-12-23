@@ -1083,6 +1083,12 @@ class _FakeAppleAutofillV2Coordinator
 }
 
 class _FakeSyncRepository implements DatabaseSyncRepository {
+  @override
+  Set<String> get availableProviderIds => const {'google_drive'};
+
+  @override
+  Future<void> cancelConnect({required String providerId}) async {}
+
   String? movedFrom;
   String? movedTo;
   final List<(String, String)> moves = [];

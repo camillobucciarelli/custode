@@ -79,15 +79,16 @@ class DatabaseSelectionSessionResult {
     this.message,
     this.duplicatePrompt,
     this.openVault = false,
-    this.remoteAccount,
+    this.remoteAccounts = const {},
   });
 
   final DatabaseSessionStatus status;
   final List<DatabaseSelectionItem> items;
 
-  /// Spec 025 FR-L2: the connected account that heads the remote group of
-  /// [items]. Best-effort; null renders the bare provider label.
-  final StorageAccountSummary? remoteAccount;
+  /// Spec 025 FR-L2: the connected accounts that head the remote groups of
+  /// [items], by provider id. Best-effort: a missing one renders the bare
+  /// provider label.
+  final Map<String, StorageAccountSummary> remoteAccounts;
   final String? path;
   final String? message;
   final DatabaseDuplicatePrompt? duplicatePrompt;
@@ -209,11 +210,13 @@ class DatabaseSessionCoordinator {
   final SessionSecretHolder sessionSecretHolder;
   final AppleAutofillV2CoordinatorContract appleAutofillV2Coordinator;
 
-  /// The account read by the latest [_loadSelectionItems], copied into each
-  /// result next to its items.
-  // ponytail: one provider, one connected account, so one cached value; make
-  // it per provider id when a second provider lands (spec 010/012).
-  StorageAccountSummary? _listRemoteAccount;
+  /// The accounts read by the latest [_loadSelectionItems], by provider id,
+  /// copied into each result next to its items: never changed in place.
+  Map<String, StorageAccountSummary> _listRemoteAccounts = const {};
+
+  /// Dropbox's account name is an HTTP call that opening the app and the
+  /// unlock screen would otherwise wait for.
+  static const _accountTimeout = Duration(seconds: 2);
 
   Future<DatabaseSelectionSessionResult> checkInitialDatabase() async {
     final items = await _loadSelectionItems();
@@ -228,7 +231,7 @@ class DatabaseSessionCoordinator {
       return DatabaseSelectionSessionResult(
         status: DatabaseSessionStatus.unselected,
         items: items,
-        remoteAccount: _listRemoteAccount,
+        remoteAccounts: _listRemoteAccounts,
       );
     }
 
@@ -240,7 +243,7 @@ class DatabaseSessionCoordinator {
       return DatabaseSelectionSessionResult(
         status: DatabaseSessionStatus.unselected,
         items: items,
-        remoteAccount: _listRemoteAccount,
+        remoteAccounts: _listRemoteAccounts,
       );
     }
 
@@ -255,7 +258,7 @@ class DatabaseSessionCoordinator {
       return DatabaseSelectionSessionResult(
         status: DatabaseSessionStatus.unselected,
         items: items,
-        remoteAccount: _listRemoteAccount,
+        remoteAccounts: _listRemoteAccounts,
       );
     }
 
@@ -273,7 +276,7 @@ class DatabaseSessionCoordinator {
         status: DatabaseSessionStatus.error,
         message: 'Database file not found or corrupted.',
         items: updatedItems,
-        remoteAccount: _listRemoteAccount,
+        remoteAccounts: _listRemoteAccounts,
       );
     }
   }
@@ -311,7 +314,7 @@ class DatabaseSessionCoordinator {
       return DatabaseSelectionSessionResult(
         status: DatabaseSessionStatus.unselected,
         items: await _loadSelectionItems(),
-        remoteAccount: _listRemoteAccount,
+        remoteAccounts: _listRemoteAccounts,
       );
     }
 
@@ -332,7 +335,7 @@ class DatabaseSessionCoordinator {
         status: DatabaseSessionStatus.error,
         message: 'Database record not found.',
         items: await _loadSelectionItems(),
-        remoteAccount: _listRemoteAccount,
+        remoteAccounts: _listRemoteAccounts,
       );
     }
 
@@ -350,7 +353,7 @@ class DatabaseSessionCoordinator {
             'Selected file does not match the missing database. Use "Open a '
             'database" instead.',
         items: await _loadSelectionItems(),
-        remoteAccount: _listRemoteAccount,
+        remoteAccounts: _listRemoteAccounts,
       );
     }
 
@@ -399,7 +402,7 @@ class DatabaseSessionCoordinator {
       status: DatabaseSessionStatus.success,
       path: updatedRecord.canonicalPath,
       items: await _loadSelectionItems(),
-      remoteAccount: _listRemoteAccount,
+      remoteAccounts: _listRemoteAccounts,
     );
   }
 
@@ -421,7 +424,7 @@ class DatabaseSessionCoordinator {
         status: DatabaseSessionStatus.error,
         message: 'This database is not linked to a remote file.',
         items: await _loadSelectionItems(),
-        remoteAccount: _listRemoteAccount,
+        remoteAccounts: _listRemoteAccounts,
       );
     }
 
@@ -470,7 +473,7 @@ class DatabaseSessionCoordinator {
       status: DatabaseSessionStatus.success,
       path: record.canonicalPath,
       items: await _loadSelectionItems(),
-      remoteAccount: _listRemoteAccount,
+      remoteAccounts: _listRemoteAccounts,
     );
   }
 
@@ -546,19 +549,19 @@ class DatabaseSessionCoordinator {
       status: DatabaseSessionStatus.success,
       path: recordToSave.canonicalPath,
       items: await _loadSelectionItems(),
-      remoteAccount: _listRemoteAccount,
+      remoteAccounts: _listRemoteAccounts,
     );
   }
 
-  /// C-2: Drive files for the picker plus the connected account summary
-  /// (mobile email, or the exact desktop fallback).
-  Future<RemoteFileSelectionData> getRemoteFileSelectionData() async {
-    if (!await databaseSyncRepository.isConnected(
-      providerId: googleDriveProviderId,
-    )) {
-      await databaseSyncRepository.connect(providerId: googleDriveProviderId);
+  /// C-2: the files of [providerId] for the picker plus the connected account
+  /// summary (Google: mobile email, or the exact desktop fallback).
+  Future<RemoteFileSelectionData> getRemoteFileSelectionData({
+    required String providerId,
+  }) async {
+    if (!await databaseSyncRepository.isConnected(providerId: providerId)) {
+      await databaseSyncRepository.connect(providerId: providerId);
     }
-    return _loadRemoteFileSelectionData();
+    return _loadRemoteFileSelectionData(providerId);
   }
 
   /// The picker's reconnect action. A withdrawn or expired Drive grant leaves
@@ -566,9 +569,11 @@ class DatabaseSessionCoordinator {
   /// true and [getRemoteFileSelectionData] never re-authorizes — repeating it
   /// just reproduces the same failure. Connecting unconditionally re-requests
   /// the scope interactively.
-  Future<RemoteFileSelectionData> reconnectRemoteFileSelectionData() async {
-    await databaseSyncRepository.connect(providerId: googleDriveProviderId);
-    return _loadRemoteFileSelectionData();
+  Future<RemoteFileSelectionData> reconnectRemoteFileSelectionData({
+    required String providerId,
+  }) async {
+    await databaseSyncRepository.connect(providerId: providerId);
+    return _loadRemoteFileSelectionData(providerId);
   }
 
   /// "Switch account" (spec 025 FR-O4): signs out, signs in again and reloads
@@ -576,22 +581,26 @@ class DatabaseSessionCoordinator {
   /// disconnected and the error reaches the caller. Existing mappings are
   /// untouched; a database linked under the previous account surfaces the
   /// reconnect-required state at its next sync.
-  Future<RemoteFileSelectionData> switchRemoteAccount() async {
-    await databaseSyncRepository.disconnect(providerId: googleDriveProviderId);
+  Future<RemoteFileSelectionData> switchRemoteAccount({
+    required String providerId,
+  }) async {
+    await databaseSyncRepository.disconnect(providerId: providerId);
     // The list's cached account is the one just signed out of.
-    _listRemoteAccount = null;
-    await databaseSyncRepository.connect(providerId: googleDriveProviderId);
-    final data = await _loadRemoteFileSelectionData();
-    _listRemoteAccount = data.account;
+    _listRemoteAccounts = {..._listRemoteAccounts}..remove(providerId);
+    await databaseSyncRepository.connect(providerId: providerId);
+    final data = await _loadRemoteFileSelectionData(providerId);
+    _listRemoteAccounts = {..._listRemoteAccounts, providerId: data.account};
     return data;
   }
 
-  Future<RemoteFileSelectionData> _loadRemoteFileSelectionData() async {
+  Future<RemoteFileSelectionData> _loadRemoteFileSelectionData(
+    String providerId,
+  ) async {
     final files = await databaseSyncRepository.listRemoteFiles(
-      providerId: googleDriveProviderId,
+      providerId: providerId,
     );
     final account = await databaseSyncRepository.getConnectedAccount(
-      providerId: googleDriveProviderId,
+      providerId: providerId,
     );
     return RemoteFileSelectionData(files: files, account: account);
   }
@@ -650,7 +659,7 @@ class DatabaseSessionCoordinator {
         status: DatabaseSessionStatus.duplicateDecisionRequired,
         message: 'This database is already here. Choose how to continue.',
         items: await _loadSelectionItems(),
-        remoteAccount: _listRemoteAccount,
+        remoteAccounts: _listRemoteAccounts,
         duplicatePrompt: DatabaseDuplicatePrompt(
           imported: staged.imported,
           existingRecord: dedup.existingRecord!,
@@ -680,7 +689,7 @@ class DatabaseSessionCoordinator {
       return DatabaseSelectionSessionResult(
         status: DatabaseSessionStatus.unselected,
         items: await _loadSelectionItems(),
-        remoteAccount: _listRemoteAccount,
+        remoteAccounts: _listRemoteAccounts,
       );
     }
 
@@ -708,7 +717,7 @@ class DatabaseSessionCoordinator {
           status: DatabaseSessionStatus.success,
           path: duplicateRecord.canonicalPath,
           items: items,
-          remoteAccount: _listRemoteAccount,
+          remoteAccounts: _listRemoteAccounts,
         );
       } finally {
         try {
@@ -807,7 +816,7 @@ class DatabaseSessionCoordinator {
         status: DatabaseSessionStatus.success,
         path: recordToSave.canonicalPath,
         items: items,
-        remoteAccount: _listRemoteAccount,
+        remoteAccounts: _listRemoteAccounts,
       );
     } catch (_) {
       try {
@@ -875,7 +884,7 @@ class DatabaseSessionCoordinator {
     required bool biometricProtectionEnabled,
     required bool generateKeyFile,
     String? generatedKeyFilePath,
-    bool createOnRemote = false,
+    String? createOnProviderId,
     VaultEncryption? encryption,
   }) async {
     // spec 015 FR-11: biometric activation requires storable credentials,
@@ -888,7 +897,7 @@ class DatabaseSessionCoordinator {
             'Biometric unlock needs a master password to store. Set a '
             'password, or turn biometric protection off.',
         items: await _loadSelectionItems(),
-        remoteAccount: _listRemoteAccount,
+        remoteAccounts: _listRemoteAccounts,
       );
     }
 
@@ -914,7 +923,7 @@ class DatabaseSessionCoordinator {
       return DatabaseSelectionSessionResult(
         status: DatabaseSessionStatus.unselected,
         items: await _loadSelectionItems(),
-        remoteAccount: _listRemoteAccount,
+        remoteAccounts: _listRemoteAccounts,
       );
     }
 
@@ -997,11 +1006,11 @@ class DatabaseSessionCoordinator {
 
       // spec 025 FR-C5: the upload runs after the local commit and never
       // rolls it back; a failure leaves a valid local vault.
-      if (createOnRemote && record != null) {
+      if (createOnProviderId != null && record != null) {
         try {
           final mapping = await linkDatabaseToRemote(
             databasePath: result.path!,
-            providerId: googleDriveProviderId,
+            providerId: createOnProviderId,
             remoteFileName: _withKdbxExtension(imported.fileName),
           );
           await databaseRegistryRepository.upsert(
@@ -1025,7 +1034,7 @@ class DatabaseSessionCoordinator {
         status: result.status,
         path: result.path,
         items: await _loadSelectionItems(),
-        remoteAccount: _listRemoteAccount,
+        remoteAccounts: _listRemoteAccounts,
         message: notices.isEmpty ? null : notices.join(' '),
         openVault: sessionSecretHolder.hasSecret,
       );
@@ -1090,7 +1099,7 @@ class DatabaseSessionCoordinator {
       return DatabaseSelectionSessionResult(
         status: DatabaseSessionStatus.unselected,
         items: await _loadSelectionItems(),
-        remoteAccount: _listRemoteAccount,
+        remoteAccounts: _listRemoteAccounts,
       );
     }
 
@@ -1127,7 +1136,7 @@ class DatabaseSessionCoordinator {
       status: DatabaseSessionStatus.info,
       message: userMessage,
       items: await _loadSelectionItems(),
-      remoteAccount: _listRemoteAccount,
+      remoteAccounts: _listRemoteAccounts,
     );
   }
 
@@ -1205,16 +1214,23 @@ class DatabaseSessionCoordinator {
   }
 
   /// Never calls `connect()`: showing a source label must not open a sign-in.
+  /// Null too when a provider other than Google takes longer than [limit];
+  /// Google's answer is local or cached.
   Future<StorageAccountSummary?> connectedAccountOrNull({
-    String providerId = googleDriveProviderId,
+    required String providerId,
+    Duration limit = _accountTimeout,
   }) async {
-    try {
+    Future<StorageAccountSummary?> read() async {
       if (!await databaseSyncRepository.isConnected(providerId: providerId)) {
         return null;
       }
-      return await databaseSyncRepository.getConnectedAccount(
-        providerId: providerId,
-      );
+      return databaseSyncRepository.getConnectedAccount(providerId: providerId);
+    }
+
+    try {
+      return await (providerId == googleDriveProviderId
+          ? read()
+          : read().timeout(limit));
     } catch (_) {
       return null;
     }
@@ -1223,13 +1239,19 @@ class DatabaseSessionCoordinator {
   /// The Create wizard's `Connect`: signs in (the only place the wizard may),
   /// then reads the account back. Null when the user backs out or sign-in
   /// fails, so the caller keeps the source unselected.
-  Future<StorageAccountSummary?> connectRemoteAccount() async {
+  Future<StorageAccountSummary?> connectRemoteAccount({
+    required String providerId,
+  }) async {
     try {
-      await databaseSyncRepository.connect(providerId: googleDriveProviderId);
+      await databaseSyncRepository.connect(providerId: providerId);
     } catch (_) {
       return null;
     }
-    return connectedAccountOrNull();
+    // Longer than for a label: null here reads as a failed sign-in.
+    return connectedAccountOrNull(
+      providerId: providerId,
+      limit: const Duration(seconds: 15),
+    );
   }
 
   /// Validates the picked key file and remembers it in the database's profile.
@@ -1568,7 +1590,7 @@ class DatabaseSessionCoordinator {
         status: DatabaseSessionStatus.duplicateDecisionRequired,
         message: 'A database with the same source or content already exists. Choose how to continue.',
         items: await _loadSelectionItems(),
-        remoteAccount: _listRemoteAccount,
+        remoteAccounts: _listRemoteAccounts,
         duplicatePrompt: DatabaseDuplicatePrompt(
           imported: imported,
           existingRecord: dedup.existingRecord!,
@@ -1581,7 +1603,7 @@ class DatabaseSessionCoordinator {
       return DatabaseSelectionSessionResult(
         status: DatabaseSessionStatus.unselected,
         items: await _loadSelectionItems(),
-        remoteAccount: _listRemoteAccount,
+        remoteAccounts: _listRemoteAccounts,
       );
     }
 
@@ -1645,7 +1667,7 @@ class DatabaseSessionCoordinator {
       status: DatabaseSessionStatus.success,
       path: recordToSave.canonicalPath,
       items: await _loadSelectionItems(),
-      remoteAccount: _listRemoteAccount,
+      remoteAccounts: _listRemoteAccounts,
     );
   }
 
@@ -1727,11 +1749,15 @@ class DatabaseSessionCoordinator {
         final right = b.lastOpenedAt ?? DateTime.fromMillisecondsSinceEpoch(0);
         return right.compareTo(left);
       });
-      // Only looked up when a remote group exists; never an interactive
-      // sign-in (`connectedAccountOrNull`).
-      _listRemoteAccount = items.any((item) => item.remoteProviderId != null)
-          ? await connectedAccountOrNull()
-          : null;
+      // One per remote group, all at once; never an interactive sign-in
+      // (`connectedAccountOrNull`).
+      final accounts = await Future.wait([
+        for (final id in {for (final item in items) ?item.remoteProviderId})
+          connectedAccountOrNull(providerId: id).then((it) => (id, it)),
+      ]);
+      _listRemoteAccounts = {
+        for (final (id, account) in accounts) id: ?account,
+      };
       return items;
     } catch (e, st) {
       logWarning('Unable to load database selection metadata.', e, st);

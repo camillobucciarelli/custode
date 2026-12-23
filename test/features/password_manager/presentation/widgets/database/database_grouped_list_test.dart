@@ -30,7 +30,7 @@ Future<void> _pump(
       body: SingleChildScrollView(
         child: DatabaseGroupedList(
           items: items,
-          remoteAccount: account,
+          remoteAccounts: {'google_drive': ?account},
           onOpen: (_) async {},
           onExport: (_) async {},
           onRemove: (_) async {},
@@ -71,6 +71,44 @@ void main() {
     expect(local, lessThan(tester.getTopLeft(find.text('Work')).dy));
     expect(tester.getTopLeft(find.text('Archive')).dy, lessThan(remote));
     expect(remote, lessThan(tester.getTopLeft(find.text('Personal')).dy));
+  });
+
+  testWidgets('each remote group shows the account of its own provider', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme,
+        home: Scaffold(
+          body: DatabaseGroupedList(
+            items: [
+              _item('Personal', remote: true),
+              const DatabaseSelectionItem(
+                databaseId: 'Team',
+                canonicalPath: '/vault/Team.kdbx',
+                displayName: 'Team',
+                sourceType: DatabaseSourceType.local,
+                remoteProviderId: 'dropbox',
+              ),
+            ],
+            remoteAccounts: const {
+              'dropbox': StorageAccountSummary(
+                displayLabel: 'work@example.com',
+                email: 'work@example.com',
+              ),
+            },
+            onOpen: (_) async {},
+            onExport: (_) async {},
+            onRemove: (_) async {},
+            onLocate: (_) async {},
+          ),
+        ),
+      ),
+    );
+
+    // The Google group has no account and must not borrow the other one.
+    expect(find.text('Google Drive'), findsOneWidget);
+    expect(find.textContaining('work@example.com'), findsOneWidget);
   });
 
   testWidgets('without an account the remote header is the bare label', (

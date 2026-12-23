@@ -22,14 +22,18 @@ import 'remote_file_row.dart';
 /// FR-O3): resolves to the chosen file, or null when dismissed. Spec 013
 /// swaps this body for the Google Picker without touching callers.
 Future<RemoteFile?> pickRemoteFile(BuildContext context) {
+  const providerId = googleDriveProviderId;
   final coordinator = di.sl<DatabaseSessionCoordinator>();
   final syncRepository = di.sl<DatabaseSyncRepository>();
   return KvBottomSheet.show<RemoteFile>(
     context: context,
     builder: (_) => RemoteFilePickerSheet(
-      load: coordinator.getRemoteFileSelectionData,
-      reconnect: coordinator.reconnectRemoteFileSelectionData,
-      switchAccount: coordinator.switchRemoteAccount,
+      load: () =>
+          coordinator.getRemoteFileSelectionData(providerId: providerId),
+      reconnect: () =>
+          coordinator.reconnectRemoteFileSelectionData(providerId: providerId),
+      switchAccount: () =>
+          coordinator.switchRemoteAccount(providerId: providerId),
       loadMappings: syncRepository.getAllMappings,
     ),
   );

@@ -232,6 +232,45 @@ void main() {
     );
   });
 
+  group('a vault linked to Dropbox (issue #296 T018)', () {
+    Future<_DropboxLinkedSyncRepository> pumpShell(WidgetTester tester) async {
+      addTearDown(resetVaultShellTestDi);
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final repo = _DropboxLinkedSyncRepository();
+      await tester.pumpWidget(
+        await pumpableVaultShell(databaseSyncRepository: repo),
+      );
+      await tester.pumpAndSettle();
+      return repo;
+    }
+
+    testWidgets('connects to Dropbox', (tester) async {
+      final repo = await pumpShell(tester);
+      await tester.tap(find.text('Sync'));
+      await tester.pumpAndSettle();
+      expect(find.text('Shared.kdbx'), findsNothing);
+
+      await tester.tap(find.text('Google Drive'));
+      await tester.pumpAndSettle();
+      expect(repo.connects, ['dropbox']);
+      expect(find.text('Shared.kdbx'), findsOneWidget);
+    });
+
+    testWidgets('sees a sign-in that ended after its own session', (
+      tester,
+    ) async {
+      final repo = await pumpShell(tester);
+      repo.connectedProviderIds.add('dropbox');
+      await tester.tap(find.text('Sync'));
+      await tester.pumpAndSettle();
+      expect(find.text('Shared.kdbx'), findsOneWidget);
+      expect(repo.connects, isEmpty);
+    });
+  });
+
   group(
     'AC3: disconnected explains the security model before any auth call',
     () {
@@ -344,6 +383,27 @@ void main() {
       },
     );
   });
+}
+
+/// Any vault is linked to Dropbox, without automatic sync.
+class _DropboxLinkedSyncRepository extends FakeDatabaseSyncRepository {
+  final List<String> connects = [];
+
+  @override
+  Future<void> connect({required String providerId}) async {
+    connects.add(providerId);
+    await super.connect(providerId: providerId);
+  }
+
+  @override
+  Future<DatabaseSyncMapping?> getMapping(String databasePath) async =>
+      DatabaseSyncMapping(
+        databasePath: databasePath,
+        providerId: 'dropbox',
+        remoteFileId: 'id:1',
+        remoteFileName: 'Shared.kdbx',
+        autoSyncEnabled: false,
+      );
 }
 
 class _SpyDatabaseSyncRepository extends FakeDatabaseSyncRepository {

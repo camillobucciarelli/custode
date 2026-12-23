@@ -64,7 +64,7 @@ class DatabaseSelectionBloc
         emit,
         DatabaseSelectionLoading(
           items: state.items,
-          remoteAccount: state.remoteAccount,
+          remoteAccounts: state.remoteAccounts,
         ),
       );
     }
@@ -88,7 +88,7 @@ class DatabaseSelectionBloc
       DatabaseSelectionLoading(
         label: 'Opening ${event.fileName}…',
         items: state.items,
-        remoteAccount: state.remoteAccount,
+        remoteAccounts: state.remoteAccounts,
       ),
     );
     try {
@@ -106,7 +106,7 @@ class DatabaseSelectionBloc
         emit,
         DatabaseSelectionUnselected(
           items: state.items,
-          remoteAccount: state.remoteAccount,
+          remoteAccounts: state.remoteAccounts,
         ),
       );
     }
@@ -121,7 +121,7 @@ class DatabaseSelectionBloc
       DatabaseSelectionLoading(
         label: _labelFor('Opening', event.path),
         items: state.items,
-        remoteAccount: state.remoteAccount,
+        remoteAccounts: state.remoteAccounts,
       ),
     );
     try {
@@ -137,7 +137,7 @@ class DatabaseSelectionBloc
         emit,
         DatabaseSelectionUnselected(
           items: state.items,
-          remoteAccount: state.remoteAccount,
+          remoteAccounts: state.remoteAccounts,
         ),
       );
     }
@@ -151,7 +151,7 @@ class DatabaseSelectionBloc
       emit,
       DatabaseSelectionLoading(
         items: state.items,
-        remoteAccount: state.remoteAccount,
+        remoteAccounts: state.remoteAccounts,
       ),
     );
     try {
@@ -167,7 +167,7 @@ class DatabaseSelectionBloc
         emit,
         DatabaseSelectionUnselected(
           items: state.items,
-          remoteAccount: state.remoteAccount,
+          remoteAccounts: state.remoteAccounts,
         ),
       );
     }
@@ -187,7 +187,7 @@ class DatabaseSelectionBloc
         CreateDatabaseStep.credentials,
         submitting: true,
         items: state.items,
-        remoteAccount: state.remoteAccount,
+        remoteAccounts: state.remoteAccounts,
       ),
     );
     try {
@@ -198,7 +198,7 @@ class DatabaseSelectionBloc
         biometricProtectionEnabled: event.biometricProtectionEnabled,
         generateKeyFile: event.generateKeyFile,
         generatedKeyFilePath: event.generatedKeyFilePath,
-        createOnRemote: event.createOnRemote,
+        createOnProviderId: event.createOnProviderId,
         encryption: event.encryption,
       );
       if (result.status == DatabaseSessionStatus.error) {
@@ -208,7 +208,7 @@ class DatabaseSelectionBloc
             CreateDatabaseStep.credentials,
             errorMessage: result.message,
             items: result.items,
-            remoteAccount: result.remoteAccount,
+            remoteAccounts: result.remoteAccounts,
           ),
         );
         return;
@@ -226,7 +226,7 @@ class DatabaseSelectionBloc
           CreateDatabaseStep.credentials,
           errorMessage: message,
           items: state.items,
-          remoteAccount: state.remoteAccount,
+          remoteAccounts: state.remoteAccounts,
         ),
       );
     }
@@ -241,7 +241,7 @@ class DatabaseSelectionBloc
       DatabaseSelectionLoading(
         label: 'Downloading from Google Drive…',
         items: state.items,
-        remoteAccount: state.remoteAccount,
+        remoteAccounts: state.remoteAccounts,
       ),
     );
     try {
@@ -259,7 +259,7 @@ class DatabaseSelectionBloc
         emit,
         DatabaseSelectionUnselected(
           items: state.items,
-          remoteAccount: state.remoteAccount,
+          remoteAccounts: state.remoteAccounts,
         ),
       );
     }
@@ -274,7 +274,7 @@ class DatabaseSelectionBloc
       DatabaseSelectionLoading(
         label: _labelFor('Removing', event.path),
         items: state.items,
-        remoteAccount: state.remoteAccount,
+        remoteAccounts: state.remoteAccounts,
       ),
     );
     try {
@@ -288,7 +288,7 @@ class DatabaseSelectionBloc
         emit,
         DatabaseSelectionUnselected(
           items: result.items,
-          remoteAccount: result.remoteAccount,
+          remoteAccounts: result.remoteAccounts,
         ),
       );
     } catch (e, st) {
@@ -298,7 +298,7 @@ class DatabaseSelectionBloc
         emit,
         DatabaseSelectionUnselected(
           items: state.items,
-          remoteAccount: state.remoteAccount,
+          remoteAccounts: state.remoteAccounts,
         ),
       );
     }
@@ -312,7 +312,7 @@ class DatabaseSelectionBloc
       emit,
       DatabaseSelectionLoading(
         items: state.items,
-        remoteAccount: state.remoteAccount,
+        remoteAccounts: state.remoteAccounts,
       ),
     );
     try {
@@ -333,7 +333,7 @@ class DatabaseSelectionBloc
         emit,
         DatabaseSelectionUnselected(
           items: state.items,
-          remoteAccount: state.remoteAccount,
+          remoteAccounts: state.remoteAccounts,
         ),
       );
     }
@@ -350,7 +350,7 @@ class DatabaseSelectionBloc
         DatabaseSelectionError(
           'No pending duplicate operation found.',
           items: state.items,
-          remoteAccount: state.remoteAccount,
+          remoteAccounts: state.remoteAccounts,
         ),
       );
       return;
@@ -360,7 +360,7 @@ class DatabaseSelectionBloc
       emit,
       DatabaseSelectionLoading(
         items: state.items,
-        remoteAccount: state.remoteAccount,
+        remoteAccounts: state.remoteAccounts,
       ),
     );
     try {
@@ -379,7 +379,7 @@ class DatabaseSelectionBloc
         emit,
         DatabaseSelectionUnselected(
           items: state.items,
-          remoteAccount: state.remoteAccount,
+          remoteAccounts: state.remoteAccounts,
         ),
       );
     }
@@ -394,7 +394,7 @@ class DatabaseSelectionBloc
       DatabaseSelectionCreateStep(
         CreateDatabaseStep.nameAndStorage,
         items: state.items,
-        remoteAccount: state.remoteAccount,
+        remoteAccounts: state.remoteAccounts,
       ),
     );
   }
@@ -418,7 +418,7 @@ class DatabaseSelectionBloc
       DatabaseSelectionCreateStep(
         nextStep,
         items: state.items,
-        remoteAccount: state.remoteAccount,
+        remoteAccounts: state.remoteAccounts,
       ),
     );
   }
@@ -438,7 +438,7 @@ class DatabaseSelectionBloc
       DatabaseSelectionCreateStep(
         previousStep,
         items: state.items,
-        remoteAccount: state.remoteAccount,
+        remoteAccounts: state.remoteAccounts,
       ),
     );
   }
@@ -451,7 +451,7 @@ class DatabaseSelectionBloc
       emit,
       DatabaseSelectionUnselected(
         items: state.items,
-        remoteAccount: state.remoteAccount,
+        remoteAccounts: state.remoteAccounts,
       ),
     );
   }
@@ -474,7 +474,7 @@ class DatabaseSelectionBloc
           failureMessage(error),
           failure: error,
           items: state.items,
-          remoteAccount: state.remoteAccount,
+          remoteAccounts: state.remoteAccounts,
         ),
       );
       return;
@@ -484,7 +484,7 @@ class DatabaseSelectionBloc
       DatabaseSelectionError(
         'Unable to complete the requested database operation.',
         items: state.items,
-        remoteAccount: state.remoteAccount,
+        remoteAccounts: state.remoteAccounts,
       ),
     );
   }
@@ -501,14 +501,14 @@ class DatabaseSelectionBloc
             DatabaseSelectionError(
               'Invalid database path received from session coordinator.',
               items: result.items,
-              remoteAccount: result.remoteAccount,
+              remoteAccounts: result.remoteAccounts,
             ),
           );
           _safeEmit(
             emit,
             DatabaseSelectionUnselected(
               items: result.items,
-              remoteAccount: result.remoteAccount,
+              remoteAccounts: result.remoteAccounts,
             ),
           );
           return;
@@ -520,7 +520,7 @@ class DatabaseSelectionBloc
             userMessage: result.message,
             openVault: result.openVault,
             items: result.items,
-            remoteAccount: result.remoteAccount,
+            remoteAccounts: result.remoteAccounts,
           ),
         );
         _pendingDuplicatePrompt = null;
@@ -530,14 +530,14 @@ class DatabaseSelectionBloc
           DatabaseSelectionError(
             result.message ?? 'Unknown database selection error.',
             items: result.items,
-            remoteAccount: result.remoteAccount,
+            remoteAccounts: result.remoteAccounts,
           ),
         );
         _safeEmit(
           emit,
           DatabaseSelectionUnselected(
             items: result.items,
-            remoteAccount: result.remoteAccount,
+            remoteAccounts: result.remoteAccounts,
           ),
         );
       case DatabaseSessionStatus.info:
@@ -546,7 +546,7 @@ class DatabaseSelectionBloc
           DatabaseSelectionInfo(
             result.message ?? '',
             items: result.items,
-            remoteAccount: result.remoteAccount,
+            remoteAccounts: result.remoteAccounts,
           ),
         );
       case DatabaseSessionStatus.unselected:
@@ -554,7 +554,7 @@ class DatabaseSelectionBloc
           emit,
           DatabaseSelectionUnselected(
             items: result.items,
-            remoteAccount: result.remoteAccount,
+            remoteAccounts: result.remoteAccounts,
           ),
         );
       case DatabaseSessionStatus.duplicateDecisionRequired:
@@ -565,7 +565,7 @@ class DatabaseSelectionBloc
             DatabaseSelectionError(
               'Duplicate decision required but no prompt data was provided.',
               items: result.items,
-              remoteAccount: result.remoteAccount,
+              remoteAccounts: result.remoteAccounts,
             ),
           );
           return;
@@ -579,7 +579,7 @@ class DatabaseSelectionBloc
                 result.message ??
                 'Duplicate database detected. Choose how to continue.',
             items: result.items,
-            remoteAccount: result.remoteAccount,
+            remoteAccounts: result.remoteAccounts,
           ),
         );
     }

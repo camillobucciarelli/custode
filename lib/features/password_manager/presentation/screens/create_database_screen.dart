@@ -15,6 +15,7 @@ import '../../../../core/widgets/kv_tag.dart';
 import '../../../../injection_container.dart' as di;
 import '../../data/datasources/biometric_data_source.dart';
 import '../../domain/models/create_database_step.dart';
+import '../../domain/models/database_sync_mapping.dart';
 import '../../domain/models/storage_account_summary.dart';
 import '../../domain/models/vault_encryption.dart';
 import '../../domain/utils/password_strength.dart';
@@ -78,9 +79,11 @@ class _CreateDatabaseScreenState extends State<CreateDatabaseScreen> {
     super.initState();
     _coordinator = di.sl<DatabaseSessionCoordinator>();
     context.read<DatabaseSelectionBloc>().add(const StartCreateDatabaseFlow());
-    _coordinator.connectedAccountOrNull().then((account) {
-      if (mounted) setState(() => _account = account);
-    });
+    _coordinator.connectedAccountOrNull(providerId: googleDriveProviderId).then(
+      (account) {
+        if (mounted) setState(() => _account = account);
+      },
+    );
     di.sl<BiometricDataSource>().isBiometricAvailable().then((available) {
       if (mounted) setState(() => _biometricAvailable = available);
     });
@@ -99,7 +102,9 @@ class _CreateDatabaseScreenState extends State<CreateDatabaseScreen> {
       _connecting = true;
       _connectError = null;
     });
-    final account = await _coordinator.connectRemoteAccount();
+    final account = await _coordinator.connectRemoteAccount(
+      providerId: googleDriveProviderId,
+    );
     if (!mounted) return;
     setState(() {
       _connecting = false;
@@ -238,7 +243,9 @@ class _CreateDatabaseScreenState extends State<CreateDatabaseScreen> {
         keyFilePath: _keyFileMode == KeyFileMode.select ? _keyFilePath : null,
         biometricProtectionEnabled: _biometricProtectionEnabled,
         generateKeyFile: _keyFileMode == KeyFileMode.generate,
-        createOnRemote: _source == DatabaseSource.remote && _account != null,
+        createOnProviderId: _source == DatabaseSource.remote && _account != null
+            ? googleDriveProviderId
+            : null,
         encryption: _encryption,
       ),
     );
