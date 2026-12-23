@@ -9,7 +9,7 @@ class CloudStorageProviderLookup {
 
   final CloudStorageProvider _googleDrive;
 
-  /// Null, so unsupported, until the Dropbox adapter exists (#296 T016/T017).
+  /// Null, so unsupported, until #296 T017 registers Dropbox.
   final CloudStorageProvider? _dropbox;
 
   /// Throws `unsupportedProvider` for any other id. Callers look the provider

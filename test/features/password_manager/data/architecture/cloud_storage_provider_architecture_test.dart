@@ -196,8 +196,7 @@ void main() {
             m.group(1),
       ];
       expect(ports, hasLength(1));
-      // #296 T016 adds `DropboxStorageProvider`, and nothing else may.
-      expect(impls, ['GoogleDriveStorageProvider']);
+      expect(impls, ['DropboxStorageProvider', 'GoogleDriveStorageProvider']);
     });
 
     test('issue #296 T011: only the lookup picks a provider', () {

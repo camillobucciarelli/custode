@@ -33,6 +33,10 @@ void main() {
       'cloud_storage.conflict',
       'Remote file changed before the operation completed.',
     ),
+    CloudStorageErrorCode.fileTooLarge: (
+      'cloud_storage.file_too_large',
+      'The vault is too large for this cloud storage.',
+    ),
     CloudStorageErrorCode.rateLimited: (
       'cloud_storage.rate_limited',
       'Cloud storage is temporarily busy. Try again later.',
