@@ -14,20 +14,32 @@ import '../../../domain/models/storage_account_summary.dart';
 import '../../../domain/repositories/database_sync_repository.dart';
 import '../../coordinators/database_session_coordinator.dart';
 import '../../utils/cloud_storage_error_presentation.dart';
+import '../../utils/sync_provider_presentation.dart';
 import '../database/source_option_card.dart';
+import 'pending_sign_in.dart';
 import 'remote_file_list.dart';
 import 'remote_file_row.dart';
 
 /// The only symbol the Open flow knows about the remote file list (spec 025
 /// FR-O3): resolves to the chosen file, or null when dismissed. Spec 013
 /// swaps this body for the Google Picker without touching callers.
-Future<RemoteFile?> pickRemoteFile(BuildContext context) {
-  const providerId = googleDriveProviderId;
+///
+/// Signs in to [providerId], the user's choice, when needed.
+/// [onSignInCancelled] is called before the null of a sign-in given up, where
+/// the provider can cancel one.
+Future<RemoteFile?> pickRemoteFile(
+  BuildContext context, {
+  required String providerId,
+  VoidCallback? onSignInCancelled,
+}) {
   final coordinator = di.sl<DatabaseSessionCoordinator>();
   final syncRepository = di.sl<DatabaseSyncRepository>();
   return KvBottomSheet.show<RemoteFile>(
     context: context,
     builder: (_) => RemoteFilePickerSheet(
+      provider: syncProviderById(providerId),
+      coordinator: coordinator,
+      onSignInCancelled: onSignInCancelled,
       load: () =>
           coordinator.getRemoteFileSelectionData(providerId: providerId),
       reconnect: () =>
@@ -48,7 +60,17 @@ class RemoteFilePickerSheet extends StatefulWidget {
     required this.reconnect,
     required this.switchAccount,
     this.loadMappings,
+    this.provider,
+    this.coordinator,
+    this.onSignInCancelled,
   });
+
+  /// Google Drive when null.
+  final SyncProviderPresentation? provider;
+
+  /// Tells whether the sign-in is pending; without it, it never is.
+  final DatabaseSessionCoordinator? coordinator;
+  final VoidCallback? onSignInCancelled;
 
   final Future<RemoteFileSelectionData> Function() load;
 
@@ -75,11 +97,21 @@ class _RemoteFilePickerSheetState extends State<RemoteFilePickerSheet> {
   String _query = '';
   List<DatabaseSyncMapping> _mappings = const [];
 
+  SyncProviderPresentation get _provider =>
+      widget.provider ?? kSyncProviders.first;
+
   @override
   void initState() {
     super.initState();
     _run(widget.load);
     _loadMappings();
+  }
+
+  /// Nobody is left to use a sign-in that ends after the sheet is closed.
+  @override
+  void dispose() {
+    widget.coordinator?.cancelSignIn(_provider.id);
+    super.dispose();
   }
 
   Future<void> _loadMappings() async {
@@ -105,6 +137,13 @@ class _RemoteFilePickerSheetState extends State<RemoteFilePickerSheet> {
       });
     } catch (e) {
       if (!mounted) return;
+      if (_provider.canCancelSignIn &&
+          e is CloudStorageException &&
+          e.code == CloudStorageErrorCode.cancelled) {
+        widget.onSignInCancelled?.call();
+        Navigator.of(context).pop();
+        return;
+      }
       setState(() {
         _data = null;
         _error = e;
@@ -150,7 +189,7 @@ class _RemoteFilePickerSheetState extends State<RemoteFilePickerSheet> {
             child: Semantics(
               header: true,
               child: Text(
-                'Open from Google Drive',
+                'Open from ${_provider.name}',
                 style: AppTextStyles.sheetTitle.copyWith(
                   color: colors.textPrimary,
                 ),
@@ -160,37 +199,65 @@ class _RemoteFilePickerSheetState extends State<RemoteFilePickerSheet> {
           const SizedBox(height: 14),
           SizedBox(
             height: height,
-            child: RemoteFileList(
-              horizontalPadding: 0,
-              files: files,
-              isLoading: _isLoading,
-              errorMessage: error == null ? null : driveOpenErrorMessage(error),
-              reconnectRequired: requiresReconnect,
-              isReconnecting: _isLoading && error != null,
-              onReconnect: () =>
-                  _run(requiresReconnect ? widget.reconnect : widget.load),
-              onQueryChanged: (value) => setState(() => _query = value),
-              header: data == null || _isLoading
-                  ? null
-                  : _AccountHeader(
-                      account: data.account,
-                      onSwitch: () => _run(widget.switchAccount),
-                    ),
-              emptyMessage:
-                  'No .kdbx files found for ${data?.account.email ?? data?.account.displayLabel ?? 'this account'}.',
-              emptyAction: KvSecondaryPillButton(
-                label: 'Switch account',
-                onPressed: () => _run(widget.switchAccount),
-              ),
-              rowBuilder: (context, file) => RemoteFileRow(
-                file: file,
-                selected: false,
-                isLinkedElsewhere: false,
-                alreadyAdded: _isAlreadyAdded(file),
-                showChevron: true,
-                background: colors.surfaceNested,
-                onTap: () => Navigator.of(context).pop(file),
-              ),
+            child: StreamBuilder<String?>(
+              stream: widget.coordinator?.pendingSignInChanges,
+              initialData: widget.coordinator?.pendingSignIn,
+              builder: (context, pending) {
+                final waiting =
+                    _provider.canCancelSignIn && pending.data == _provider.id;
+                return KeepFocus(
+                  view: waiting,
+                  child: waiting
+                      ? Center(
+                          child: SingleChildScrollView(
+                            child: PendingSignIn(
+                              provider: _provider,
+                              onOpenAgain: () => widget.coordinator
+                                  ?.openSignInAgain(_provider.id),
+                              onCancel: () => widget.coordinator?.cancelSignIn(
+                                _provider.id,
+                              ),
+                            ),
+                          ),
+                        )
+                      : RemoteFileList(
+                          horizontalPadding: 0,
+                          files: files,
+                          isLoading: _isLoading,
+                          errorMessage: error == null
+                              ? null
+                              : driveOpenErrorMessage(error),
+                          reconnectRequired: requiresReconnect,
+                          isReconnecting: _isLoading && error != null,
+                          onReconnect: () => _run(
+                            requiresReconnect ? widget.reconnect : widget.load,
+                          ),
+                          onQueryChanged: (value) =>
+                              setState(() => _query = value),
+                          header: data == null || _isLoading
+                              ? null
+                              : _AccountHeader(
+                                  account: data.account,
+                                  onSwitch: () => _run(widget.switchAccount),
+                                ),
+                          emptyMessage:
+                              'No .kdbx files found for ${data?.account.email ?? data?.account.displayLabel ?? 'this account'}.',
+                          emptyAction: KvSecondaryPillButton(
+                            label: 'Switch account',
+                            onPressed: () => _run(widget.switchAccount),
+                          ),
+                          rowBuilder: (context, file) => RemoteFileRow(
+                            file: file,
+                            selected: false,
+                            isLinkedElsewhere: false,
+                            alreadyAdded: _isAlreadyAdded(file),
+                            showChevron: true,
+                            background: colors.surfaceNested,
+                            onTap: () => Navigator.of(context).pop(file),
+                          ),
+                        ),
+                );
+              },
             ),
           ),
           const SizedBox(height: 10),

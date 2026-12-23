@@ -49,20 +49,28 @@ class DatabaseSelectionScreen extends StatelessWidget {
   Future<void> _onOpenDatabase(BuildContext context) async {
     final source = await showDatabaseSourceSheet(context);
     if (source == null || !context.mounted) return;
-    switch (source) {
-      case DatabaseSource.device:
-        await _pickLocalDatabase(context);
-      case DatabaseSource.remote:
-        final file = await pickRemoteFile(context);
-        if (file == null || !context.mounted) return;
-        context.read<DatabaseSelectionBloc>().add(
-          SelectDriveDatabase(
-            remoteProviderId: file.providerId,
-            remoteFileId: file.id,
-            remoteFileName: file.name,
-          ),
-        );
+    final providerId = source.providerId;
+    if (providerId == null) {
+      await _pickLocalDatabase(context);
+      return;
     }
+    var signInCancelled = false;
+    final file = await pickRemoteFile(
+      context,
+      providerId: providerId,
+      onSignInCancelled: () => signInCancelled = true,
+    );
+    if (!context.mounted) return;
+    // Back to the choice.
+    if (signInCancelled) return _onOpenDatabase(context);
+    if (file == null) return;
+    context.read<DatabaseSelectionBloc>().add(
+      SelectDriveDatabase(
+        remoteProviderId: file.providerId,
+        remoteFileId: file.id,
+        remoteFileName: file.name,
+      ),
+    );
   }
 
   /// Spec 025 FR-L1: the header "+" offers the same two actions as Welcome.

@@ -102,14 +102,43 @@ void main() {
 
         bloc.add(DisconnectCloudAccount(providerId: other));
         await _settle();
-        expect(bloc.state, before);
+        // Only the feedback.
+        final name = other == _google ? 'Google Drive' : 'Dropbox';
+        expect(bloc.state, before.copyWith(infoMessage: '$name disconnected.'));
         expect(repo.connectedProviderIds, {mine});
 
         bloc.add(DisconnectCloudAccount(providerId: mine));
         await _settle();
         expect(bloc.state.isDriveConnected, isFalse);
         expect(bloc.state.syncProviderId, mine);
+        // The mapping stays, and the state says so.
+        expect(bloc.state.isDriveLinked, isTrue);
         expect(repo.connectedProviderIds, isEmpty);
+      });
+
+      test('tells when $other cannot be disconnected', () async {
+        repo.connectedProviderIds.add(other);
+        repo.disconnectError = Exception('storage');
+        final before = bloc.state;
+        bloc.add(DisconnectCloudAccount(providerId: other));
+        await _settle();
+        final name = other == _google ? 'Google Drive' : 'Dropbox';
+        expect(
+          bloc.state,
+          before.copyWith(errorMessage: 'Unable to disconnect $name.'),
+        );
+      });
+
+      test('keeps its provider when $other is chosen', () async {
+        repo.connectedProviderIds.add(other);
+        await coordinator.choose(bloc: bloc, providerId: other);
+        await _settle();
+        expect(bloc.state.syncProviderId, mine);
+        expect(bloc.state.isDriveLinked, isTrue);
+        bloc.add(const CloudProviderSelected(null));
+        await _settle();
+        expect(bloc.state.syncProviderId, mine);
+        expect(repo.connects, isEmpty);
       });
 
       test('does not change when a reconnect of $other ends', () async {
@@ -235,6 +264,52 @@ void main() {
       await _settle();
       expect(bloc.state.syncStatus, DatabaseSyncStatus.success);
     }
+  });
+
+  for (final id in [_google, _dropbox]) {
+    test('choosing $id signs in only when it is not connected, and links with '
+        'it', () async {
+      repo.availableProviderIds = {_google, _dropbox};
+      await open();
+      await coordinator.choose(bloc: bloc, providerId: id);
+      await _settle();
+      expect(repo.connects, [id]);
+      expect(await coordinator.connectedProviderIds(), {id});
+
+      bloc.add(const CloudProviderSelected(null));
+      await _settle();
+      expect(bloc.state.syncProviderId, isNull);
+      expect(repo.connectedProviderIds, {id});
+
+      repo.connects.clear();
+      await coordinator.choose(bloc: bloc, providerId: id);
+      await _settle();
+      expect(repo.connects, isEmpty);
+      expect(bloc.state.syncProviderId, id);
+      expect(bloc.state.isDriveConnected, isTrue);
+
+      bloc.add(
+        LinkCurrentDatabaseToDrive(providerId: id, remoteFileName: 'v.kdbx'),
+      );
+      await _settle();
+      expect(repo.mappings[testDatabasePath]!.providerId, id);
+    });
+  }
+
+  test('pendingSignIns names the sign-ins that wait, and openAgain never '
+      'starts one', () async {
+    await open();
+    coordinator.openAgain(_dropbox);
+    expect(repo.connects, isEmpty);
+    repo.gate(_dropbox);
+    final done = coordinator.connect(bloc: bloc, providerId: _dropbox);
+    await _settle();
+    expect(coordinator.pendingSignIns.value, {_dropbox});
+    coordinator.openAgain(_dropbox);
+    expect(repo.connects, [_dropbox, _dropbox]);
+    await coordinator.cancel(_dropbox);
+    await done;
+    expect(coordinator.pendingSignIns.value, isEmpty);
   });
 
   group('first sign-in', () {
@@ -458,6 +533,7 @@ class _Repository extends FakeDatabaseSyncRepository {
   final Map<String, Completer<void>> _gates = {};
   final Map<String, Completer<void>> listGates = {};
   Object? connectError;
+  Object? disconnectError;
   Object? syncError;
   Completer<void>? syncGate;
   final Map<String, Completer<void>> connectedGates = {};
@@ -478,6 +554,12 @@ class _Repository extends FakeDatabaseSyncRepository {
     final error = connectError;
     if (error != null) throw error;
     await super.connect(providerId: providerId);
+  }
+
+  @override
+  Future<void> disconnect({required String providerId}) async {
+    if (disconnectError case final error?) throw error;
+    await super.disconnect(providerId: providerId);
   }
 
   @override

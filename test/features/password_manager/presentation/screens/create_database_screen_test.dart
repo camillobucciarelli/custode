@@ -3,6 +3,7 @@
 // sheet, the optional password, biometric availability, a refused submission
 // that keeps the draft. Replaces the spec 015 T014 assertions that targeted
 // stock Material widgets.
+import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -108,7 +109,8 @@ void main() {
           hasEnabledState: true,
           hasSelectedState: true,
           hasTapAction: true,
-          isFocusable: false,
+          isFocusable: true,
+          hasFocusAction: true,
         ),
       );
     });
@@ -158,6 +160,76 @@ void main() {
 
       expect(find.text('Could not connect to Google Drive.'), findsOneWidget);
       expect(find.text('Connect'), findsOneWidget);
+    });
+
+    group('with two providers', () {
+      testWidgets('nothing signs in before a choice, and Dropbox can be '
+          'cancelled, opened again and completed', (tester) async {
+        final sync = TwoProviderSyncRepository();
+        await pumpWizard(tester, syncRepository: sync);
+        expect(sync.connects, isEmpty);
+        expect(find.textContaining('If two devices'), findsNWidgets(2));
+
+        await tester.ensureVisible(find.text('Dropbox'));
+        await tester.tap(find.text('Dropbox'));
+        await pumpFrames(tester);
+        expect(sync.connects, ['dropbox']);
+        expect(find.textContaining('Waiting for Dropbox'), findsOneWidget);
+
+        await tester.ensureVisible(find.text('Cancel'));
+        await tester.tap(find.text('Cancel'));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('Waiting for'), findsNothing);
+        expect(find.textContaining('Could not connect'), findsNothing);
+        expect(find.text('Connect'), findsNWidgets(2));
+
+        await tester.ensureVisible(find.text('Dropbox'));
+        await tester.tap(find.text('Dropbox'));
+        await pumpFrames(tester);
+        await tester.ensureVisible(find.text('Open browser again'));
+        await tester.tap(find.text('Open browser again'));
+        await pumpFrames(tester);
+        expect(sync.connects, List.filled(3, 'dropbox'));
+
+        sync.finishDropbox();
+        await tester.pumpAndSettle();
+        final card = tester.widget<SourceOptionCard>(
+          find.widgetWithText(SourceOptionCard, 'Dropbox'),
+        );
+        expect(card.selected, isTrue);
+        expect(sync.connected, isFalse);
+      });
+
+      testWidgets('leaving the wizard gives up the sign-in', (tester) async {
+        final sync = TwoProviderSyncRepository();
+        await pumpWizard(tester, syncRepository: sync);
+        await tester.ensureVisible(find.text('Dropbox'));
+        await tester.tap(find.text('Dropbox'));
+        await pumpFrames(tester);
+        await tester.pumpWidget(const SizedBox());
+        expect(sync.cancelledProviderIds, ['dropbox']);
+      });
+
+      testWidgets('by keyboard, the focus goes to the pending sign-in and '
+          'back to the cards', (tester) async {
+        final sync = TwoProviderSyncRepository();
+        await pumpWizard(tester, syncRepository: sync);
+        final card = find.widgetWithText(SourceOptionCard, 'Dropbox');
+        Focus.of(
+          tester.element(find.descendant(of: card, matching: find.byType(Row))),
+        ).requestFocus();
+        await tester.pump();
+        await tester.sendKeyEvent(LogicalKeyboardKey.space);
+        await pumpFrames(tester);
+        expect(sync.connects, ['dropbox']);
+        expect(_focusIsIn(find.text('Open browser again')), isTrue);
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pumpAndSettle();
+        expect(sync.cancelledProviderIds, ['dropbox']);
+        expect(_focusIsIn(find.text('This device')), isTrue);
+      });
     });
 
     testWidgets('the live caption names the file, with or without the '
@@ -524,4 +596,17 @@ class _RefusingSyncRepository extends FakeDatabaseSyncRepository {
   @override
   Future<void> connect({required String providerId}) async =>
       throw Exception('cancelled');
+}
+
+/// Whether the control around [label] has the keyboard focus.
+bool _focusIsIn(Finder label) {
+  final focused = FocusManager.instance.primaryFocus?.context;
+  return focused != null &&
+      find
+          .descendant(
+            of: find.byElementPredicate((element) => element == focused),
+            matching: label,
+          )
+          .evaluate()
+          .isNotEmpty;
 }

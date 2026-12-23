@@ -10,7 +10,11 @@ import '../../../../../core/widgets/kv_list_row.dart';
 import '../../../../../core/widgets/kv_pill_button.dart';
 import '../../../../../core/widgets/kv_spinner.dart';
 import '../../../../../core/widgets/kv_switch.dart';
+import '../../../domain/models/database_sync_mapping.dart';
 import '../../../domain/models/database_sync_status.dart';
+import '../../utils/sync_provider_presentation.dart';
+import '../database/source_option_card.dart';
+import 'pending_sign_in.dart';
 
 /// One row in the `success` hero's "Recent activity" list (spec-005 FR-1
 /// adopted proposal). The app does not persist a real sync history today
@@ -29,36 +33,6 @@ class SyncActivityItem {
   final String meta;
 }
 
-/// Presentation descriptor for one cloud sync provider.
-///
-/// UI predisposition for spec-010 (multi-cloud): the setup heroes render a
-/// provider list instead of a hard-coded "Connect Google account" button, so
-/// adding a provider is adding an entry here plus its `onConnect` wiring.
-/// The data layer is still Google-only — this changes nothing below the UI.
-class SyncProviderPresentation {
-  const SyncProviderPresentation({
-    required this.id,
-    required this.name,
-    required this.tagline,
-    required this.glyph,
-  });
-
-  final String id;
-  final String name;
-  final String tagline;
-  final AppGlyph glyph;
-}
-
-/// The providers the UI offers. One today; spec-010 adds more.
-const List<SyncProviderPresentation> kSyncProviders = [
-  SyncProviderPresentation(
-    id: 'google_drive',
-    name: 'Google Drive',
-    tagline: 'Sync via your Google account',
-    glyph: AppGlyph.cloud,
-  ),
-];
-
 /// FR-1 / T5: one widget, one rendered state per `DatabaseSyncStatus` value
 /// (`idle`, `syncing`, `success`, `error`, `conflict`, `disconnected`) —
 /// none of them a snackbar-only state (AC2).
@@ -66,7 +40,7 @@ const List<SyncProviderPresentation> kSyncProviders = [
 /// `disconnected` non-negotiable (T5/AC3): this widget explains the
 /// security model in its `build()` return value — a pure, side-effect-free
 /// render — and never calls any auth/Drive method itself. [onConnect] is
-/// only ever invoked from the "Connect Google account" button's `onTap`,
+/// only ever invoked from a provider's card or tile,
 /// i.e. strictly after the user has read the explanation and acted. A
 /// `SyncStatusHero` can be built and pumped a hundred times with a spy auth
 /// service behind [onConnect]; it will record zero calls until tapped.
@@ -81,6 +55,10 @@ class SyncStatusHero extends StatelessWidget {
   const SyncStatusHero({
     super.key,
     required this.status,
+    this.providers = const [],
+    this.providerId,
+    this.connectedProviderIds = const {},
+    this.isSignInPending = false,
     this.isDriveConnected = false,
     this.isDriveLinked = false,
     this.linkedRemoteFileName,
@@ -94,6 +72,9 @@ class SyncStatusHero extends StatelessWidget {
     this.isOffline = false,
     this.offlineChangeCount = 0,
     this.onConnect,
+    this.onChangeProvider,
+    this.onOpenBrowserAgain,
+    this.onCancelSignIn,
     this.onExportBackup,
     this.onCreateNewFile,
     this.onPickExisting,
@@ -107,6 +88,16 @@ class SyncStatusHero extends StatelessWidget {
   });
 
   final DatabaseSyncStatus status;
+
+  /// The ones this build can sign in to.
+  final List<SyncProviderPresentation> providers;
+
+  /// The provider the vault is linked to or the user chose, null before that.
+  final String? providerId;
+  final Set<String> connectedProviderIds;
+
+  /// The sign-in of [providerId] waits for the browser and can be cancelled.
+  final bool isSignInPending;
   final bool isDriveConnected;
   final bool isDriveLinked;
   final String? linkedRemoteFileName;
@@ -124,7 +115,12 @@ class SyncStatusHero extends StatelessWidget {
   final bool isOffline;
   final int offlineChangeCount;
 
-  final VoidCallback? onConnect;
+  final ValueChanged<String>? onConnect;
+
+  /// Back to the choice; null when there is none, or the vault is linked.
+  final VoidCallback? onChangeProvider;
+  final VoidCallback? onOpenBrowserAgain;
+  final VoidCallback? onCancelSignIn;
   final VoidCallback? onExportBackup;
   final VoidCallback? onCreateNewFile;
   final VoidCallback? onPickExisting;
@@ -141,39 +137,61 @@ class SyncStatusHero extends StatelessWidget {
   /// the moment the test happens to run.
   final DateTime? now;
 
+  SyncProviderPresentation get _provider => providerId == null
+      ? providers.firstOrNull ?? kSyncProviders.first
+      : syncProviderById(providerId!);
+
+  /// False for a vault linked with a build that has the provider, opened in one
+  /// that does not.
+  bool get _canSignIn =>
+      providers.isEmpty || providers.any((it) => it.id == _provider.id);
+
+  /// The provider is chosen first, even when an account is already connected.
+  bool get _mustChoose =>
+      providerId == null && !isDriveLinked && providers.length > 1;
+
   @override
   Widget build(BuildContext context) {
-    final children = <Widget>[_primaryHero(context)];
-    if (isOffline) {
-      children.add(const SizedBox(height: 12));
-      children.add(_offlineCard(context));
-    }
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      mainAxisSize: MainAxisSize.min,
-      children: children,
+    final (view, hero) = _primaryHero(context);
+    return KeepFocus(
+      view: view,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          hero,
+          if (isOffline) ...[const SizedBox(height: 12), _offlineCard(context)],
+        ],
+      ),
     );
   }
 
-  Widget _primaryHero(BuildContext context) {
+  /// The hero and the name of what it shows, for [KeepFocus].
+  (String, Widget) _primaryHero(BuildContext context) {
     if (reconnectRequired) {
-      return _errorHero(context);
+      return ('reconnect $isSignInPending', _errorHero(context));
+    }
+    if (!isDriveConnected && !_canSignIn) {
+      return ('unavailable', _errorHero(context));
+    }
+    if (isSignInPending) {
+      return ('pending', _pendingHero(context));
     }
     // `isDriveConnected` (not `status`) is authoritative here: background
     // Drive checks (`VaultBloc._onBackgroundDriveSync`) deliberately update
     // `isDriveConnected`/`isDriveLinked` without touching `syncStatus` (its
     // own comment: "no UI flash") — `status` can legitimately still read
     // its `disconnected` default while the account is, in fact, connected.
-    if (!isDriveConnected) {
-      return _disconnectedHero(context);
+    if (!isDriveConnected || _mustChoose) {
+      return ('connect', _disconnectedHero(context));
     }
     if (!isDriveLinked) {
-      return _notLinkedHero(context);
+      return ('link', _notLinkedHero(context));
     }
     return switch (status) {
-      DatabaseSyncStatus.syncing => _syncingHero(context),
-      DatabaseSyncStatus.error => _errorHero(context),
-      DatabaseSyncStatus.conflict => _conflictHero(context),
+      DatabaseSyncStatus.syncing => ('syncing', _syncingHero(context)),
+      DatabaseSyncStatus.error => ('error', _errorHero(context)),
+      DatabaseSyncStatus.conflict => ('conflict', _conflictHero(context)),
       // idle and success both render the "up to date" card — `idle` is the
       // resting state right after a successful connect/link/sync with
       // nothing new to report (see VaultBloc._refreshSyncState).
@@ -184,13 +202,31 @@ class SyncStatusHero extends StatelessWidget {
       // fresh disconnected prompt.
       DatabaseSyncStatus.idle ||
       DatabaseSyncStatus.success ||
-      DatabaseSyncStatus.disconnected => _successHero(context),
+      DatabaseSyncStatus.disconnected => ('settled', _successHero(context)),
     };
   }
+
+  // ── sign-in pending ──────────────────────────────────────────────────
+  Widget _pendingHero(BuildContext context) => _HeroCard(
+    backgroundColor: Theme.of(context).extension<CustodeColors>()!.surface,
+    child: _pendingSignIn(),
+  );
+
+  Widget _pendingSignIn() => PendingSignIn(
+    provider: _provider,
+    onOpenAgain: onOpenBrowserAgain,
+    onCancel: onCancelSignIn,
+  );
 
   // ── disconnected ─────────────────────────────────────────────────────
   Widget _disconnectedHero(BuildContext context) {
     final colors = Theme.of(context).extension<CustodeColors>()!;
+    final isChoice = !isDriveLinked && providers.length > 1;
+    final account = isChoice
+        ? 'cloud'
+        : _provider.id == googleDriveProviderId
+        ? 'Google'
+        : _provider.name;
     return _HeroCard(
       backgroundColor: colors.surface,
       child: Column(
@@ -215,14 +251,14 @@ class SyncStatusHero extends StatelessWidget {
           Text.rich(
             TextSpan(
               style: AppTextStyles.body.copyWith(color: colors.textSecondary),
-              children: const [
+              children: [
                 TextSpan(
                   text:
-                      'Connect a Google account to keep this database in '
+                      'Connect a $account account to keep this database in '
                       'sync across your devices. Custode uploads the '
                       'encrypted file as-is — ',
                 ),
-                TextSpan(
+                const TextSpan(
                   text: 'the master password never leaves this device.',
                   style: TextStyle(fontWeight: FontWeight.w700),
                 ),
@@ -237,10 +273,25 @@ class SyncStatusHero extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 8),
-          // ponytail: single provider today, onConnect goes to it directly;
-          // per-provider callbacks arrive with spec-010.
-          for (final provider in kSyncProviders) ...[
-            _providerTile(context, provider, onTap: onConnect),
+          if (isChoice)
+            for (final provider in providers) ...[
+              SourceOptionCard(
+                glyph: provider.glyph,
+                title: provider.name,
+                subtitle: connectedProviderIds.contains(provider.id)
+                    ? '${provider.tagline} · Connected'
+                    : provider.tagline,
+                note: provider.safetyLine,
+                onTap: onConnect == null ? null : () => onConnect!(provider.id),
+              ),
+              const SizedBox(height: 8),
+            ]
+          else ...[
+            _providerTile(
+              context,
+              _provider,
+              onTap: onConnect == null ? null : () => onConnect!(_provider.id),
+            ),
             const SizedBox(height: 8),
           ],
           const SizedBox(height: 4),
@@ -261,7 +312,7 @@ class SyncStatusHero extends StatelessWidget {
   // and `surfaceNested` rows carry the contrast now.
   Widget _notLinkedHero(BuildContext context) {
     final colors = Theme.of(context).extension<CustodeColors>()!;
-    final provider = kSyncProviders.first;
+    final provider = _provider;
     return _HeroCard(
       backgroundColor: colors.surface,
       child: Column(
@@ -304,6 +355,15 @@ class SyncStatusHero extends StatelessWidget {
           ),
           const SizedBox(height: 8),
           _providerTile(context, provider, statusLabel: 'Connected'),
+          if (onChangeProvider != null) ...[
+            const SizedBox(height: 8),
+            KvSecondaryPillButton(
+              label: 'Change provider',
+              onPressed: status == DatabaseSyncStatus.syncing
+                  ? null
+                  : onChangeProvider,
+            ),
+          ],
           const SizedBox(height: 14),
           Text(
             'LINK A FILE',
@@ -522,7 +582,7 @@ class SyncStatusHero extends StatelessWidget {
   // the previous all-green card washed its own key/value rows out.
   Widget _successHero(BuildContext context) {
     final colors = Theme.of(context).extension<CustodeColors>()!;
-    final provider = kSyncProviders.first;
+    final provider = _provider;
     final activity = recentActivity;
     return _HeroCard(
       backgroundColor: colors.surface,
@@ -701,6 +761,8 @@ class SyncStatusHero extends StatelessWidget {
   // ── error ─────────────────────────────────────────────────────────────
   Widget _errorHero(BuildContext context) {
     final colors = Theme.of(context).extension<CustodeColors>()!;
+    final name = _provider.name;
+    final canSignIn = _canSignIn;
     return _HeroCard(
       backgroundColor: colors.attentionTint,
       child: Column(
@@ -722,12 +784,12 @@ class SyncStatusHero extends StatelessWidget {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Text(
-                      'Reconnect Google Drive',
+                      canSignIn ? 'Reconnect $name' : '$name is not available',
                       style: AppTextStyles.panelTitleLarge.copyWith(
                         color: colors.attentionText,
                       ),
                     ),
-                    if (syncError != null && syncError!.isNotEmpty)
+                    if (canSignIn && syncError != null && syncError!.isNotEmpty)
                       Text(
                         syncError!,
                         maxLines: 2,
@@ -743,25 +805,43 @@ class SyncStatusHero extends StatelessWidget {
           ),
           const SizedBox(height: 12),
           Text(
-            'Sync is paused, nothing was lost. Sign in again to resume '
-            'uploading changes.',
+            canSignIn
+                ? 'Sync is paused, nothing was lost. Sign in again to resume '
+                      'uploading changes.'
+                : 'This version of Custode cannot sync with $name. Your vault '
+                      'is safe on this device.',
             style: AppTextStyles.body.copyWith(color: colors.attentionText),
           ),
-          const SizedBox(height: 14),
-          // Persistent action, not a transient snackbar (FR-1 non-negotiable).
-          Semantics(
-            container: true,
-            button: true,
-            enabled: onReconnect != null && !isReconnecting,
-            label: 'Reconnect Google Drive',
-            child: ExcludeSemantics(
-              child: KvPillButton(
-                label: isReconnecting ? 'Reconnecting...' : 'Reconnect',
-                compact: true,
-                onPressed: isReconnecting ? null : onReconnect,
+          if (isSignInPending) ...[
+            const SizedBox(height: 14),
+            _pendingSignIn(),
+          ] else if (canSignIn) ...[
+            const SizedBox(height: 14),
+            // Persistent action, not a transient snackbar (FR-1
+            // non-negotiable).
+            Semantics(
+              container: true,
+              button: true,
+              enabled: onReconnect != null && !isReconnecting,
+              label: 'Reconnect $name',
+              child: ExcludeSemantics(
+                child: KvPillButton(
+                  label: isReconnecting ? 'Reconnecting...' : 'Reconnect',
+                  compact: true,
+                  onPressed: isReconnecting ? null : onReconnect,
+                ),
               ),
             ),
-          ),
+          ],
+          if (reconnectRequired &&
+              !isSignInPending &&
+              onChangeProvider != null) ...[
+            const SizedBox(height: 8),
+            KvSecondaryPillButton(
+              label: 'Change provider',
+              onPressed: onChangeProvider,
+            ),
+          ],
         ],
       ),
     );

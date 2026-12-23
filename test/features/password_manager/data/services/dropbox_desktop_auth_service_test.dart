@@ -204,6 +204,36 @@ void main() {
       expect(opened, hasLength(1));
     });
 
+    test('another call opens the waiting page again', () async {
+      final auth = service();
+      final shown = Completer<void>();
+      browser = (_) => shown.complete();
+      final first = auth.connect();
+      await shown.future;
+      await pumpEventQueue();
+
+      browser = approve;
+      await Future.wait([first, auth.connect()]);
+      expect(opened, hasLength(2));
+      expect(opened.last, opened.first);
+      expect(requests, hasLength(1));
+    });
+
+    test('a page that cannot open again leaves the sign-in waiting', () async {
+      final auth = service();
+      final shown = Completer<void>();
+      browser = (_) => shown.complete();
+      final first = auth.connect();
+      await shown.future;
+      await pumpEventQueue();
+
+      browser = (_) => throw StateError('no browser');
+      await expectLater(auth.connect(), throwsA(anything));
+      final cancelled = expectLater(first, throwsA(anything));
+      await auth.cancelSignIn();
+      await cancelled;
+    });
+
     test('an explicit cancel ends the wait and allows a new sign-in', () async {
       final auth = service();
       await auth.cancelSignIn();

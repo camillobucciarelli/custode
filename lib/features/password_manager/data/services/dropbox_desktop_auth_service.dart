@@ -25,6 +25,16 @@ class DropboxDesktopAuthService extends DropboxPkceAuthService {
   Future<DesktopOAuthTokenSet> signIn() =>
       oauth.interactiveSignIn(clientId: appKey);
 
+  /// While a sign-in waits, another call opens its page again, in case the
+  /// user closed the browser. Both calls end together.
+  @override
+  Future<void> connect() async {
+    final page = oauth.waitingPage;
+    final signIn = super.connect()..ignore();
+    if (page != null) await oauth.openBrowser(page);
+    await signIn;
+  }
+
   @override
   Future<void> stopWaiting() async => oauth.cancelSignIn();
 }

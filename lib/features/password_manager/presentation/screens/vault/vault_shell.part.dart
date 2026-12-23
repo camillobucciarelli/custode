@@ -1136,7 +1136,7 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
 
 bool _syncStatusStripBuildWhen(VaultState previous, VaultState current) {
   return previous.databasePath != current.databasePath ||
-      previous.activeProviderId != current.activeProviderId ||
+      previous.syncProviderId != current.syncProviderId ||
       previous.isDriveConnected != current.isDriveConnected ||
       previous.isDriveLinked != current.isDriveLinked ||
       previous.linkedRemoteFileName != current.linkedRemoteFileName ||

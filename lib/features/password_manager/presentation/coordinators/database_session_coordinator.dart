@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math';
 
 import 'package:loggy/loggy.dart';
@@ -213,6 +214,41 @@ class DatabaseSessionCoordinator {
   /// The accounts read by the latest [_loadSelectionItems], by provider id,
   /// copied into each result next to its items: never changed in place.
   Map<String, StorageAccountSummary> _listRemoteAccounts = const {};
+
+  final StreamController<String?> _signIns = StreamController.broadcast();
+  String? _pendingSignIn;
+
+  /// The provider whose sign-in, started from here, has not ended yet.
+  String? get pendingSignIn => _pendingSignIn;
+  Stream<String?> get pendingSignInChanges => _signIns.stream;
+
+  void _setPendingSignIn(String? providerId) {
+    _pendingSignIn = providerId;
+    _signIns.add(providerId);
+  }
+
+  Future<void> _signIn(String providerId) async {
+    _setPendingSignIn(providerId);
+    try {
+      await databaseSyncRepository.connect(providerId: providerId);
+    } finally {
+      if (_pendingSignIn == providerId) _setPendingSignIn(null);
+    }
+  }
+
+  /// Opens the page of [providerId]'s pending sign-in again, if it has one.
+  void openSignInAgain(String providerId) {
+    if (_pendingSignIn != providerId) return;
+    // The first call reports how the sign-in ends.
+    databaseSyncRepository.connect(providerId: providerId).ignore();
+  }
+
+  /// Gives up [providerId]'s pending sign-in, if it has one: it then fails
+  /// with `CloudStorageErrorCode.cancelled`. Does nothing for Google.
+  void cancelSignIn(String providerId) {
+    if (_pendingSignIn != providerId) return;
+    databaseSyncRepository.cancelConnect(providerId: providerId).ignore();
+  }
 
   /// Dropbox's account name is an HTTP call that opening the app and the
   /// unlock screen would otherwise wait for.
@@ -559,7 +595,7 @@ class DatabaseSessionCoordinator {
     required String providerId,
   }) async {
     if (!await databaseSyncRepository.isConnected(providerId: providerId)) {
-      await databaseSyncRepository.connect(providerId: providerId);
+      await _signIn(providerId);
     }
     return _loadRemoteFileSelectionData(providerId);
   }
@@ -572,7 +608,7 @@ class DatabaseSessionCoordinator {
   Future<RemoteFileSelectionData> reconnectRemoteFileSelectionData({
     required String providerId,
   }) async {
-    await databaseSyncRepository.connect(providerId: providerId);
+    await _signIn(providerId);
     return _loadRemoteFileSelectionData(providerId);
   }
 
@@ -587,7 +623,7 @@ class DatabaseSessionCoordinator {
     await databaseSyncRepository.disconnect(providerId: providerId);
     // The list's cached account is the one just signed out of.
     _listRemoteAccounts = {..._listRemoteAccounts}..remove(providerId);
-    await databaseSyncRepository.connect(providerId: providerId);
+    await _signIn(providerId);
     final data = await _loadRemoteFileSelectionData(providerId);
     _listRemoteAccounts = {..._listRemoteAccounts, providerId: data.account};
     return data;
@@ -1238,12 +1274,17 @@ class DatabaseSessionCoordinator {
 
   /// The Create wizard's `Connect`: signs in (the only place the wizard may),
   /// then reads the account back. Null when the user backs out or sign-in
-  /// fails, so the caller keeps the source unselected.
+  /// fails, so the caller keeps the source unselected. A provider other than
+  /// Google that is already connected, whose account was slow to answer for the
+  /// label, is only asked again.
   Future<StorageAccountSummary?> connectRemoteAccount({
     required String providerId,
   }) async {
     try {
-      await databaseSyncRepository.connect(providerId: providerId);
+      if (providerId == googleDriveProviderId ||
+          !await databaseSyncRepository.isConnected(providerId: providerId)) {
+        await _signIn(providerId);
+      }
     } catch (_) {
       return null;
     }

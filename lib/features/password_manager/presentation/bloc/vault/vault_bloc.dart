@@ -37,6 +37,7 @@ import '../../coordinators/pending_passkey_adoption_coordinator.dart';
 import '../../coordinators/session_secret_holder.dart';
 import '../../coordinators/sync_merge_coordinator.dart';
 import '../../utils/cloud_storage_error_presentation.dart';
+import '../../utils/sync_provider_presentation.dart';
 import 'vault_event.dart';
 import 'vault_state.dart';
 
@@ -116,6 +117,7 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
     on<CloudConnectFailed>(_onCloudConnectFailed);
     on<CloudReconnectSucceeded>(_onCloudReconnectSucceeded);
     on<CloudReconnectFailed>(_onCloudReconnectFailed);
+    on<CloudProviderSelected>(_onCloudProviderSelected);
     on<DisconnectCloudAccount>(_onDisconnectCloudAccount);
     on<LinkCurrentDatabaseToDrive>(_onLinkCurrentDatabaseToDrive);
     on<SyncCurrentDatabaseNow>(_onSyncCurrentDatabaseNow);
@@ -2482,6 +2484,28 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
     );
   }
 
+  /// The state before a provider was chosen.
+  VaultState _withoutProvider() => _withProvider(googleDriveProviderId)
+      .copyWith(
+        clearSyncProviderId: true,
+        driveReconnectRequired: false,
+        clearSyncError: true,
+      );
+
+  Future<void> _onCloudProviderSelected(
+    CloudProviderSelected event,
+    Emitter<VaultState> emit,
+  ) async {
+    if (await databaseSyncRepository.getMapping(state.databasePath) == null) {
+      final providerId = event.providerId;
+      _safeEmit(
+        emit,
+        providerId == null ? _withoutProvider() : _withProvider(providerId),
+      );
+    }
+    await _refreshSyncState(emit);
+  }
+
   void _onCloudConnectStarted(
     CloudConnectStarted event,
     Emitter<VaultState> emit,
@@ -2508,7 +2532,7 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
         emit,
         state.copyWith(
           syncStatus: DatabaseSyncStatus.success,
-          infoMessage: 'Google Drive connected.',
+          infoMessage: '${syncProviderById(event.providerId).name} connected.',
           driveReconnectRequired: false,
         ),
       );
@@ -2523,12 +2547,7 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
   ) async {
     if (!_isActiveProvider(event.providerId)) return;
     if (_isQuietCancel(event.providerId, event.error)) {
-      // Back to before the choice.
-      _safeEmit(
-        emit,
-        _withProvider(googleDriveProviderId)
-            .copyWith(clearSyncProviderId: true),
-      );
+      _safeEmit(emit, _withoutProvider());
       await _refreshSyncState(emit);
       return;
     }
@@ -2686,39 +2705,39 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
     DisconnectCloudAccount event,
     Emitter<VaultState> emit,
   ) async {
-    if (_isActiveProvider(event.providerId)) {
-      _safeEmit(
-        emit,
-        state.copyWith(
-          syncStatus: DatabaseSyncStatus.syncing,
-          driveReconnectRequired: false,
-        ),
-      );
+    final name = syncProviderById(event.providerId).name;
+    // Without a connection, `syncing` is a sign-in that waits.
+    if (_isActiveProvider(event.providerId) && state.isDriveConnected) {
+      _safeEmit(emit, state.copyWith(syncStatus: DatabaseSyncStatus.syncing));
     }
     try {
       await databaseSyncRepository.disconnect(providerId: event.providerId);
-      if (!_isActiveProvider(event.providerId)) return;
+      if (_isActiveProvider(event.providerId)) {
+        // The vault keeps its mapping, and is still linked.
+        await _refreshSyncState(emit);
+      }
+      final disconnected = state.copyWith(infoMessage: '$name disconnected.');
       _safeEmit(
         emit,
-        state.copyWith(
-          isDriveConnected: false,
-          isDriveLinked: false,
-          linkedRemoteFileName: null,
-          syncStatus: DatabaseSyncStatus.disconnected,
-          infoMessage: 'Google Drive disconnected.',
-          clearSyncError: true,
-          clearSyncConflict: true,
-        ),
+        _isActiveProvider(event.providerId)
+            ? disconnected.copyWith(
+                syncStatus: DatabaseSyncStatus.disconnected,
+                driveReconnectRequired: false,
+                clearSyncConflict: true,
+              )
+            : disconnected,
       );
     } catch (e, st) {
       logError('Cloud storage disconnect failed.', e, st);
-      if (!_isActiveProvider(event.providerId)) return;
+      final message = 'Unable to disconnect $name.';
       _safeEmit(
         emit,
-        state.copyWith(
-          syncStatus: DatabaseSyncStatus.error,
-          syncError: 'Unable to disconnect Google Drive.',
-        ),
+        _isActiveProvider(event.providerId)
+            ? state.copyWith(
+                syncStatus: DatabaseSyncStatus.error,
+                syncError: message,
+              )
+            : state.copyWith(errorMessage: message),
       );
     }
   }

@@ -254,6 +254,9 @@ class _FakeVaultKdbxService implements VaultKdbxService {
 
 class _FakeDatabaseSyncRepository implements DatabaseSyncRepository {
   @override
+  Set<String> get availableProviderIds => const {'google_drive'};
+
+  @override
   Future<bool> isConnected({required String providerId}) async => false;
 
   @override
