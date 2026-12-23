@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "providerId": "dropbox",
+  "subject": "single_file",
+  "observedAtUtc": "2026-12-22T18:14:43Z",
+  "result": "present",
+  "probeSummary": "Uploads of a generated multi-block vault, read while half sent and after the connection was dropped. Checks: multi-block content hash matches: pass; with half of the body sent, a concurrent read finds only the old vault: pass; after dropping the connection with half of the body sent, the old vault stays the only file, unchanged and openable: pass; with all but the last byte sent, a concurrent read finds only the old vault: pass; after dropping the connection with all but the last byte sent, the old vault stays the only file, unchanged and openable: pass; an interrupted create leaves no partial file: pass.",
+  "counterProbes": [
+    "the same upload, paused at half and then completed, is accepted and replaces the old vault with an openable new one, so the interrupted requests were valid: pass"
+  ],
+  "sanitized": true
+}

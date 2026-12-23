@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "providerId": "dropbox",
+  "subject": "conditionalWrite",
+  "observedAtUtc": "2026-12-22T18:14:43Z",
+  "result": "present",
+  "probeSummary": "Updates carrying an old revision, or the revision of a deleted file, with strict conflict detection. Checks: update with a stale revision is refused with HTTP 409 (path conflict file): pass; update of the deleted file by file id is refused with HTTP 409 (path conflict file): pass; update of the deleted file by path is refused with HTTP 409 (path conflict file): pass.",
+  "counterProbes": [
+    "after the stale update bytes and revision are unchanged and no conflicted copy exists: pass",
+    "the same update with the current revision is accepted and its bytes land: pass",
+    "the deleted file is really absent before the next update: pass",
+    "the update by file id did not recreate the deleted file: pass",
+    "the update by path did not recreate the deleted file: pass",
+    "a create at the deleted name is accepted, so the location was writable: pass"
+  ],
+  "sanitized": true
+}

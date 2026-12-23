@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "providerId": "dropbox",
+  "subject": "base_operations",
+  "observedAtUtc": "2026-12-22T18:14:43Z",
+  "result": "present",
+  "probeSummary": "Create, read, update and refusal to create over an existing name, with generated vaults. Checks: create returns the locally computed content hash: pass; metadata read by file id matches the create: pass; downloaded bytes match and open: pass; update addressed by file id is accepted: pass; update keeps the file id and changes the revision: pass; create on an existing name is refused with HTTP 409 (path conflict file): pass.",
+  "counterProbes": [
+    "after the update the new bytes are read back from the only file: pass",
+    "after the refused create the old bytes are unchanged and no second file exists: pass",
+    "the same create on a free name is accepted, so the request was valid: pass"
+  ],
+  "sanitized": true
+}
