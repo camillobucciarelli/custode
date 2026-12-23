@@ -43,13 +43,14 @@
 </dl>
 
 <h2>Se compare un conflitto</h2>
-<p>Succede quando lo stesso archivio è stato modificato su due dispositivi prima di sincronizzare. Custode non sceglie al posto tuo: mostra <span class="chip">Both versions changed</span> e ti chiede cosa tenere. Dropbox rifiuta inoltre un salvataggio basato su una versione vecchia del file: Custode controlla allora la versione nuova e, se sono cambiate entrambe, chiede a te. Google Drive non lo rifiuta: se due dispositivi salvano nello stesso momento, un salvataggio può sostituire l’altro finché il dispositivo che l’ha fatto non si connette di nuovo.</p>
+<p>Succede quando lo stesso archivio è stato modificato su due dispositivi prima di sincronizzare. Custode non sceglie al posto tuo: mostra <span class="chip">Both versions changed</span> e ti chiede cosa tenere. Dropbox rifiuta inoltre un salvataggio basato su una versione vecchia del file: Custode controlla allora la versione nuova e, se sono cambiate entrambe, chiede a te. Google Drive non lo rifiuta: se due dispositivi salvano nello stesso momento, un salvataggio può sostituire l’altro. Le modifiche sostituite restano allora nella copia di sicurezza che Custode tiene sul dispositivo che le ha fatte, ed eventualmente nelle revisioni del file che Drive conserva.</p>
 <dl class="facts">
 <div><dt>Keep local</dt><dd>Tiene la versione di questo dispositivo e la carica su Drive o Dropbox.</dd></div>
 <div><dt>Use remote</dt><dd>Sostituisce il file locale con quello su Drive o Dropbox, dopo averne salvato una copia.</dd></div>
 <div><dt>Review field by field</dt><dd>Apre il confronto tra le due versioni, per decidere campo per campo.</dd></div>
 <div><dt>Cancel</dt><dd>Non cambia niente: puoi controllare con calma e riprovare.</dd></div>
 </dl>
+<p>Per recuperare le modifiche sostituite su Google Drive, da un computer, cerca la copia accanto al file dell’archivio: ha lo stesso nome seguito da un numero e da <code>.bak</code>. Duplicala e dai al duplicato un nome che finisce in <code>.kdbx</code>. Nell’elenco <span class="chip">Databases</span>, apri il duplicato con il pulsante +, <span class="chip">Open a database</span> e <span class="chip">This device</span>. Se Custode dice <span class="chip">This database is already here</span>, scegli <span class="chip">Keep both</span>. Poi riporta a mano le modifiche mancanti nell’archivio sincronizzato. Sul telefono la copia è nello spazio riservato all’app, e Custode non ha una schermata per aprirla.</p>
 
 <div class="callout callout-warn">
 <p><strong>Cosa vedono Google o Dropbox.</strong> Il file cifrato e il suo nome. La password principale non lascia il dispositivo e il contenuto dell’archivio viaggia soltanto cifrato.</p>

@@ -43,13 +43,14 @@
 </dl>
 
 <h2>If a conflict appears</h2>
-<p>It happens when the same vault was changed on two devices before syncing. Custode does not choose for you: it shows <span class="chip">Both versions changed</span> and asks what to keep. Dropbox also refuses a save based on an old version of the file: Custode then checks the new version and, if both changed, asks you. Google Drive does not refuse it: if two devices save at the same moment, one save can replace the other until the device that made it connects again.</p>
+<p>It happens when the same vault was changed on two devices before syncing. Custode does not choose for you: it shows <span class="chip">Both versions changed</span> and asks what to keep. Dropbox also refuses a save based on an old version of the file: Custode then checks the new version and, if both changed, asks you. Google Drive does not refuse it: if two devices save at the same moment, one save can replace the other. The replaced changes then remain in the backup that Custode keeps on the device that made them, and possibly in the revisions Drive keeps of the file.</p>
 <dl class="facts">
 <div><dt>Keep local</dt><dd>Keeps the version on this device and uploads it to Drive or Dropbox.</dd></div>
 <div><dt>Use remote</dt><dd>Replaces the local file with the one on Drive or Dropbox, after saving a copy of it.</dd></div>
 <div><dt>Review field by field</dt><dd>Opens the comparison of the two versions, to decide field by field.</dd></div>
 <div><dt>Cancel</dt><dd>Changes nothing: you can check calmly and try again.</dd></div>
 </dl>
+<p>To get back changes replaced on Google Drive, on a computer, find the backup next to the vault file: it has the same name followed by a number and <code>.bak</code>. Make a copy of it and give the copy a name that ends in <code>.kdbx</code>. In the <span class="chip">Databases</span> list, open the copy with the + button, <span class="chip">Open a database</span> and <span class="chip">This device</span>. If Custode says <span class="chip">This database is already here</span>, choose <span class="chip">Keep both</span>. Then copy the missing changes into the synced vault by hand. On a phone the backup is in the app’s own storage, and Custode has no screen to open it.</p>
 
 <div class="callout callout-warn">
 <p><strong>What Google or Dropbox sees.</strong> The encrypted file and its name. The master password does not leave the device and the content of the vault travels only encrypted.</p>
