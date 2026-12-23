@@ -45,13 +45,13 @@ replacement through `VaultKdbxService`, but never add a database-path mutation
 that bypasses shared protections. Never log vault secrets or replace the single
 externally openable `.kdbx` with an application-specific format.
 
-Cloud sync currently ships only Google Drive. [Spec 010](specs/010-multi-cloud-storage/spec.md)
-plans one provider-neutral storage port, with `DatabaseSyncRepository` remaining
-the application-facing boundary and a Google data adapter as the sole initial
-implementation. Under that planned abstraction, remote identity is always
-`(providerId, remoteFileId)`. The abstraction is not yet current code. Do not add
-a second provider, provider registry/picker or simultaneous remotes outside that
-spec.
+Cloud sync supports Google Drive and Dropbox behind one provider-neutral port,
+`CloudStorageProvider`. `DatabaseSyncRepository` is the application-facing
+boundary, and remote identity is always `(providerId, remoteFileId)`. Dropbox is
+present only in builds with `DROPBOX_APP_KEY` (see
+`.env.dart.define.example.json`). Do not add a third provider, a provider
+registry or simultaneous remotes for one database without an approved spec; see
+[Spec 010](specs/010-multi-cloud-storage/spec.md) and issue #296.
 
 Autofill spans Flutter and native/runtime integration:
 

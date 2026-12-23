@@ -3,18 +3,18 @@
 
 <div class="callout">
 <p><strong>Prima di iniziare</strong></p>
-<p>Custode deve essere <a href="@guide:install">installata</a>. Per aprire un archivio esistente ti servono il suo file <code>.kdbx</code> sul dispositivo e la sua password principale o il suo file chiave.</p>
+<p>Custode deve essere <a href="@guide:install">installata</a>. Per aprire un archivio esistente ti servono il suo file <code>.kdbx</code>, sul dispositivo o su Google Drive o Dropbox, e la sua password principale o il suo file chiave.</p>
 </div>
 
 <h2>Creare un archivio nuovo</h2>
-<p>Al primo avvio la schermata di benvenuto mostra <span class="chip">Create new database</span>. Se hai già un archivio, la stessa azione è nell’elenco <span class="chip">Databases</span>, tra le opzioni per aggiungerne uno.</p>
+<p>Al primo avvio la schermata di benvenuto mostra <span class="chip">Create new database</span>. Se hai già un archivio, la stessa azione è nell’elenco <span class="chip">Databases</span>, dietro il pulsante +.</p>
 <ol class="steps">
-<li><p>Dai un nome al file</p><p>Sotto <span class="chip">Name your database</span> (<span class="chip">Step 1 of 2</span>) scrivi il nome in <span class="chip">Database file name</span>. I caratteri <code>\ / : * ? " &lt; &gt; |</code> non sono ammessi. Poi scegli <span class="chip">Continue</span>.</p></li>
-<li><p>Scegli come proteggerlo</p><p>Sotto <span class="chip">Choose your credentials</span> (<span class="chip">Step 2 of 2</span>) puoi usare una password principale, un file chiave o entrambi. Ne serve almeno uno: finché non lo imposti, la schermata te lo dice e <span class="chip">Create</span> resta disattivato.</p></li>
-<li><p>Imposta una password principale</p><p>Scrivila in <span class="chip">Master Password (optional)</span>. Un indicatore di robustezza mostra <span class="chip">Weak</span>, <span class="chip">Fair</span>, <span class="chip">Good</span> o <span class="chip">Strong</span>, e un secondo campo, <span class="chip">Confirm Password</span>, ti chiede di scriverla di nuovo.</p></li>
-<li><p>Aggiungi un file chiave, se vuoi</p><p>Sotto <span class="chip">Key File</span> scegli un’opzione: <span class="chip">No key file</span>, <span class="chip">Select an existing file</span> per usare un file che hai già, oppure <span class="chip">Generate automatically</span> per farne creare uno a Custode.</p></li>
-<li><p>Decidi sulla biometria</p><p>L’interruttore <span class="chip">Enable biometric protection</span> è spento di default. Accendilo se vuoi sbloccare con impronta o volto. Richiede una password principale: senza, Custode ti chiede di impostarne una o di spegnere l’interruttore. Altro in <a href="@guide:unlock-biometrics-key-file">Sbloccare con biometria o file chiave</a>.</p></li>
-<li><p>Crea l’archivio</p><p>Scegli <span class="chip">Create</span>. Custode mostra poi la schermata di sblocco del nuovo archivio: inserisci le tue credenziali per aprirlo.</p></li>
+<li><p>Scegli il posto e il nome</p><p>Sotto <span class="chip">Name and place</span> (<span class="chip">Step 1 of 2</span>) scegli dove sta l’archivio: <span class="chip">This device</span>, <span class="chip">Google Drive</span> o <span class="chip">Dropbox</span>. Con un servizio cloud, prima accedi: Custode crea l’archivio su questo dispositivo e carica il file cifrato. Poi scrivi il nome in <span class="chip">Database name</span>. I caratteri <code>\ / : * ? " &lt; &gt; |</code> non sono ammessi. Scegli <span class="chip">Continue</span>.</p></li>
+<li><p>Scegli come proteggerlo</p><p>Sotto <span class="chip">Protect it</span> (<span class="chip">Step 2 of 2</span>) puoi usare una password principale, un file chiave o entrambi. Ne serve almeno uno: finché non lo imposti, la schermata te lo dice e <span class="chip">Create database</span> resta disattivato.</p></li>
+<li><p>Imposta una password principale</p><p>Scrivila in <span class="chip">Master password</span>. Un indicatore di robustezza mostra <span class="chip">Weak</span>, <span class="chip">Fair</span>, <span class="chip">Good</span> o <span class="chip">Strong</span>, e un secondo campo, <span class="chip">Confirm password</span>, ti chiede di scriverla di nuovo.</p></li>
+<li><p>Aggiungi un file chiave, se vuoi</p><p>Scegli <span class="chip">Add a key file</span>, poi <span class="chip">Choose a file</span> per usare un file che hai già, oppure <span class="chip">Generate a new key file</span> per farne creare uno a Custode.</p></li>
+<li><p>Decidi sulla biometria</p><p>L’interruttore <span class="chip">Unlock with biometrics</span> è spento di default. Accendilo se vuoi sbloccare con impronta o volto. Richiede una password principale: senza, Custode ti chiede di impostarne una o di spegnere l’interruttore. Altro in <a href="@guide:unlock-biometrics-key-file">Sbloccare con biometria o file chiave</a>.</p></li>
+<li><p>Crea l’archivio</p><p>Scegli <span class="chip">Create database</span>. Il nuovo archivio si apre subito.</p></li>
 </ol>
 
 <figure class="shot">
@@ -28,16 +28,15 @@
 
 <h2>Aprire un archivio che hai già</h2>
 <ol class="steps">
-<li><p>Scegli <span class="chip">Open existing database</span></p><p>Si trova nella schermata di benvenuto o nell’elenco <span class="chip">Databases</span>. Il selettore di file mostra solo i file <code>.kdbx</code>: scegli il tuo.</p></li>
-<li><p>Sbloccalo</p><p>Custode tiene una sua copia del file nello spazio dell’app e apre la schermata di sblocco. Inserisci la password principale, oppure scegli <span class="chip">Use a key file</span> se l’archivio ne ha uno.</p></li>
+<li><p>Scegli <span class="chip">Open a database</span></p><p>Si trova nella schermata di benvenuto o dietro il pulsante + dell’elenco <span class="chip">Databases</span>. Sotto <span class="chip">Where is your database?</span> scegli <span class="chip">This device</span>. Il selettore di file mostra solo i file <code>.kdbx</code>: scegli il tuo.</p></li>
+<li><p>Sbloccalo</p><p>Custode tiene una sua copia del file nello spazio dell’app e apre la schermata di sblocco. Inserisci la password principale, e scegli <span class="chip">Add a key file</span> se l’archivio ne ha uno.</p></li>
 </ol>
 <p>Alcuni messaggi che potresti vedere:</p>
 <dl class="facts">
-<div><dt>Replace existing database?</dt><dd>Nell’app c’è già un database con quel nome. <span class="chip">Replace</span> lo sovrascrive con il file scelto, altrimenti annulla.</dd></div>
-<div><dt>Duplicate database detected</dt><dd>Hai scelto un file che corrisponde a uno già presente nell’app. Scegli <span class="chip">Keep both</span> per salvarlo come altro database, <span class="chip">Replace existing</span> per fare una copia di sicurezza e sostituire quello vecchio, oppure <span class="chip">Use existing</span> per aprire quello che hai.</dd></div>
+<div><dt>This database is already here</dt><dd>Hai scelto un file che corrisponde a uno già presente nell’app, per contenuto, origine o nome. Scegli <span class="chip">Open the existing one</span> per aprirlo senza importare niente, <span class="chip">Keep both</span> per aggiungerlo come altro database oppure, quando è disponibile, <span class="chip">Replace existing</span> per fare una copia di sicurezza e sostituire quello vecchio.</dd></div>
 <div><dt>Invalid database file</dt><dd>Il file non è un database Custode valido. Controlla di aver scelto il <code>.kdbx</code> giusto.</dd></div>
 <div><dt>Database file is corrupted</dt><dd>Il file non si può leggere e potrebbe essere danneggiato. Prova con una copia di sicurezza.</dd></div>
 </dl>
 
-<h2>Un archivio su Google Drive</h2>
-<p>Se l’archivio è su Google Drive, scegli invece <span class="chip">Open from Google Drive</span>, accedi e scegli il file. Custode ti propone poi di richiedere l’autenticazione biometrica per quell’archivio. Per tenerlo allineato tra i dispositivi, vedi <a href="@guide:google-drive-sync">Sincronizzare con Google Drive</a>.</p>
+<h2>Un archivio su Google Drive o Dropbox</h2>
+<p>Se l’archivio è su Google Drive o Dropbox, scegli <span class="chip">Google Drive</span> o <span class="chip">Dropbox</span> sotto <span class="chip">Where is your database?</span>, accedi e scegli il file. Con Dropbox, Custode vede soltanto i file nella propria cartella: sposta prima lì l’archivio. Custode collega l’archivio a quel file. Per tenerlo allineato tra i dispositivi, vedi <a href="@guide:google-drive-sync">Sincronizzare con Google Drive o Dropbox</a>.</p>

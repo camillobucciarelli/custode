@@ -38,9 +38,9 @@ Features
 - Password generator and entry editor with custom fields, including protected
   fields.
 - Password history: see earlier values of an entry.
-- Optional Google Drive sync: keep your vault in step across devices. Only the
-  encrypted .kdbx file is uploaded, to your own Google Drive, and sync is off
-  until you turn it on. Conflicts between devices are resolved field by field.
+- Optional sync with Google Drive or Dropbox: keep your vault in step across
+  devices. Only the encrypted .kdbx file is uploaded, to your own Google Drive
+  or Dropbox, and sync is off until you turn it on. Conflicts between devices are resolved field by field.
 - Optional update check, off by default; not available in Google Play installs (disabled and hidden when the installer is Google Play).
 - Also available for iOS, macOS, Windows, Linux and as a desktop browser
   autofill extension.
@@ -88,9 +88,9 @@ Funzioni
 - Generatore di password ed editor delle voci con campi personalizzati, anche
   protetti.
 - Cronologia delle password: consulta i valori precedenti di una voce.
-- Sincronizzazione opzionale con Google Drive: tieni la cassaforte allineata tra
-  i dispositivi. Viene caricato solo il file .kdbx cifrato, sul tuo Google Drive,
-  e la sincronizzazione resta spenta finché non la attivi. I conflitti tra
+- Sincronizzazione opzionale con Google Drive o Dropbox: tieni la cassaforte
+  allineata tra i dispositivi. Viene caricato solo il file .kdbx cifrato, sul tuo
+  Google Drive o Dropbox, e la sincronizzazione resta spenta finché non la attivi. I conflitti tra
   dispositivi si risolvono campo per campo.
 - Controllo aggiornamenti opzionale, disattivato per impostazione predefinita.
 - Disponibile anche per iOS, macOS, Windows, Linux e come estensione per
@@ -116,18 +116,18 @@ Derived from PRIVACY.md and the code. Review every row before submitting.
 
 | Question | Answer | Basis |
 |---|---|---|
-| Does the app collect or share user data? | Yes, see below (the Drive upload is the only item) | Optional Drive sync |
-| Data encrypted in transit | Yes | HTTPS only (Google APIs, update check) |
-| Can users request data deletion? | Yes, the user deletes the file and the Drive copy; the developer holds no data | PRIVACY.md, Your rights |
+| Does the app collect or share user data? | Yes, see below (the Drive or Dropbox upload is the only item) | Optional cloud sync |
+| Data encrypted in transit | Yes | HTTPS only (Google and Dropbox APIs, update check) |
+| Can users request data deletion? | Yes, the user deletes the file and the Drive or Dropbox copy; the developer holds no data | PRIVACY.md, Your rights |
 | Analytics, advertising, crash reporting | None | PRIVACY.md |
 | Account required | No | PRIVACY.md |
 
 Data types:
 
 - Files and docs: the encrypted .kdbx vault is uploaded to the user's own Google
-  Drive, only when the user turns on sync. Purpose: app functionality. Optional.
+  Drive or Dropbox, only when the user turns on sync. Purpose: app functionality. Optional.
   The developer never receives it. Whether Play treats a user-initiated upload
-  to the user's own Drive as "collected" or "shared" is a Console judgment call;
+  to the user's own Drive or Dropbox as "collected" or "shared" is a Console judgment call;
   review it against the current Data safety help text before answering.
 - Device or other IDs, location, contacts, messages, photos, audio, health,
   financial info, web history: not collected.
