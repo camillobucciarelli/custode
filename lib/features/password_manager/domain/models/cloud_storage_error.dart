@@ -13,6 +13,7 @@ enum CloudStorageErrorCode {
   unsupportedProvider,
   notFound,
   conflict,
+  fileTooLarge,
   rateLimited,
   timeout,
   networkUnavailable,
@@ -37,6 +38,7 @@ final class CloudStorageException implements Exception {
       'cloud_storage.unsupported_provider',
     CloudStorageErrorCode.notFound => 'cloud_storage.not_found',
     CloudStorageErrorCode.conflict => 'cloud_storage.conflict',
+    CloudStorageErrorCode.fileTooLarge => 'cloud_storage.file_too_large',
     CloudStorageErrorCode.rateLimited => 'cloud_storage.rate_limited',
     CloudStorageErrorCode.timeout => 'cloud_storage.timeout',
     CloudStorageErrorCode.networkUnavailable =>
@@ -59,6 +61,8 @@ final class CloudStorageException implements Exception {
     CloudStorageErrorCode.notFound => 'Remote file was not found.',
     CloudStorageErrorCode.conflict =>
       'Remote file changed before the operation completed.',
+    CloudStorageErrorCode.fileTooLarge =>
+      'The vault is too large for this cloud storage.',
     CloudStorageErrorCode.rateLimited =>
       'Cloud storage is temporarily busy. Try again later.',
     CloudStorageErrorCode.timeout => 'Cloud storage request timed out.',

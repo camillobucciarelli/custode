@@ -15,7 +15,7 @@ import '../../domain/repositories/cloud_storage_provider.dart';
 import 'drive_auth_service.dart';
 import 'google_drive_api_service.dart';
 
-/// spec 010 — the sole `CloudStorageProvider` implementation. Composes the
+/// spec 010 — the Google `CloudStorageProvider`. Composes the
 /// existing data-private Google services and is the trust boundary: every
 /// call runs inside [_guard], so nothing but a `CloudStorageException` leaves
 /// this class. OAuth, scopes, token refresh and query syntax stay inside

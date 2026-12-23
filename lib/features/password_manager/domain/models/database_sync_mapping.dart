@@ -7,6 +7,9 @@ import 'package:equatable/equatable.dart';
 /// OAuth client id, and Google rebranding must not change it.
 const googleDriveProviderId = 'google_drive';
 
+/// The same kind of id for Dropbox (issue #296).
+const dropboxProviderId = 'dropbox';
+
 /// spec 010 decode rule 6: a persisted mapping whose required identity is
 /// missing or malformed. Deliberately carries nothing from the entry — no
 /// path, id or provider — so it can be surfaced and logged as-is.
