@@ -304,10 +304,12 @@ void main() {
 
     test('keepLocal -> upload local, remote baseline follows upload', () async {
       final seed = await seedConflict();
+      final shown = await orchestrator.syncNow(seed.localFile.path);
 
       final result = await orchestrator.syncNow(
         seed.localFile.path,
         resolution: SyncConflictResolution.keepLocal,
+        shownConflict: (shown as SyncNowConflict).conflict,
       );
 
       expect(result, isA<SyncNowSuccess>());
@@ -343,6 +345,115 @@ void main() {
         expect(updated.lastError, isNull);
       },
     );
+  });
+
+  // The user decides on the remote version the conflict sheet showed. If the
+  // remote moved on since, keeping local would overwrite an unseen version.
+  group('keepLocal only replaces the remote version the user was shown', () {
+    final localBytes = Uint8List.fromList([4, 5, 6]);
+    final shownRemote = Uint8List.fromList([7, 8, 9]);
+    final unseenRemote = Uint8List.fromList([10, 11, 12]);
+    const remoteFileId = 'remote-race';
+
+    Future<File> seed({required String? baseline}) async {
+      final localFile = await _createTempDatabase(localBytes);
+      addTearDown(() => localFile.parent.delete(recursive: true));
+      await metadata.upsertMapping(
+        localFile.path,
+        DatabaseSyncMapping(
+          databasePath: localFile.path,
+          providerId: 'google_drive',
+          remoteFileId: remoteFileId,
+          remoteFileName: 'vault.kdbx',
+          lastSyncedLocalChecksum: baseline,
+          lastSyncedRemoteChecksum: baseline,
+        ),
+      );
+      return localFile;
+    }
+
+    void setRemote(Uint8List bytes) => provider.setFile(
+      id: remoteFileId,
+      name: 'vault.kdbx',
+      bytes: bytes,
+      md5Checksum: md5.convert(bytes).toString(),
+    );
+
+    for (final (branch, baseline) in [
+      ('first sync without baseline', null),
+      ('both sides changed', 'old-checksum'),
+    ]) {
+      test('$branch: remote changed after the conflict -> new conflict, '
+          'nothing written; keeping local on that one uploads', () async {
+        final localFile = await seed(baseline: baseline);
+        setRemote(shownRemote);
+        final before = await metadata.getMapping(localFile.path);
+        final shown = await orchestrator.syncNow(localFile.path);
+        expect(shown, isA<SyncNowConflict>());
+
+        setRemote(unseenRemote);
+        final result = await orchestrator.syncNow(
+          localFile.path,
+          resolution: SyncConflictResolution.keepLocal,
+          shownConflict: (shown as SyncNowConflict).conflict,
+        );
+
+        expect(provider.updateCalls, 0, reason: 'unseen remote overwritten');
+        expect(result, isA<SyncNowConflict>());
+        expect(
+          (result as SyncNowConflict).conflict.remoteChecksum,
+          md5.convert(unseenRemote).toString(),
+        );
+        expect(await provider.downloadFile(remoteFileId), unseenRemote);
+        expect(await localFile.readAsBytes(), localBytes);
+        expect(await metadata.getMapping(localFile.path), before);
+
+        final second = await orchestrator.syncNow(
+          localFile.path,
+          resolution: SyncConflictResolution.keepLocal,
+          shownConflict: result.conflict,
+        );
+        expect(second, isA<SyncNowSuccess>());
+        expect(provider.updateCalls, 1);
+        expect(await provider.downloadFile(remoteFileId), localBytes);
+        final updated = (await metadata.getMapping(localFile.path))!;
+        final localSum = md5.convert(localBytes).toString();
+        expect(updated.lastSyncedLocalChecksum, localSum);
+        expect(updated.lastSyncedRemoteChecksum, localSum);
+      });
+
+      test('$branch: no shown conflict, or one about another remote file -> '
+          'conflict, no upload', () async {
+        final localFile = await seed(baseline: baseline);
+        setRemote(shownRemote);
+        final before = await metadata.getMapping(localFile.path);
+        final shownSum = md5.convert(shownRemote).toString();
+
+        for (final shownConflict in [
+          null,
+          SyncConflict(
+            databasePath: localFile.path,
+            remoteFileId: 'another-remote',
+            remoteFileName: 'vault.kdbx',
+            localChecksum: md5.convert(localBytes).toString(),
+            remoteChecksum: shownSum,
+          ),
+        ]) {
+          final result = await orchestrator.syncNow(
+            localFile.path,
+            resolution: SyncConflictResolution.keepLocal,
+            shownConflict: shownConflict,
+          );
+
+          expect(result, isA<SyncNowConflict>());
+          expect((result as SyncNowConflict).conflict.remoteChecksum, shownSum);
+        }
+        expect(provider.updateCalls, 0);
+        expect(await provider.downloadFile(remoteFileId), shownRemote);
+        expect(await localFile.readAsBytes(), localBytes);
+        expect(await metadata.getMapping(localFile.path), before);
+      });
+    }
   });
 
   test(

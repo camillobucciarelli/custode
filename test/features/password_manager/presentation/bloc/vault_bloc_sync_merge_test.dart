@@ -392,6 +392,7 @@ class _FakeSyncRepo implements DatabaseSyncRepository {
   Future<SyncNowResult> syncNow(
     String path, {
     SyncConflictResolution? resolution,
+    SyncConflict? shownConflict,
   }) async {
     log.add('syncNow');
     return syncResult;

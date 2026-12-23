@@ -10,6 +10,8 @@ import 'package:password_manager/core/theme/app_theme.dart';
 import 'package:password_manager/core/widgets/kv_list_row.dart';
 import 'package:password_manager/features/password_manager/domain/models/database_sync_mapping.dart';
 import 'package:password_manager/features/password_manager/domain/models/database_sync_status.dart';
+import 'package:password_manager/features/password_manager/domain/models/sync_conflict.dart';
+import 'package:password_manager/features/password_manager/domain/repositories/database_sync_repository.dart';
 import 'package:password_manager/features/password_manager/presentation/widgets/sync/sync_status_hero.dart';
 
 import '../../coordinators/fake_database_ports.dart';
@@ -22,6 +24,32 @@ Widget _wrap(Widget child) {
       body: Padding(padding: const EdgeInsets.all(20), child: child),
     ),
   );
+}
+
+/// Reports a new remote checksum on every round, as if another device kept
+/// writing, and records what each round was asked to resolve.
+class _MovingRemoteSyncRepository extends FakeDatabaseSyncRepository {
+  final rounds =
+      <({SyncConflictResolution? resolution, SyncConflict? shownConflict})>[];
+  final returned = <SyncConflict>[];
+
+  @override
+  Future<SyncNowResult> syncNow(
+    String databasePath, {
+    SyncConflictResolution? resolution,
+    SyncConflict? shownConflict,
+  }) async {
+    rounds.add((resolution: resolution, shownConflict: shownConflict));
+    final conflict = SyncConflict(
+      databasePath: databasePath,
+      remoteFileId: 'file-123',
+      remoteFileName: 'Personal.kdbx',
+      localChecksum: 'local',
+      remoteChecksum: 'remote-${rounds.length}',
+    );
+    returned.add(conflict);
+    return SyncNowConflict(conflict);
+  }
 }
 
 void main() {
@@ -84,6 +112,47 @@ void main() {
         expect(find.byType(SnackBar), findsNothing);
       });
     }
+  });
+
+  testWidgets('Keep local sends the displayed conflict, and a newer conflict '
+      'reopens the sheet', (tester) async {
+    addTearDown(resetVaultShellTestDi);
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final repo = _MovingRemoteSyncRepository()
+      ..connected = true
+      ..mappings[kTestDatabasePath] = const DatabaseSyncMapping(
+        databasePath: kTestDatabasePath,
+        providerId: 'google_drive',
+        remoteFileId: 'file-123',
+        remoteFileName: 'Personal.kdbx',
+        autoSyncEnabled: false,
+      );
+    await tester.pumpWidget(
+      await pumpableVaultShell(databaseSyncRepository: repo),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Sync'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Sync now'));
+    await tester.pumpAndSettle();
+    expect(find.text('Keep local'), findsOneWidget);
+    expect(repo.rounds, hasLength(1));
+
+    await tester.tap(find.text('Keep local'));
+    await tester.pumpAndSettle();
+
+    expect(repo.rounds, hasLength(2));
+    expect(repo.rounds.last.resolution, SyncConflictResolution.keepLocal);
+    expect(repo.rounds.last.shownConflict, same(repo.returned.first));
+    expect(find.text('Keep local'), findsOneWidget);
+
+    // The reopened sheet carries the newer conflict, not the first one.
+    await tester.tap(find.text('Keep local'));
+    await tester.pumpAndSettle();
+    expect(repo.rounds.last.shownConflict, same(repo.returned[1]));
   });
 
   group(

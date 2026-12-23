@@ -15,14 +15,26 @@ const _conflict = SyncConflict(
 
 class _RecordingSyncRepository extends FakeDatabaseSyncRepository {
   SyncNowResult result = const SyncNowSuccess();
-  final calls = <({String path, SyncConflictResolution? resolution})>[];
+  final calls =
+      <
+        ({
+          String path,
+          SyncConflictResolution? resolution,
+          SyncConflict? shownConflict,
+        })
+      >[];
 
   @override
   Future<SyncNowResult> syncNow(
     String databasePath, {
     SyncConflictResolution? resolution,
+    SyncConflict? shownConflict,
   }) async {
-    calls.add((path: databasePath, resolution: resolution));
+    calls.add((
+      path: databasePath,
+      resolution: resolution,
+      shownConflict: shownConflict,
+    ));
     return result;
   }
 }
@@ -51,16 +63,21 @@ void main() {
     expect(repository.calls.single.path, '/db.kdbx');
   });
 
-  test('resolution is forwarded to the repository', () async {
-    final result = await useCase(
-      '/db.kdbx',
-      resolution: SyncConflictResolution.keepLocal,
-    );
+  test(
+    'resolution and shown conflict are forwarded to the repository',
+    () async {
+      final result = await useCase(
+        '/db.kdbx',
+        resolution: SyncConflictResolution.keepLocal,
+        shownConflict: _conflict,
+      );
 
-    expect(result, isA<SyncNowSuccess>());
-    expect(repository.calls.single, (
-      path: '/db.kdbx',
-      resolution: SyncConflictResolution.keepLocal,
-    ));
-  });
+      expect(result, isA<SyncNowSuccess>());
+      expect(repository.calls.single, (
+        path: '/db.kdbx',
+        resolution: SyncConflictResolution.keepLocal,
+        shownConflict: _conflict,
+      ));
+    },
+  );
 }
