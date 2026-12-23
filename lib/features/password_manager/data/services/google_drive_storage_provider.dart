@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 import 'package:loggy/loggy.dart';
 
@@ -32,6 +33,10 @@ class GoogleDriveStorageProvider implements CloudStorageProvider {
 
   @override
   String get providerId => id;
+
+  /// MD5 in lowercase hex, as Drive reports it in `md5Checksum`.
+  @override
+  String checksumOf(Uint8List bytes) => md5.convert(bytes).toString();
 
   @override
   Future<bool> isConnected() => _guard(_auth.isConnected);

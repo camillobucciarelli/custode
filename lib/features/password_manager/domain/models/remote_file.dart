@@ -5,9 +5,9 @@ import 'package:equatable/equatable.dart';
 /// collide across providers, so callers never compare [id] alone.
 ///
 /// [name] is display/fallback-create data, never identity.
-/// [contentChecksum] is comparable to the local MD5 baseline when present;
-/// a provider that cannot supply it returns `null` and the orchestrator
-/// falls back to downloading and hashing the bytes.
+/// [contentChecksum] is opaque and comparable only to the same provider's
+/// `CloudStorageProvider.checksumOf`; a provider that cannot supply it returns
+/// `null` and sync falls back to downloading and hashing the bytes.
 class RemoteFile extends Equatable {
   const RemoteFile({
     required this.providerId,

@@ -69,6 +69,13 @@ void main() {
   }
 
   group('identity and models', () {
+    test('checksumOf is the MD5 stored in existing baselines', () {
+      expect(
+        provider((_) => json({})).checksumOf(utf8.encode('abc')),
+        '900150983cd24fb0d6963f7d28e17f72',
+      );
+    });
+
     test('providerId is the stable persisted constant', () {
       expect(provider((_) => json({})).providerId, 'google_drive');
       expect(GoogleDriveStorageProvider.id, 'google_drive');

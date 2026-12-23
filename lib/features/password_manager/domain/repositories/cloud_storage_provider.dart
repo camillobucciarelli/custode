@@ -19,6 +19,10 @@ abstract class CloudStorageProvider {
   /// Stable persisted machine id (`google_drive`), never a label or type.
   String get providerId;
 
+  /// Checksum of local [bytes] in the same algorithm and format as this
+  /// provider's [RemoteFile.contentChecksum], so the two compare as strings.
+  String checksumOf(Uint8List bytes);
+
   Future<bool> isConnected();
   Future<void> connect();
   Future<void> disconnect();

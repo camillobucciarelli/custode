@@ -173,6 +173,9 @@ class _GatedProvider implements CloudStorageProvider {
   String get providerId => 'google_drive';
 
   @override
+  String checksumOf(Uint8List bytes) => md5.convert(bytes).toString();
+
+  @override
   Future<RemoteFile> getFileMetadata(String remoteFileId) async =>
       metadataResult!;
 

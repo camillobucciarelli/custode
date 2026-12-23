@@ -181,7 +181,7 @@ void main() {
       id: remoteFileId,
       name: 'vault.kdbx',
       bytes: remoteBytes,
-      md5Checksum: md5.convert(remoteBytes).toString(),
+      md5Checksum: provider.hash(remoteBytes),
     );
     return (localFile: localFile, remoteFileId: remoteFileId);
   }
@@ -787,6 +787,150 @@ void main() {
     }
   });
 
+  group('spec 026 T005 upload outcomes', () {
+    final oldBytes = Uint8List.fromList([1, 2, 3]);
+    final newLocal = Uint8List.fromList([4, 5, 6]);
+    final oldSum = md5.convert(oldBytes).toString();
+    final localSum = md5.convert(newLocal).toString();
+
+    Future<({File localFile, String remoteFileId})> seedLocalEdit() =>
+        seedBaseline(
+          localBytes: newLocal,
+          remoteBytes: oldBytes,
+          previousLocalChecksum: oldSum,
+          previousRemoteChecksum: oldSum,
+        );
+
+    test('an upload that failed and did not land leaves everything as it was, '
+        'and the next sync uploads', () async {
+      final seed = await seedLocalEdit();
+      final before = await metadata.getMapping(seed.localFile.path);
+      const error = CloudStorageException(CloudStorageErrorCode.timeout);
+      provider.updateError = error;
+
+      await expectLater(
+        orchestrator.syncNow(seed.localFile.path),
+        throwsA(same(error)),
+      );
+
+      expect(provider.updateCalls, 1, reason: 'no blind retry');
+      expect(await metadata.getMapping(seed.localFile.path), before);
+      expect(await seed.localFile.readAsBytes(), newLocal);
+      expect(await provider.downloadFile(seed.remoteFileId), oldBytes);
+
+      provider.updateError = null;
+      final retried = await orchestrator.syncNow(seed.localFile.path);
+      expect(retried, isA<SyncNowSuccess>());
+      expect(await provider.downloadFile(seed.remoteFileId), newLocal);
+    });
+
+    test('an upload that landed but reported a failure leaves the baseline, '
+        'and the next sync asks the user', () async {
+      final seed = await seedLocalEdit();
+      final before = await metadata.getMapping(seed.localFile.path);
+      provider.onUpdate = (_) =>
+          throw const CloudStorageException(CloudStorageErrorCode.timeout);
+
+      await expectLater(
+        orchestrator.syncNow(seed.localFile.path),
+        throwsA(isA<CloudStorageException>()),
+      );
+      expect(await metadata.getMapping(seed.localFile.path), before);
+
+      provider.onUpdate = null;
+      final next = await orchestrator.syncNow(seed.localFile.path);
+      expect(next, isA<SyncNowConflict>());
+      final conflict = (next as SyncNowConflict).conflict;
+      expect(conflict.localChecksum, localSum);
+      expect(conflict.remoteChecksum, localSum);
+      expect(provider.updateCalls, 1);
+    });
+
+    test('a newly created remote file starts with both baselines', () async {
+      final localFile = await _createTempDatabase(newLocal);
+      addTearDown(() => localFile.parent.delete(recursive: true));
+
+      final mapping = await orchestrator.linkDatabaseToRemote(
+        databasePath: localFile.path,
+      );
+
+      expect(mapping.lastSyncedLocalChecksum, localSum);
+      expect(mapping.lastSyncedRemoteChecksum, localSum);
+    });
+  });
+
+  test('spec 026 T007: an upload response without a checksum is verified with '
+      'the hash of the provider, not MD5', () async {
+    String sha(List<int> bytes) => sha256.convert(bytes).toString();
+    provider
+      ..hash = sha
+      ..reportChecksum = (_) => null;
+    final base = Uint8List.fromList([1, 2, 3]);
+    final localEdit = Uint8List.fromList([4, 5, 6]);
+    final seed = await seedBaseline(
+      localBytes: localEdit,
+      remoteBytes: base,
+      previousLocalChecksum: sha(base),
+      previousRemoteChecksum: sha(base),
+    );
+    final downloadsBefore = provider.downloadCalls;
+
+    final result = await orchestrator.syncNow(seed.localFile.path);
+
+    expect(result, isA<SyncNowSuccess>());
+    expect(provider.updateCalls, 1);
+    // The upload's read-back is the only download.
+    expect(provider.downloadCalls - downloadsBefore, 1);
+    final mapping = (await metadata.getMapping(seed.localFile.path))!;
+    expect(mapping.lastSyncedLocalChecksum, sha(localEdit));
+    expect(mapping.lastSyncedRemoteChecksum, sha(localEdit));
+  });
+
+  test('spec 026 T007: a provider whose checksum is not MD5 links, uploads, '
+      'downloads and falls back to hashing without a false conflict', () async {
+    String sha(List<int> bytes) => sha256.convert(bytes).toString();
+    provider.hash = sha;
+    final first = Uint8List.fromList([1, 2, 3]);
+    final localEdit = Uint8List.fromList([4, 5, 6]);
+    final remoteEdit = Uint8List.fromList([7, 8, 9]);
+    final localFile = await _createTempDatabase(first);
+    addTearDown(() => localFile.parent.delete(recursive: true));
+    Future<void> expectBaseline(Uint8List bytes) async {
+      final mapping = (await metadata.getMapping(localFile.path))!;
+      expect(mapping.lastSyncedLocalChecksum, sha(bytes));
+      expect(mapping.lastSyncedRemoteChecksum, sha(bytes));
+    }
+
+    final created = await orchestrator.linkDatabaseToRemote(
+      databasePath: localFile.path,
+    );
+    await expectBaseline(first);
+
+    // Linked to an existing file with the same bytes: no baseline yet.
+    await orchestrator.linkDatabaseToRemote(
+      databasePath: localFile.path,
+      remoteFileId: created.remoteFileId,
+    );
+    expect(await orchestrator.syncNow(localFile.path), isA<SyncNowSuccess>());
+    await expectBaseline(first);
+
+    await localFile.writeAsBytes(localEdit);
+    expect(await orchestrator.syncNow(localFile.path), isA<SyncNowSuccess>());
+    await expectBaseline(localEdit);
+
+    for (final checksum in [sha(remoteEdit), null]) {
+      provider.setFile(
+        id: created.remoteFileId,
+        name: 'vault.kdbx',
+        bytes: remoteEdit,
+        md5Checksum: checksum,
+      );
+      expect(await orchestrator.syncNow(localFile.path), isA<SyncNowSuccess>());
+      expect(await localFile.readAsBytes(), remoteEdit);
+      await expectBaseline(remoteEdit);
+    }
+  });
+
   test(
     'T002 syncNow on an unlinked database throws before any remote call',
     () async {
@@ -1311,12 +1455,19 @@ class _InMemorySyncMetadataDataSource implements SyncMetadataDataSource {
 class _FakeCloudStorageProvider implements CloudStorageProvider {
   final Map<String, _RemoteFileState> _files = {};
 
+  /// Checksum algorithm of this provider. MD5, like Google, by default.
+  String Function(Uint8List bytes) hash = _md5;
+
   /// Checksum the metadata carries for uploaded bytes; null or blank when the
   /// provider cannot supply one.
-  String? Function(Uint8List bytes) reportChecksum = _md5;
+  late String? Function(Uint8List bytes) reportChecksum = (bytes) =>
+      hash(bytes);
+
+  Object? updateError;
 
   /// Runs once the uploaded bytes are stored, before the read-back: returns
-  /// what the remote holds by then.
+  /// what the remote holds by then, or throws to lose the response of an
+  /// upload that landed.
   Uint8List Function(Uint8List uploaded)? onUpdate;
   Uint8List Function(Uint8List uploaded)? onCreate;
   void Function()? onGetFileMetadata;
@@ -1378,6 +1529,9 @@ class _FakeCloudStorageProvider implements CloudStorageProvider {
   String get providerId => 'google_drive';
 
   @override
+  String checksumOf(Uint8List bytes) => hash(bytes);
+
+  @override
   Future<bool> isConnected() async {
     isConnectedCalls += 1;
     return true;
@@ -1435,17 +1589,18 @@ class _FakeCloudStorageProvider implements CloudStorageProvider {
     required Uint8List bytes,
   }) async {
     updateCalls += 1;
+    if (updateError != null) throw updateError!;
     final current = _require(remoteFileId);
-    final stored = onUpdate?.call(bytes) ?? bytes;
-    final next = _RemoteFileState(
+    void store(Uint8List content) => setFile(
       id: current.id,
       name: current.name,
-      bytes: stored,
-      md5Checksum: reportChecksum(stored),
-      modifiedTime: DateTime.now(),
+      bytes: content,
+      md5Checksum: reportChecksum(content),
     );
-    _files[remoteFileId] = next;
-    return _toRemote(next);
+    store(bytes);
+    final race = onUpdate;
+    if (race != null) store(race(bytes));
+    return _toRemote(_require(remoteFileId));
   }
 
   @override
