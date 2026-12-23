@@ -1,4 +1,5 @@
 import com.github.triplet.gradle.androidpublisher.ReleaseStatus
+import java.util.Base64
 import java.util.Properties
 
 val keystoreProperties = Properties()
@@ -6,6 +7,16 @@ val keystorePropertiesFile = rootProject.file("key.properties")
 if (keystorePropertiesFile.exists()) {
     keystoreProperties.load(keystorePropertiesFile.inputStream())
 }
+
+// Flutter passes the dart-defines as comma-separated base64. Never print them:
+// the same list holds the Google credentials.
+val dropboxAppKey = (findProperty("dart-defines") as String?).orEmpty()
+    .split(",")
+    .filter { it.isNotEmpty() }
+    .map { String(Base64.getDecoder().decode(it)) }
+    .firstOrNull { it.startsWith("DROPBOX_APP_KEY=") }
+    ?.substringAfter("=")
+    ?.takeIf { it.matches(Regex("[A-Za-z0-9-]+")) }
 
 plugins {
     id("com.android.application")
@@ -33,6 +44,9 @@ android {
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        // Without the key the activity is disabled, so no scheme is registered.
+        manifestPlaceholders["dropboxCallbackEnabled"] = (dropboxAppKey != null).toString()
+        manifestPlaceholders["dropboxCallbackScheme"] = "db-${dropboxAppKey.orEmpty()}"
     }
 
     signingConfigs {

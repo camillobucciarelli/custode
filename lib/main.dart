@@ -11,6 +11,8 @@ import 'core/theme/theme_cubit.dart';
 import 'core/update/install_source.dart';
 import 'core/update/update_check_cubit.dart';
 import 'injection_container.dart' as di;
+import 'features/password_manager/data/services/dropbox_auth_service.dart';
+import 'features/password_manager/data/services/dropbox_mobile_auth_service.dart';
 import 'features/password_manager/presentation/bloc/database_selection/database_selection_bloc.dart';
 import 'features/password_manager/presentation/bloc/database_selection/database_selection_event.dart';
 import 'features/password_manager/presentation/screens/database_selection_screen.dart';
@@ -27,6 +29,12 @@ Future<void> _bootstrapApp() async {
   _configureLogging();
   await di.init();
   await di.sl<OtpAuthDeepLinkCoordinator>().initialize();
+  // A Dropbox sign-in may outlive the process that began it. Does nothing
+  // until issue #296 T017 registers Dropbox.
+  if (di.sl.isRegistered<DropboxAuthService>()) {
+    final dropbox = di.sl<DropboxAuthService>();
+    if (dropbox is DropboxMobileAuthService) dropbox.listenForCallbacks();
+  }
   di.sl<MenuBarPort>().initialize();
   // spec-016: claim a pending autofill save capture now, so the unlock screen
   // and the biometric prompt can both say why they are asking without waiting

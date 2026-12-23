@@ -13,6 +13,7 @@ import java.util.concurrent.Executors
 class MainActivity : FlutterFragmentActivity() {
     private var channelHandler: AndroidAutofillV2Channel? = null
     private var methodChannel: MethodChannel? = null
+    private var dropboxListener: (() -> Unit)? = null
     private val qrDecodeExecutor = Executors.newSingleThreadExecutor()
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -34,6 +35,16 @@ class MainActivity : FlutterFragmentActivity() {
             flutterEngine.dartExecutor.binaryMessenger,
             "dev.camillobucciarelli.kdbxKeyVault/qr_decoder",
         ).setMethodCallHandler(::handleQrDecode)
+        val dropboxChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "dev.camillobucciarelli.kdbxKeyVault/dropbox_sign_in",
+        )
+        dropboxChannel.setMethodCallHandler { call, result ->
+            if (call.method == "takePendingUrls") result.success(DropboxCallbacks.takeAll())
+            else result.notImplemented()
+        }
+        dropboxListener = { dropboxChannel.invokeMethod("callbackReceived", null) }
+        DropboxCallbacks.onReceived = dropboxListener
         channelHandler = handler
         methodChannel = channel
         // A cold start reaches Dart only after the engine is up, so the token
@@ -66,6 +77,9 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     override fun onDestroy() {
+        // A relaunch may already have replaced it: Android can destroy the old
+        // activity after the new one is created.
+        if (DropboxCallbacks.onReceived === dropboxListener) DropboxCallbacks.onReceived = null
         qrDecodeExecutor.shutdown()
         super.onDestroy()
     }

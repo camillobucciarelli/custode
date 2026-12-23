@@ -9,13 +9,18 @@ class SceneDelegate: FlutterSceneDelegate {
   ) {
     super.scene(scene, willConnectTo: session, options: connectionOptions)
     configureOtpAuthChannelIfPossible()
-    connectionOptions.urlContexts.forEach { OtpAuthDeepLinkForwarder.shared.receive($0.url) }
+    connectionOptions.urlContexts.forEach {
+      OtpAuthDeepLinkForwarder.shared.receive($0.url)
+      DropboxSignInForwarder.shared.receive($0.url)
+    }
   }
 
   override func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
     let otpAuthContexts = URLContexts.filter { $0.url.scheme?.lowercased() == "otpauth" }
-    let otherContexts = URLContexts.subtracting(otpAuthContexts)
+    let dropboxContexts = URLContexts.filter { DropboxSignInForwarder.accepts($0.url) }
+    let otherContexts = URLContexts.subtracting(otpAuthContexts).subtracting(dropboxContexts)
     otpAuthContexts.forEach { OtpAuthDeepLinkForwarder.shared.receive($0.url) }
+    dropboxContexts.forEach { DropboxSignInForwarder.shared.receive($0.url) }
     if !otherContexts.isEmpty {
       super.scene(scene, openURLContexts: otherContexts)
     }
@@ -25,6 +30,7 @@ class SceneDelegate: FlutterSceneDelegate {
     if XCTestHost.isActive { return }
     if let controller = window?.rootViewController as? FlutterViewController {
       OtpAuthDeepLinkForwarder.shared.configure(binaryMessenger: controller.binaryMessenger)
+      DropboxSignInForwarder.shared.configure(binaryMessenger: controller.binaryMessenger)
       AppleAutofillV2Channel.shared.configure(binaryMessenger: controller.binaryMessenger)
       QrDecoderChannel.shared.configure(binaryMessenger: controller.binaryMessenger)
     }

@@ -107,47 +107,30 @@ class DesktopOAuthPkceService {
   final http.Client _httpClient;
   final DesktopOAuthProvider _provider;
   final Duration _callbackTimeout;
+  Completer<HttpRequest>? _cancellation;
 
   Future<DesktopOAuthTokenSet> interactiveSignIn({
     required String clientId,
     String? clientSecret,
   }) async {
+    final cancellation = _cancellation = Completer<HttpRequest>();
+    cancellation.future.ignore();
     final servers = await _bindLoopback();
     try {
       final redirectUri =
           'http://${_provider.redirectHost}:${servers.first.port}'
           '${_provider.redirectPath}';
-      final state = _randomUrlSafe(32);
-      final codeVerifier = _randomUrlSafe(64);
-      final codeChallenge = base64Url
-          .encode(sha256.convert(utf8.encode(codeVerifier)).bytes)
-          .replaceAll('=', '');
-
-      final authUri = Uri.parse(_provider.authEndpoint).replace(
-        queryParameters: {
-          'client_id': clientId,
-          'redirect_uri': redirectUri,
-          'response_type': 'code',
-          'scope': _provider.scope,
-          'state': state,
-          ..._provider.offlineParameters,
-          'code_challenge': codeChallenge,
-          'code_challenge_method': 'S256',
-        },
+      final request = authorizationRequest(
+        clientId: clientId,
+        redirectUri: redirectUri,
       );
+      await openBrowser(request.uri);
 
-      final launched = await launchUrlString(
-        authUri.toString(),
-        mode: LaunchMode.externalApplication,
-      );
-      if (!launched) {
-        throw _authenticationFailed(
-          'Unable to open system browser for ${_provider.name} sign-in.',
-        );
-      }
-
-      final callback = await Future.any(servers.map((server) => server.first))
-          .timeout(
+      final callback =
+          await Future.any([
+            cancellation.future,
+            ...servers.map((server) => server.first),
+          ]).timeout(
             _callbackTimeout,
             onTimeout: () => throw const CloudStorageException(
               CloudStorageErrorCode.timeout,
@@ -160,16 +143,9 @@ class DesktopOAuthPkceService {
         // Any local page can call this URL: never echo or log its raw text.
         final error = _oauthErrorCode(rawError) ?? 'unknown';
         await _respond(callback, 'Authentication denied: $error');
-        // `access_denied` is the user closing the consent screen; anything
-        // else is an OAuth error code (spec-defined token, not free text).
-        if (error == 'access_denied') {
-          throw const CloudStorageException(CloudStorageErrorCode.cancelled);
-        }
-        throw _authenticationFailed(
-          '${_provider.name} authentication denied: $error',
-        );
+        throw authorizationDenied(rawError);
       }
-      if (code == null || returnedState != state) {
+      if (code == null || returnedState != request.state) {
         await _respond(callback, 'Authentication failed.');
         throw _authenticationFailed(
           'Invalid OAuth callback state or missing code.',
@@ -181,18 +157,78 @@ class DesktopOAuthPkceService {
         'Authentication complete. You can close this tab.',
       );
 
-      return await _exchangeCodeForToken(
+      return await exchangeCode(
         clientId: clientId,
         clientSecret: clientSecret,
         code: code,
         redirectUri: redirectUri,
-        codeVerifier: codeVerifier,
+        codeVerifier: request.codeVerifier,
       );
     } finally {
       for (final server in servers) {
         await server.close(force: true);
       }
     }
+  }
+
+  /// Ends the wait of [interactiveSignIn] for the browser with `cancelled`.
+  void cancelSignIn() {
+    final cancellation = _cancellation;
+    if (cancellation == null || cancellation.isCompleted) return;
+    cancellation.completeError(
+      const CloudStorageException(CloudStorageErrorCode.cancelled),
+    );
+  }
+
+  /// A fresh `state` and PKCE verifier, and the page that asks for consent.
+  ({Uri uri, String state, String codeVerifier}) authorizationRequest({
+    required String clientId,
+    required String redirectUri,
+  }) {
+    final state = _randomUrlSafe(32);
+    final codeVerifier = _randomUrlSafe(64);
+    final codeChallenge = base64Url
+        .encode(sha256.convert(utf8.encode(codeVerifier)).bytes)
+        .replaceAll('=', '');
+    final uri = Uri.parse(_provider.authEndpoint).replace(
+      queryParameters: {
+        'client_id': clientId,
+        'redirect_uri': redirectUri,
+        'response_type': 'code',
+        'scope': _provider.scope,
+        'state': state,
+        ..._provider.offlineParameters,
+        'code_challenge': codeChallenge,
+        'code_challenge_method': 'S256',
+      },
+    );
+    return (uri: uri, state: state, codeVerifier: codeVerifier);
+  }
+
+  Future<void> openBrowser(Uri uri) async {
+    final launched = await launchUrlString(
+      uri.toString(),
+      mode: LaunchMode.externalApplication,
+    );
+    if (!launched) {
+      throw _authenticationFailed(
+        'Unable to open system browser for ${_provider.name} sign-in.',
+      );
+    }
+  }
+
+  /// What the `error` of a callback means. It is untrusted text, so only its
+  /// leading OAuth error code can reach the log.
+  CloudStorageException authorizationDenied(String rawError) {
+    final error = _oauthErrorCode(rawError) ?? 'unknown';
+    // `access_denied` is the user closing the consent screen; anything
+    // else is an OAuth error code (spec-defined token, not free text).
+    if (error == 'access_denied') {
+      return const CloudStorageException(CloudStorageErrorCode.cancelled);
+    }
+    return _authenticationFailed(
+      '${_provider.name} authentication denied: $error',
+    );
   }
 
   /// A browser may resolve `localhost` to either loopback address, so a fixed
@@ -299,7 +335,7 @@ class DesktopOAuthPkceService {
     return scopes.contains(requiredScope);
   }
 
-  Future<DesktopOAuthTokenSet> _exchangeCodeForToken({
+  Future<DesktopOAuthTokenSet> exchangeCode({
     required String clientId,
     String? clientSecret,
     required String code,

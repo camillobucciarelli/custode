@@ -75,6 +75,43 @@ final class OtpAuthDeepLinkForwarder {
   }
 }
 
+/// Hands Dropbox sign-in callbacks (issue #296) to Dart, which decides whether
+/// to trust them. The channel call carries no URL: Dart always takes the queue,
+/// so a callback that also started the app is seen once.
+final class DropboxSignInForwarder {
+  static let shared = DropboxSignInForwarder()
+
+  private let channelName = "dev.camillobucciarelli.kdbxKeyVault/dropbox_sign_in"
+  private var channel: FlutterMethodChannel?
+  private var pendingUrls: [String] = []
+
+  /// Only `db-<APP_KEY>` is registered with the system, see
+  /// `register_dropbox_url_scheme.sh`.
+  static func accepts(_ url: URL) -> Bool {
+    url.scheme?.lowercased().hasPrefix("db-") == true
+  }
+
+  func configure(binaryMessenger: FlutterBinaryMessenger) {
+    let channel = FlutterMethodChannel(name: channelName, binaryMessenger: binaryMessenger)
+    channel.setMethodCallHandler { [weak self] call, result in
+      guard call.method == "takePendingUrls" else {
+        result(FlutterMethodNotImplemented)
+        return
+      }
+      let urls = self?.pendingUrls ?? []
+      self?.pendingUrls.removeAll()
+      result(urls)
+    }
+    self.channel = channel
+  }
+
+  func receive(_ url: URL) {
+    guard Self.accepts(url) else { return }
+    pendingUrls.append(url.absoluteString)
+    channel?.invokeMethod("callbackReceived", arguments: nil)
+  }
+}
+
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
   private let appGroupId = "group.dev.camillobucciarelli.kdbxKeyVault"
@@ -108,6 +145,10 @@ final class OtpAuthDeepLinkForwarder {
   ) -> Bool {
     if url.scheme?.lowercased() == "otpauth" {
       OtpAuthDeepLinkForwarder.shared.receive(url)
+      return true
+    }
+    if DropboxSignInForwarder.accepts(url) {
+      DropboxSignInForwarder.shared.receive(url)
       return true
     }
     return super.application(app, open: url, options: options)
