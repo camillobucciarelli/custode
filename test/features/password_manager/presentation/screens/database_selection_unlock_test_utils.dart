@@ -23,6 +23,7 @@ import 'package:password_manager/features/password_manager/presentation/bloc/dat
 import 'package:password_manager/features/password_manager/presentation/bloc/database_unlock/database_unlock_bloc.dart';
 import 'package:password_manager/features/password_manager/presentation/coordinators/database_session_coordinator.dart';
 import 'package:password_manager/features/password_manager/presentation/coordinators/session_secret_holder.dart';
+import 'package:password_manager/features/password_manager/presentation/coordinators/menu_bar_coordinator.dart';
 import 'package:password_manager/features/password_manager/presentation/coordinators/otpauth_deep_link_coordinator.dart';
 import 'package:password_manager/features/password_manager/presentation/screens/create_database_screen.dart';
 import 'package:password_manager/features/password_manager/presentation/screens/database_selection_screen.dart';
@@ -90,6 +91,7 @@ DatabaseTestHarness _buildHarness({
   // `OtpAuthDeepLinkCoordinator` via `di.sl` in `initState` (matches
   // production `injection_container.dart`) — register it here so any pump
   // helper that drives a real unlock success doesn't crash resolving it.
+  di.sl.registerLazySingleton<MenuBarCoordinator>(() => MenuBarCoordinator());
   di.sl.registerLazySingleton<OtpAuthDeepLinkCoordinator>(
     () => OtpAuthDeepLinkCoordinator(),
   );

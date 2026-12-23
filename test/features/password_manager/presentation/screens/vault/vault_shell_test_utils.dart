@@ -34,6 +34,7 @@ import 'package:password_manager/features/password_manager/presentation/coordina
 import 'package:password_manager/features/password_manager/presentation/coordinators/duplicate_merge_coordinator.dart';
 import 'package:password_manager/features/password_manager/presentation/coordinators/entry_history_coordinator.dart';
 import 'package:password_manager/features/password_manager/presentation/coordinators/google_drive_reconnect_coordinator.dart';
+import 'package:password_manager/features/password_manager/presentation/coordinators/menu_bar_coordinator.dart';
 import 'package:password_manager/features/password_manager/presentation/coordinators/otpauth_deep_link_coordinator.dart';
 import 'package:password_manager/features/password_manager/presentation/coordinators/pending_passkey_adoption_coordinator.dart';
 import 'package:password_manager/features/password_manager/presentation/coordinators/vault_session_coordinator.dart';
@@ -99,6 +100,9 @@ Future<Widget> pumpableVaultShell({
   final resolvedSyncRepository =
       databaseSyncRepository ?? _FakeDatabaseSyncRepository();
 
+  di.sl.registerLazySingleton<MenuBarCoordinator>(
+    () => MenuBarCoordinator(enabled: true),
+  );
   di.sl.registerLazySingleton<OtpAuthDeepLinkCoordinator>(
     () => OtpAuthDeepLinkCoordinator(),
   );

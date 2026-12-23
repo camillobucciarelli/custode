@@ -5,6 +5,7 @@ import FlutterMacOS
 class AppDelegate: FlutterAppDelegate {
   override func applicationDidFinishLaunching(_ notification: Notification) {
     excludeManagedStorageFromBackup()
+    installStatusItem()
     super.applicationDidFinishLaunching(notification)
   }
 
@@ -35,13 +36,73 @@ class AppDelegate: FlutterAppDelegate {
     let otpAuthUrls = urls.filter { $0.scheme?.lowercased() == "otpauth" }
     let otherUrls = urls.filter { $0.scheme?.lowercased() != "otpauth" }
     otpAuthUrls.forEach { OtpAuthDeepLinkForwarder.shared.receive($0) }
+    // The window may be hidden: show it so the user sees the import.
+    if !otpAuthUrls.isEmpty { showMainWindow() }
     if !otherUrls.isEmpty {
       super.application(application, open: otherUrls)
     }
   }
 
+  // The status item keeps the app alive after the window is closed.
   override func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+    return false
+  }
+
+  override func applicationShouldHandleReopen(
+    _ sender: NSApplication, hasVisibleWindows flag: Bool
+  ) -> Bool {
+    if !flag { showMainWindow() }
     return true
+  }
+
+  private var statusItem: NSStatusItem?
+
+  private func installStatusItem() {
+    if XCTestHost.isActive { return }
+    let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+    let name = "Custode"
+    if let button = item.button {
+      let image = NSImage(systemSymbolName: "lock.shield", accessibilityDescription: name)
+      image?.isTemplate = true
+      button.image = image
+      button.setAccessibilityLabel(name)
+    }
+    // ponytail: two languages picked from the system preference; move to
+    // Localizable.strings if a third language or more strings appear.
+    let italian = Locale.preferredLanguages.first?.hasPrefix("it") ?? false
+    let menu = NSMenu()
+    let open = NSMenuItem(
+      title: italian ? "Apri Custode" : "Open Custode",
+      action: #selector(openFromMenuBar), keyEquivalent: "")
+    let lock = NSMenuItem(
+      title: italian ? "Blocca vault" : "Lock vault",
+      action: #selector(lockFromMenuBar), keyEquivalent: "")
+    let quit = NSMenuItem(
+      title: italian ? "Esci" : "Quit Custode",
+      action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
+    open.target = self
+    lock.target = self
+    quit.target = NSApp
+    [open, lock, NSMenuItem.separator(), quit].forEach { menu.addItem($0) }
+    item.menu = menu
+    statusItem = item
+  }
+
+  private func showMainWindow() {
+    NSApp.activate(ignoringOtherApps: true)
+    mainFlutterWindow?.makeKeyAndOrderFront(nil)
+  }
+
+  @objc private func openFromMenuBar() { showMainWindow() }
+
+  @objc private func lockFromMenuBar() {
+    // Dart ignores the call when no vault shell is mounted.
+    guard let controller = mainFlutterWindow?.contentViewController as? FlutterViewController
+    else { return }
+    FlutterMethodChannel(
+      name: "dev.camillobucciarelli.custode/menu_bar",
+      binaryMessenger: controller.engine.binaryMessenger
+    ).invokeMethod("lockVault", arguments: nil)
   }
 
   override func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool {
