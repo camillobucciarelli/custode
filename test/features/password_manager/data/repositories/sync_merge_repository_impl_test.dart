@@ -1016,6 +1016,150 @@ void main() {
       expect(await File(harness.databasePath).readAsBytes(), before);
     });
 
+    group('a download that does not match the reported checksum', () {
+      Future<
+        ({
+          _Harness harness,
+          MergeReviewSummary summary,
+          Future<Uint8List> Function(Uint8List, String, int) describe,
+          Future<String?> Function() remoteDescription,
+        })
+      >
+      build() async {
+        final fixture = await _t401Fixture(t401Temp);
+        final harness = await _Harness.build(t401Temp, fixture: fixture);
+        return (
+          harness: harness,
+          summary: await harness.repository.startReview(harness.databaseId),
+          describe: (Uint8List bytes, String text, int year) =>
+              _withDescription(
+                bytes,
+                fixture.credentials,
+                text,
+                DateTime.utc(year),
+              ),
+          remoteDescription: () async => (await KdbxFormat().read(
+            harness.remote.content,
+            fixture.credentials,
+          )).body.meta.databaseDescription.get(),
+        );
+      }
+
+      Future<void> expectMergedIntoRemote(
+        _Harness harness,
+        MergeCommitOutcome outcome,
+        Future<String?> Function() remoteDescription,
+      ) async {
+        expect(outcome, isA<MergeApplied>());
+        expect(await remoteDescription(), 'unseen');
+        expect(
+          await File(harness.databasePath).readAsBytes(),
+          harness.remote.content,
+        );
+      }
+
+      test('before the write: the reported version is merged, not '
+          'overwritten', () async {
+        final t = await build();
+        final remote = t.harness.remote;
+        final original = remote.content;
+        remote.content = await t.describe(original, 'unseen', 2031);
+        remote.staleDownloads.add(await t.describe(original, 'stale', 2030));
+
+        final outcome = await t.harness.repository.commit(t.summary.sessionId);
+
+        await expectMergedIntoRemote(t.harness, outcome, t.remoteDescription);
+      });
+
+      for (final echo in [false, true]) {
+        test('after the upload, the download returning '
+            '${echo ? 'our own upload' : 'another version'}: the reported '
+            'version is merged, not overwritten', () async {
+          final t = await build();
+          final remote = t.harness.remote;
+          final stale = await t.describe(remote.content, 'stale', 2030);
+          remote.onUpload = (uploaded) async {
+            remote.onUpload = null;
+            remote.staleDownloads.add(echo ? uploaded : stale);
+            return t.describe(uploaded, 'unseen', 2031);
+          };
+
+          final outcome = await t.harness.repository.commit(
+            t.summary.sessionId,
+          );
+
+          await expectMergedIntoRemote(t.harness, outcome, t.remoteDescription);
+        });
+      }
+
+      for (final uploaded in [false, true]) {
+        test('a mismatch that persists ${uploaded ? 'after' : 'before'} the '
+            'upload ends within the budget, localCommitCompleted: '
+            '$uploaded', () async {
+          final t = await build();
+          final remote = t.harness.remote;
+          final original = remote.content;
+          final before = await File(t.harness.databasePath).readAsBytes();
+          final stale = List.filled(
+            10,
+            await t.describe(original, 'stale', 2030),
+          );
+          if (uploaded) {
+            remote.onUpload = (bytes) async {
+              remote.onUpload = null;
+              remote.staleDownloads.addAll(stale);
+              return t.describe(bytes, 'unseen', 2031);
+            };
+          } else {
+            remote.content = await t.describe(original, 'unseen', 2031);
+            remote.staleDownloads.addAll(stale);
+          }
+          final downloads = t.harness.sync.downloadCalls;
+
+          final outcome = await t.harness.repository.commit(
+            t.summary.sessionId,
+          );
+
+          expect(
+            outcome,
+            MergeRejected(
+              MergeFailureCode.unresolvedConflict,
+              localCommitCompleted: uploaded,
+            ),
+          );
+          expect(t.harness.drive.updateCalls, hasLength(uploaded ? 1 : 0));
+          expect(await t.remoteDescription(), 'unseen');
+          expect(t.harness.syncMetadata.upsertCalls, isEmpty);
+          expect(t.harness.sync.downloadCalls - downloads, 3);
+          expect(
+            await File(t.harness.databasePath).readAsBytes(),
+            uploaded ? isNot(before) : before,
+          );
+        });
+      }
+
+      for (final diverged in [false, true]) {
+        test('matching checksums cost no extra read or download, '
+            'diverged: $diverged', () async {
+          final t = await build();
+          final remote = t.harness.remote;
+          if (diverged) {
+            remote.content = await t.describe(remote.content, 'newer', 2030);
+          }
+          final downloads = t.harness.sync.downloadCalls;
+          final reads = t.harness.drive.getMetadataCalls;
+
+          final outcome = await t.harness.repository.commit(
+            t.summary.sessionId,
+          );
+
+          expect(outcome, isA<MergeApplied>());
+          expect(t.harness.sync.downloadCalls - downloads, diverged ? 1 : 0);
+          expect(t.harness.drive.getMetadataCalls - reads, 1);
+        });
+      }
+    });
+
     test('a write that lands between the metadata read and the download it '
         'triggered is the version that gets merged', () async {
       final fixture = await _t401Fixture(t401Temp);
@@ -3864,6 +4008,9 @@ class _FakeSyncRepository implements DatabaseSyncRepository {
     downloadCalls++;
     remote.onDownload?.call();
     if (remote.downloadError != null) throw remote.downloadError!;
+    if (remote.staleDownloads.isNotEmpty) {
+      return remote.staleDownloads.removeAt(0);
+    }
     return remote.content;
   }
 
@@ -3892,6 +4039,10 @@ class _FakeRemoteDrive {
   /// Runs right before a download is served: a write that lands between the
   /// metadata read and the download it triggered.
   void Function()? onDownload;
+
+  /// Served by the next downloads instead of [content], so the bytes do not
+  /// match the checksum the metadata reports.
+  final List<Uint8List> staleDownloads = <Uint8List>[];
 
   /// When true, `updateFile`'s response carries no checksum — the
   /// non-executable read-back FR-7 calls `ambiguous`.
