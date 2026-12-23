@@ -13,12 +13,14 @@ export 'package:kdbx/src/internal/native_kdf_stub.dart'
 final _logger = Logger('native_kdf');
 
 /// Argon2 through the native reference implementation, falling back to
-/// [PointyCastleArgon2] when the library is missing (web, a build without
-/// native assets) or returns an error. Runs in [Isolate.run] like its parent.
+/// [PointyCastleArgon2] only when the library is missing (web, a build without
+/// native assets) or does not support the arguments. A native failure, such as
+/// no memory or no threads, throws: the same parameters in slower Dart code
+/// would only make it worse. Runs in [Isolate.run] like its parent.
 class NativeArgon2 extends PointyCastleArgon2 {
   const NativeArgon2({this.native = impl.nativeArgon2});
 
-  /// The native call; tests swap it to force the fallback.
+  /// The native call, `null` to use Dart; tests swap it.
   final Uint8List? Function(Argon2Arguments args) native;
 
   @override
@@ -26,15 +28,11 @@ class NativeArgon2 extends PointyCastleArgon2 {
 
   @override
   Uint8List argon2(Argon2Arguments args) {
-    try {
-      final result = native(args);
-      if (result != null) {
-        return result;
-      }
-      _logger.fine('Native Argon2 declined the arguments, using Dart.');
-    } catch (e) {
-      _logger.fine('Native Argon2 unavailable, using Dart: $e');
+    final result = native(args);
+    if (result != null) {
+      return result;
     }
+    _logger.fine('Native Argon2 unavailable or unsupported, using Dart.');
     return super.argon2(args);
   }
 }

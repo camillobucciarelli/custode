@@ -11,6 +11,8 @@ import 'package:ffi/ffi.dart';
 import 'package:kdbx/kdbx.dart';
 import 'package:kdbx/src/crypto/key_encrypter_kdf.dart';
 import 'package:kdbx/src/internal/native_kdf.dart';
+import 'package:kdbx/src/internal/native_kdf_ffi.dart' show checkArgon2Result;
+import 'package:kdbx/src/utils/byte_utils.dart';
 import 'package:pointycastle/export.dart' as pc;
 import 'package:test/test.dart';
 
@@ -129,8 +131,32 @@ Argon2Arguments _args(
 Uint8List _aesDart(EncryptAesArgs args) =>
     KeyEncrypterKdf.encryptAesSync(args, native: (_, _, _) => false);
 
-Uint8List _throwingArgon2(Argon2Arguments args) =>
-    throw StateError('native disabled');
+Uint8List? _unavailableArgon2(Argon2Arguments args) => null;
+
+/// Resolves to nothing, like every symbol in a build without the library.
+@Native<Int32 Function()>(
+  symbol: 'kdbx_no_such_symbol',
+  assetId: 'package:kdbx/src/internal/native_kdf_ffi.dart',
+)
+external int _missingSymbol();
+
+/// Records the arguments that got past the limits instead of running a KDF.
+class _RecordingArgon2 extends PointyCastleArgon2 {
+  final calls = <Argon2Arguments>[];
+
+  @override
+  Future<Uint8List> argon2Async(Argon2Arguments args) async {
+    calls.add(args);
+    return Uint8List(32);
+  }
+}
+
+class _NoDartArgon2 extends NativeArgon2 {
+  const _NoDartArgon2({required super.native});
+
+  @override
+  pc.KeyDerivator argon2Kdf() => fail('retried in Dart');
+}
 
 void main() {
   group('Argon2 known answers', () {
@@ -245,17 +271,123 @@ void main() {
     });
   });
 
+  group('limits', () {
+    const mib = 1024 * 1024;
+    final unsupported = throwsA(isA<KdbxUnsupportedException>());
+
+    Future<List<Argon2Arguments>> run({
+      int memory = 64 * mib,
+      int iterations = 10,
+      int parallelism = 4,
+    }) async {
+      final argon2 = _RecordingArgon2();
+      final parameters = KdbxArgon2KdfConfig(
+        type: KdfType.Argon2id,
+        memoryBytes: memory,
+        iterations: iterations,
+        parallelism: parallelism,
+      ).toParameters();
+      // Through the wire format, where a UInt64 can wrap to negative.
+      final read = VarDictionary.read(ReaderHelper(parameters.write()));
+      try {
+        await KeyEncrypterKdf(argon2).encrypt(Uint8List(32), read);
+      } on KdbxUnsupportedException {
+        expect(argon2.calls, isEmpty);
+        rethrow;
+      }
+      return argon2.calls;
+    }
+
+    test('Argon2 defaults and exact limits pass', () async {
+      expect(await run(), hasLength(1));
+      expect(await run(memory: 8 * 1024, iterations: 1 << 23), hasLength(1));
+      expect(await run(memory: 2048 * mib, iterations: 32), hasLength(1));
+      expect(await run(iterations: 1024), hasLength(1));
+      expect(await run(iterations: 1, parallelism: 1), hasLength(1));
+      final calls = await run(parallelism: 128);
+      expect(calls.single.parallelism, 128);
+      expect(calls.single.memory, 64 * 1024);
+    });
+
+    test('Argon2 memory out of range throws', () async {
+      for (final memory in [-1, 0, 8 * 1024 - 1, 2048 * mib + 1]) {
+        await expectLater(run(memory: memory, iterations: 1), unsupported);
+      }
+    });
+
+    test('Argon2 parallelism out of range throws', () async {
+      for (final parallelism in [0, 129, 0xFFFFFFFF]) {
+        await expectLater(run(parallelism: parallelism), unsupported);
+      }
+    });
+
+    test('Argon2 iterations and work product out of range throw', () async {
+      // The last one overflows an int64 when multiplied by the memory.
+      for (final iterations in [-1, 0, 1025, 1 << 48]) {
+        await expectLater(run(iterations: iterations), unsupported);
+      }
+      await expectLater(
+        run(memory: 2048 * mib, iterations: 33),
+        unsupported,
+      );
+    });
+
+    test('AES-KDF rounds', () async {
+      KeyEncrypterKdf.checkAesRounds(1);
+      KeyEncrypterKdf.checkAesRounds(1000000);
+      KeyEncrypterKdf.checkAesRounds(0x7FFFFFFF);
+      for (final rounds in [null, -1, 0, 0x80000000]) {
+        await expectLater(
+          KeyEncrypterKdf.encryptAesAsync(
+            EncryptAesArgs(Uint8List(32), Uint8List(32), rounds),
+          ),
+          unsupported,
+        );
+      }
+    });
+  });
+
   group('fallback', () {
     final args = _args('password', 'somesalt', type: 2);
     const tag =
         '09316115d5cf24ed5a15a31a3ba326e5cf32edc24702987c02b6566f61913cf7';
 
-    test('Argon2 falls back to Dart when native throws or declines', () {
+    test('Argon2 falls back to Dart when native is unavailable', () {
       expect(
-        hex.encode(NativeArgon2(native: _throwingArgon2).argon2(args)),
+        hex.encode(
+          const NativeArgon2(native: _unavailableArgon2).argon2(args),
+        ),
         tag,
       );
-      expect(hex.encode(NativeArgon2(native: (_) => null).argon2(args)), tag);
+    });
+
+    test('an unresolved native symbol throws ArgumentError', () {
+      expect(_missingSymbol, throwsArgumentError);
+    });
+
+    test('an allocation or thread error is not retried in Dart', () {
+      for (final rc in [-22, -33]) {
+        final argon2 = _NoDartArgon2(
+          native: (_) => checkArgon2Result(rc) ? Uint8List(32) : null,
+        );
+        expect(
+          () => argon2.argon2(args),
+          throwsA(isA<KdbxUnsupportedException>()),
+        );
+      }
+    });
+
+    test('native declines a short salt and too little memory per lane', () {
+      expect(nativeArgon2(_args('password', 'salt', type: 2)), isNull);
+      final lanes = _args(
+        'password',
+        'somesalt',
+        type: 2,
+        memory: 16,
+        parallelism: 4,
+      );
+      expect(nativeArgon2(lanes), isNull);
+      expect(const NativeArgon2().argon2(lanes), hasLength(32));
     });
 
     test('native declines a version it does not know', () {
@@ -263,7 +395,7 @@ void main() {
       expect(nativeArgon2(odd), isNull);
     });
 
-    test('a vault opens with the native Argon2 path failing', () async {
+    test('a vault opens without the native Argon2 library', () async {
       final credentials = Credentials(ProtectedValue.fromString('pw'));
       final header = KdbxHeader.createV4(
         kdf: const KdbxArgon2KdfConfig(
@@ -276,7 +408,7 @@ void main() {
       final file = KdbxFormat().create(credentials, 'native', header: header);
       final bytes = await file.save();
       final reopened = await KdbxFormat(
-        NativeArgon2(native: _throwingArgon2),
+        const NativeArgon2(native: _unavailableArgon2),
       ).read(bytes, credentials);
       expect(reopened.body.rootGroup.name.get(), 'native');
     });

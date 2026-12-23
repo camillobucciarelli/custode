@@ -43,6 +43,17 @@ offers (AES-256, ChaCha20, Twofish x AES-KDF, Argon2d, Argon2id).
     `c9d9f39a-628a-4460-bf74-0d08c18a4fea`, as KeePass and KeePassXC do.
   - Argon2 passes the type to the Argon2 implementation (0 = d, 2 = id) instead
     of a hardcoded 0.
+  - The KDF parameters come from a header nothing has authenticated yet, so
+    they are bounded before any allocation. Outside these limits
+    `encryptArgon2` and `encryptAesAsync` (kdbx 3 and 4, open and save) throw
+    `KdbxUnsupportedException`:
+
+    | Parameter | Limit |
+    | --- | --- |
+    | Argon2 memory | 8 KiB to 2 GiB |
+    | Argon2 parallelism | 1 to 128 |
+    | Argon2 iterations | at least 1, and memory in KiB x iterations at most 2^26 (1024 iterations at 64 MiB) |
+    | AES-KDF rounds | 1 to 2^31 - 1 |
   - `KdfField.rounds` is `UInt64` instead of `Int64`, the type KeePass and
     KeePassXC write; KeePass 2 does not read an `Int64` round count.
 - `lib/src/kdbx_header.dart`:
@@ -79,8 +90,12 @@ offers (AES-256, ChaCha20, Twofish x AES-KDF, Argon2d, Argon2id).
     the instructions); the SHA-256 at the end stays in Dart.
   - `lib/src/internal/native_kdf.dart` (+ `_ffi.dart`, `_stub.dart`):
     `@Native` bindings. `NativeArgon2` extends `PointyCastleArgon2` (same
-    `Isolate.run`) and falls back to it when the library fails to load or
-    returns an error; `KdbxFormat()` now defaults to it.
+    `Isolate.run`) and falls back to it only when the library or symbol
+    cannot be loaded, or for arguments the C code does not support (unknown
+    type or version, salt under 8 bytes, less than 8 KiB per lane). Any other
+    native error, such as a failed allocation or thread creation, throws
+    `KdbxUnsupportedException` and is not retried in Dart. `KdbxFormat()` now
+    defaults to it.
     `KeyEncrypterKdf.encryptAesSync` tries native AES-KDF first, then the
     pointycastle loop. Inputs are copied to native memory and wiped after.
   - Measured AOT on an Apple M5 Pro (KeePassXC defaults): Argon2id 64 MiB /
@@ -126,7 +141,7 @@ several times longer.
   `argon2_ctx`, Dart via pointycastle), phc-winner-argon2 `test.c` Argon2id
   vectors through the kdbx path, AES-KDF known answers (computed with Apple
   CommonCrypto), native vs Dart on random parameters (including the
-  KeePassXC defaults), and the fallbacks. `test/kdbx4_test_pointycastle.dart`
+  KeePassXC defaults), the parameter limits, and the fallbacks. `test/kdbx4_test_pointycastle.dart`
   passes `PointyCastleArgon2` explicitly.
 - `test/deleted_objects_test.dart`: permanent deletion of the recycle bin, then
   a delete to trash on the same file, survives a save and re-read.

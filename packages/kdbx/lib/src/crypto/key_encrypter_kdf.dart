@@ -104,6 +104,17 @@ class KeyEncrypterKdf {
         ))();
   }
 
+  // Limits for the KDF parameters of a vault header. The header is read before
+  // anything authenticates it, so a crafted file must not be able to exhaust
+  // memory, CPU or threads.
+  static const minArgon2MemoryBytes = 8 * 1024;
+  static const maxArgon2MemoryBytes = 2 * 1024 * 1024 * 1024;
+  static const maxArgon2Parallelism = 128;
+
+  /// Upper bound of memory in KiB times iterations (1024 iterations at 64 MiB).
+  static const maxArgon2Work = 1 << 26;
+  static const maxAesRounds = 0x7FFFFFFF;
+
   final Argon2 argon2;
 
   Future<Uint8List> encrypt(Uint8List key, VarDictionary kdfParameters) async {
@@ -123,20 +134,50 @@ class KeyEncrypterKdf {
     Uint8List key,
     VarDictionary kdfParameters,
   ) async {
+    final memoryBytes = KdfField.memory.read(kdfParameters)!;
+    final iterations = KdfField.iterations.read(kdfParameters)!;
+    final parallelism = KdfField.parallelism.read(kdfParameters)!;
+    _checkArgon2Limits(memoryBytes, iterations, parallelism);
     return await argon2.argon2Async(
       Argon2Arguments(
         key,
         KdfField.salt.read(kdfParameters)!,
-        //      65536, //KdfField.memory.read(kdfParameters),
-        KdfField.memory.read(kdfParameters)! ~/ 1024,
-        KdfField.iterations.read(kdfParameters)!,
+        memoryBytes ~/ 1024,
+        iterations,
         32,
-        KdfField.parallelism.read(kdfParameters)!,
+        parallelism,
         // pointycastle Argon2Parameters: 0 = d, 1 = i, 2 = id.
         kdfTypeFor(kdfParameters) == KdfType.Argon2id ? 2 : 0,
         KdfField.version.read(kdfParameters)!,
       ),
     );
+  }
+
+  /// A UInt64 above 2^63 reads as a negative int, so the lower bounds reject
+  /// it. The work bound divides, because the product could overflow.
+  static void _checkArgon2Limits(
+    int memoryBytes,
+    int iterations,
+    int parallelism,
+  ) {
+    if (memoryBytes < minArgon2MemoryBytes ||
+        memoryBytes > maxArgon2MemoryBytes ||
+        parallelism < 1 ||
+        parallelism > maxArgon2Parallelism ||
+        iterations < 1 ||
+        iterations > maxArgon2Work ~/ (memoryBytes ~/ 1024)) {
+      throw KdbxUnsupportedException(
+        'Argon2 parameters out of range: memory $memoryBytes bytes, '
+        'iterations $iterations, parallelism $parallelism',
+      );
+    }
+  }
+
+  @visibleForTesting
+  static void checkAesRounds(int? rounds) {
+    if (rounds == null || rounds < 1 || rounds > maxAesRounds) {
+      throw KdbxUnsupportedException('AES-KDF rounds out of range: $rounds');
+    }
   }
 
   Future<Uint8List> encryptAes(
@@ -150,6 +191,7 @@ class KeyEncrypterKdf {
   }
 
   static Future<Uint8List> encryptAesAsync(EncryptAesArgs args) async {
+    checkAesRounds(args.rounds);
     if (KdbxFormat.dartWebWorkaround) {
       return _encryptAesSync(args);
     }

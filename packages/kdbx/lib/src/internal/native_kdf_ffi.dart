@@ -3,6 +3,8 @@ import 'dart:typed_data';
 
 import 'package:argon2_ffi_base/argon2_ffi_base.dart';
 import 'package:ffi/ffi.dart';
+import 'package:kdbx/src/kdbx_exceptions.dart';
+import 'package:meta/meta.dart';
 
 // Symbols of the `kdbx_native` code asset built by `hook/build.dart`. Not leaf
 // calls: Argon2 runs for seconds and must not hold up the isolate group's GC.
@@ -47,9 +49,25 @@ external int _aesKdf(Pointer<Uint8> key, Pointer<Uint8> data, int rounds);
 
 const _uint32Max = 0xFFFFFFFF;
 
+// argon2_error_codes in src/argon2/include/argon2.h.
+const _argon2Ok = 0;
+const _argon2SaltTooShort = -6;
+const _argon2MemoryTooLittle = -14;
+
+/// Whether [rc] is a result. `false` for the arguments the reference
+/// implementation rejects up front but Dart accepts (salt under 8 bytes, less
+/// than 8 KiB per lane). Throws for everything else, notably
+/// ARGON2_MEMORY_ALLOCATION_ERROR (-22) and ARGON2_THREAD_FAIL (-33).
+@visibleForTesting
+bool checkArgon2Result(int rc) => switch (rc) {
+  _argon2Ok => true,
+  _argon2SaltTooShort || _argon2MemoryTooLittle => false,
+  _ => throw KdbxUnsupportedException('Native Argon2 failed with error $rc'),
+};
+
 /// Argon2 with the native reference implementation, or `null` when the
-/// arguments are out of its range or it returns an error. Throws when the
-/// library cannot be loaded.
+/// library cannot be loaded or does not support the arguments. Throws
+/// [KdbxUnsupportedException] when it fails, see [checkArgon2Result].
 Uint8List? nativeArgon2(Argon2Arguments args) {
   bool inUint32(int v) => v > 0 && v <= _uint32Max;
   if (!inUint32(args.iterations) ||
@@ -65,22 +83,30 @@ Uint8List? nativeArgon2(Argon2Arguments args) {
   final salt = _copy(args.salt);
   final hash = calloc<Uint8>(args.length);
   try {
-    final rc = _argon2Hash(
-      args.iterations,
-      args.memory,
-      args.parallelism,
-      key,
-      args.key.length,
-      salt,
-      args.salt.length,
-      hash,
-      args.length,
-      nullptr,
-      0,
-      args.type, // 0 = d, 1 = i, 2 = id, as in argon2_type.
-      args.version,
-    );
-    return rc == 0 ? Uint8List.fromList(hash.asTypedList(args.length)) : null;
+    final int rc;
+    try {
+      rc = _argon2Hash(
+        args.iterations,
+        args.memory,
+        args.parallelism,
+        key,
+        args.key.length,
+        salt,
+        args.salt.length,
+        hash,
+        args.length,
+        nullptr,
+        0,
+        args.type, // 0 = d, 1 = i, 2 = id, as in argon2_type.
+        args.version,
+      );
+    } on ArgumentError {
+      // The library or the symbol could not be resolved.
+      return null;
+    }
+    return checkArgon2Result(rc)
+        ? Uint8List.fromList(hash.asTypedList(args.length))
+        : null;
   } finally {
     _wipeAndFree(key, args.key.length);
     _wipeAndFree(salt, args.salt.length);
