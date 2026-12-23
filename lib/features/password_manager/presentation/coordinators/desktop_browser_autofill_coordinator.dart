@@ -175,6 +175,7 @@ class DesktopBrowserAutofillCoordinator
       await store.clearCredentials();
     } catch (e, st) {
       logWarning('Desktop browser Autofill cache clear failed.', e, st);
+      throw const AutofillClearException();
     }
   }
 
@@ -262,7 +263,11 @@ class CompositeAutofillV2Coordinator
       // A lock does not wait for a publish (it could be stuck): the publish
       // undoes whatever it wrote after the clear instead.
       if (clears != _clears) {
-        await _clearAll(null);
+        try {
+          await _clearAll(null);
+        } on AutofillClearException {
+          // Best effort, and already logged: publishing never throws.
+        }
         return;
       }
     }
@@ -275,9 +280,16 @@ class CompositeAutofillV2Coordinator
   }
 
   Future<void> _clearAll(String? databasePath) async {
+    var failed = false;
     for (final coordinator in coordinators) {
-      await coordinator.clearCredentials(databasePath: databasePath);
+      try {
+        await coordinator.clearCredentials(databasePath: databasePath);
+      } catch (_) {
+        // Already logged. The others must still be cleared.
+        failed = true;
+      }
     }
+    if (failed) throw const AutofillClearException();
   }
 
   @override

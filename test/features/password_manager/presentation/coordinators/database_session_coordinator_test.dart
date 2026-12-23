@@ -1577,6 +1577,30 @@ void main() {
       },
     );
 
+    test('a failed AutoFill clear stops neither opening nor removing a '
+        'database', () async {
+      final path = await _writeManagedDatabase(tempDir, 'a.kdbx');
+      final other = await _writeManagedDatabase(tempDir, 'b.kdbx');
+      registryRepository.records = [
+        _record(id: 'db-a', path: path),
+        _record(id: 'db-b', path: other),
+      ];
+      registryRepository.activeId = 'db-b';
+      appleAutofillV2Coordinator.clearError = const AutofillClearException();
+
+      final opened = await coordinator.openRecentDatabase(path);
+      expect(opened.status, DatabaseSessionStatus.success);
+      expect(registryRepository.activeId, 'db-a');
+
+      final removed = await coordinator.removeRecentDatabase(
+        path: path,
+        mode: RecentDatabaseRemovalMode.removeAndDeleteFile,
+      );
+      expect(removed.status, DatabaseSessionStatus.info);
+      expect(File(path).existsSync(), isFalse);
+      expect(appleAutofillV2Coordinator.clearCallCount, 2);
+    });
+
     test('removeRecentDatabase clears Apple autofill credentials', () async {
       const currentPath = '/tmp/active.kdbx';
       registryRepository.records = [
@@ -2584,10 +2608,13 @@ class _FakeSecureDataSource implements SecureDataSource {
 class _FakeAppleAutofillV2Coordinator
     implements AppleAutofillV2CoordinatorContract {
   int clearCallCount = 0;
+  Object? clearError;
 
   @override
   Future<void> clearCredentials({String? databasePath}) async {
     clearCallCount += 1;
+    final error = clearError;
+    if (error != null) throw error;
   }
 
   @override

@@ -422,13 +422,27 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
   /// left the unlocked shell alive underneath it.
   Future<void> _lockAndReauthenticate(String databasePath) async {
     if (!_beginLeavingVault()) return;
+    // The app's messenger, not this route's: its SnackBar outlives the shell.
+    final messenger = ScaffoldMessenger.of(context);
+    var failed = false;
     try {
       await di.sl<VaultSessionCoordinator>().lockVault(
         currentDatabasePath: databasePath,
       );
-    } finally {
-      // The session is over either way: fail towards the unlock screen.
-      _leaveFor(DatabaseUnlockScreen(databasePath: databasePath));
+    } catch (_) {
+      failed = true;
+    }
+    // The session is over either way: fail towards the unlock screen.
+    _leaveFor(DatabaseUnlockScreen(databasePath: databasePath));
+    if (failed) {
+      messenger.showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Vault locked, but its AutoFill credentials may not have been '
+            'removed.',
+          ),
+        ),
+      );
     }
   }
 
@@ -592,25 +606,29 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
     if (!_beginLeavingVault()) return;
     // The app's messenger, not this route's: its SnackBar outlives the shell.
     final messenger = ScaffoldMessenger.of(context);
-    var failed = false;
+    String? warning;
     try {
       await di.sl<VaultSessionCoordinator>().changeDatabase(
         currentDatabasePath: databasePath,
       );
-    } catch (_) {
-      failed = true;
+    } catch (e) {
+      warning = switch (e) {
+        DatabaseCloseException(autofillCleared: true) =>
+          'Database closed, but it may still be selected the next time '
+              'Custode starts.',
+        DatabaseCloseException(deselected: false) =>
+          'Database closed, but its AutoFill credentials may not have been '
+              'removed, and it may still be selected the next time Custode '
+              'starts.',
+        _ =>
+          'Database closed, but its AutoFill credentials may not have been '
+              'removed.',
+      };
     }
     // An ended session cannot be revived, so a failure leaves too.
     _leaveFor(const DatabaseSelectionScreen());
-    if (failed) {
-      messenger.showSnackBar(
-        const SnackBar(
-          content: Text(
-            'Database closed, but its AutoFill credentials may not have been '
-            'removed.',
-          ),
-        ),
-      );
+    if (warning != null) {
+      messenger.showSnackBar(SnackBar(content: Text(warning)));
     }
   }
 
