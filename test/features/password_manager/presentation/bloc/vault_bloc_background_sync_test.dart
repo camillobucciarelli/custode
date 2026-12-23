@@ -34,6 +34,8 @@ import 'package:password_manager/features/password_manager/presentation/coordina
 import 'package:password_manager/features/password_manager/domain/usecases/link_database_to_remote_usecase.dart';
 import 'package:password_manager/features/password_manager/domain/usecases/sync_database_now_usecase.dart';
 
+import '../../../../support/fake_google_sign_in_gateway.dart';
+
 void main() {
   _autoSyncAfterMutationTests();
 
@@ -509,6 +511,7 @@ void main() {
       ),
       googleTokenDataSource: storedTokens,
       desktopOAuthPkceService: DesktopOAuthPkceService(httpClient: httpClient),
+      googleSignInGateway: FakeGoogleSignInGateway(),
       isDesktopOverride: true,
     );
     final api = GoogleDriveApiService(
@@ -731,6 +734,44 @@ void main() {
       await _waitUntil(() => kdbx.loadCallCount >= 1);
 
       expect(kdbx.loadCallCount, greaterThanOrEqualTo(1));
+    });
+
+    // The shell reopens the conflict sheet when both `pendingSyncConflict`
+    // and `syncError` are set.
+    test('keepLocal forwards the shown conflict; a newer conflict coming back '
+        'is surfaced again', () async {
+      SyncConflict conflict(String remoteChecksum) => SyncConflict(
+        databasePath: _kDbPath,
+        remoteFileId: 'file-123',
+        remoteFileName: 'test.kdbx',
+        localChecksum: 'local',
+        remoteChecksum: remoteChecksum,
+      );
+      final shown = conflict('shown');
+      final newer = conflict('newer');
+      final repo = _FakeSyncRepo()
+        ..mapping = _testMapping.copyWith(autoSyncEnabled: false)
+        ..isConnectedResult = true
+        ..syncResult = SyncNowConflict(newer);
+      final bloc = _makeBloc(repo, _FakeVaultKdbxService());
+      addTearDown(bloc.close);
+
+      bloc.add(const InitializeVault());
+      await _waitUntil(
+        () => bloc.state.isDriveConnected && bloc.state.isDriveLinked,
+      );
+
+      bloc.add(
+        SyncCurrentDatabaseNow(
+          resolution: SyncConflictResolution.keepLocal,
+          shownConflict: shown,
+        ),
+      );
+      await _waitUntil(() => bloc.state.syncError != null);
+
+      expect(repo.lastShownConflict, same(shown));
+      expect(bloc.state.pendingSyncConflict, newer);
+      expect(bloc.state.syncStatus, DatabaseSyncStatus.conflict);
     });
 
     // spec-005 T7 non-negotiable: offline is derived ONLY from a
@@ -1324,6 +1365,7 @@ class _FakeSyncRepo implements DatabaseSyncRepository {
   bool isConnectedResult = false;
   SyncNowResult syncResult = const SyncNowSuccess();
   int syncNowCallCount = 0;
+  SyncConflict? lastShownConflict;
 
   /// spec-005 T7: when set, `syncNow` throws this instead of returning
   /// [syncResult] — lets tests exercise `SocketException` (offline) vs any
@@ -1345,8 +1387,10 @@ class _FakeSyncRepo implements DatabaseSyncRepository {
   Future<SyncNowResult> syncNow(
     String path, {
     SyncConflictResolution? resolution,
+    SyncConflict? shownConflict,
   }) async {
     syncNowCallCount += 1;
+    lastShownConflict = shownConflict;
     final error = syncNowError;
     if (error != null) {
       throw error;

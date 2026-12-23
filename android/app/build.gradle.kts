@@ -48,7 +48,13 @@ android {
 
     buildTypes {
         debug {
-            signingConfig = signingConfigs.getByName("upload")
+            // Google Sign-In on Android matches the package + signing SHA-1
+            // registered in Google Cloud, so debug signs with the upload key
+            // when one is configured. Without key.properties debug falls back to
+            // the standard debug key: the app builds, but Drive sign-in fails.
+            signingConfig = signingConfigs.getByName(
+                if (keystorePropertiesFile.exists()) "upload" else "debug",
+            )
         }
 
         release {
@@ -117,10 +123,24 @@ play {
     )
     // Play rejects non-draft releases until the app has been published once.
     track.set(System.getenv("GOOGLE_PLAY_TRACK")?.takeIf { it.isNotBlank() } ?: "internal")
+    // The GOOGLE_PLAY_RELEASE_STATUS repository variable may hold either the
+    // enum constant (COMPLETED) or the name Play's own API uses (completed,
+    // inProgress). `ReleaseStatus.valueOf` accepts only the first, exactly
+    // cased, and failed the v1.0.1+114 release with "No enum constant
+    // ReleaseStatus.completed". Both spellings are read here, in any case, and
+    // anything else says so in words instead of naming a missing constant.
+    val requestedStatus =
+        System.getenv("GOOGLE_PLAY_RELEASE_STATUS")?.takeIf { it.isNotBlank() } ?: "DRAFT"
     releaseStatus.set(
-        ReleaseStatus.valueOf(
-            System.getenv("GOOGLE_PLAY_RELEASE_STATUS")?.takeIf { it.isNotBlank() } ?: "DRAFT"
-        )
+        ReleaseStatus.values().firstOrNull {
+            it.name.equals(requestedStatus, ignoreCase = true) ||
+                it.publishedName.equals(requestedStatus, ignoreCase = true)
+        }
+            ?: throw GradleException(
+                "GOOGLE_PLAY_RELEASE_STATUS is '$requestedStatus'. Expected one of " +
+                    ReleaseStatus.values().joinToString { "${it.name} (${it.publishedName})" } +
+                    "."
+            )
     )
     artifactDir.set(
         rootProject.layout.buildDirectory.dir("app/outputs/bundle/release").get().asFile

@@ -2742,6 +2742,7 @@ class _FakeSyncRepository implements DatabaseSyncRepository {
   Future<SyncNowResult> syncNow(
     String databasePath, {
     SyncConflictResolution? resolution,
+    SyncConflict? shownConflict,
   }) async {
     return const SyncNowSuccess();
   }

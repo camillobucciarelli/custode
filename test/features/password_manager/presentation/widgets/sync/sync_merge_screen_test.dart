@@ -444,6 +444,7 @@ class _ConflictSyncRepository extends FakeDatabaseSyncRepository {
   Future<SyncNowResult> syncNow(
     String databasePath, {
     SyncConflictResolution? resolution,
+    SyncConflict? shownConflict,
   }) async => SyncNowConflict(
     SyncConflict(
       databasePath: databasePath,

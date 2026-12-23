@@ -31,6 +31,7 @@ import '../data/services/drive_auth_service.dart';
 import '../data/services/google_drive_api_service.dart';
 import '../data/services/google_drive_storage_provider.dart';
 import '../data/services/google_oauth_config.dart';
+import '../data/services/google_sign_in_gateway.dart';
 import '../data/services/vault_csv_import_service.dart';
 import '../data/services/vault_duplicate_service.dart';
 import '../data/services/vault_kdbx_service.dart';
@@ -205,11 +206,15 @@ void registerPasswordManagerDataDependencies(
   );
   sl.registerLazySingleton(() => GoogleOAuthConfig.fromEnvironment());
   sl.registerLazySingleton(() => DesktopOAuthPkceService(httpClient: sl()));
+  sl.registerLazySingleton<GoogleSignInGateway>(
+    () => PluginGoogleSignInGateway(),
+  );
   sl.registerLazySingleton(
     () => DriveAuthService(
       config: sl(),
       googleTokenDataSource: sl(),
       desktopOAuthPkceService: sl(),
+      googleSignInGateway: sl(),
     ),
   );
   sl.registerLazySingleton(

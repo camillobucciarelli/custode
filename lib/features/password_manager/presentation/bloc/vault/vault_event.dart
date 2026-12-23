@@ -422,14 +422,18 @@ class LinkCurrentDatabaseToDrive extends VaultEvent {
 class SyncCurrentDatabaseNow extends VaultEvent {
   const SyncCurrentDatabaseNow({
     this.resolution,
+    this.shownConflict,
     this.silentIfConflict = false,
   });
 
   final SyncConflictResolution? resolution;
+
+  /// The conflict the user was looking at when choosing [resolution].
+  final SyncConflict? shownConflict;
   final bool silentIfConflict;
 
   @override
-  List<Object?> get props => [resolution, silentIfConflict];
+  List<Object?> get props => [resolution, shownConflict, silentIfConflict];
 }
 
 class ToggleCurrentDatabaseAutoSync extends VaultEvent {
