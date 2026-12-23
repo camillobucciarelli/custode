@@ -139,7 +139,7 @@ jobs:
         with:
           name: android-aab
           path: build/app/outputs/bundle/release/app-release.aab
-          retention-days: 1
+          retention-days: 7
 
   google-play-publish:
     needs: [ version, android ]
@@ -192,6 +192,7 @@ jobs:
   linux:
     needs: version
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
         with:
@@ -272,7 +273,7 @@ jobs:
         with:
           name: ios-xcarchive
           path: ${{ steps.locate.outputs.archive_dir }}/Runner-ios.xcarchive
-          retention-days: 1
+          retention-days: 7
 
       - name: Upload xcarchive artifact (retry)
         if: steps.upload.outcome == 'failure'
@@ -280,7 +281,7 @@ jobs:
         with:
           name: ios-xcarchive
           path: ${{ steps.locate.outputs.archive_dir }}/Runner-ios.xcarchive
-          retention-days: 1
+          retention-days: 7
           overwrite: true
 
   ios-app-store-publish:
@@ -383,7 +384,7 @@ jobs:
         with:
           name: macos-xcarchive
           path: dist/macos-xcarchive.tar.gz
-          retention-days: 1
+          retention-days: 7
 
       - name: Upload xcarchive artifact (retry)
         if: steps.upload.outcome == 'failure'
@@ -391,7 +392,7 @@ jobs:
         with:
           name: macos-xcarchive
           path: dist/macos-xcarchive.tar.gz
-          retention-days: 1
+          retention-days: 7
           overwrite: true
 
   macos-app-store-publish:
@@ -467,7 +468,7 @@ jobs:
         with:
           name: chrome-extension-zip
           path: desktop/browser_extension/dist/keyvault-browser-extension.zip
-          retention-days: 1
+          retention-days: 7
 
   chrome-web-store-publish:
     needs: [ version, chrome ]
