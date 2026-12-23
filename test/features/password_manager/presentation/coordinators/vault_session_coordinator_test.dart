@@ -765,6 +765,20 @@ void main() {
       expect(appleAutofillV2Coordinator.clearCallCount, 1);
     });
 
+    test('changeDatabase drops the active database even when clearing the '
+        'AutoFill credentials fails', () async {
+      registryRepository.activeId = 'db-1';
+      final failure = Exception('clear failed');
+      appleAutofillV2Coordinator.clearError = failure;
+
+      await expectLater(
+        coordinator.changeDatabase(currentDatabasePath: '/tmp/a.kdbx'),
+        throwsA(same(failure)),
+      );
+
+      expect(registryRepository.activeId, isNull);
+    });
+
     test('lockVault clears Apple autofill credentials but keeps the stored '
         'biometric credential (spec-011)', () async {
       secureDataSource.passwords['db-1'] = 'secret';
@@ -1009,10 +1023,13 @@ class _FakeAppleAutofillV2Coordinator
     implements AppleAutofillV2CoordinatorContract {
   int clearCallCount = 0;
   int publishCallCount = 0;
+  Object? clearError;
 
   @override
   Future<void> clearCredentials({String? databasePath}) async {
     clearCallCount += 1;
+    final error = clearError;
+    if (error != null) throw error;
   }
 
   @override

@@ -12,10 +12,31 @@
 //                 .tablet, i.e. 1024, which is not where the columns fit)
 //
 // The 600 boundary is unchanged and still swaps the tab bar for the rail.
+import 'dart:async';
+
+import 'package:flutter/services.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:password_manager/features/password_manager/domain/models/database_sync_mapping.dart';
+import 'package:password_manager/features/password_manager/domain/models/sync_conflict.dart';
+import 'package:password_manager/features/password_manager/domain/models/vault_entry.dart';
+import 'package:password_manager/features/password_manager/domain/models/vault_snapshot.dart';
+import 'package:password_manager/features/password_manager/domain/repositories/database_sync_repository.dart';
+import 'package:password_manager/features/password_manager/domain/repositories/menu_bar_port.dart';
+import 'package:password_manager/features/password_manager/presentation/bloc/database_selection/database_selection_bloc.dart';
+import 'package:password_manager/features/password_manager/presentation/bloc/database_selection/database_selection_event.dart';
+import 'package:password_manager/features/password_manager/presentation/bloc/vault/vault_bloc.dart';
+import 'package:password_manager/features/password_manager/presentation/bloc/vault/vault_event.dart';
+import 'package:password_manager/features/password_manager/presentation/coordinators/apple_autofill_v2_coordinator.dart';
+import 'package:password_manager/features/password_manager/presentation/coordinators/database_session_coordinator.dart';
+import 'package:password_manager/features/password_manager/presentation/coordinators/vault_session_coordinator.dart';
 import 'package:password_manager/features/password_manager/presentation/navigation/vault_shell_router.dart';
+import 'package:password_manager/features/password_manager/presentation/screens/database_selection_screen.dart';
+import 'package:password_manager/features/password_manager/presentation/screens/vault_screen.dart';
+import 'package:password_manager/injection_container.dart' as di;
 
+import 'vault/vault_navigation_fixture.dart';
 import 'vault/vault_shell_test_utils.dart';
 
 void main() {
@@ -277,4 +298,308 @@ void main() {
       },
     );
   });
+
+  group('closing the database', () {
+    late _LinkedSyncRepository sync;
+    late _PublishCountingAutofill autofill;
+    late _ClosingSessionCoordinator session;
+    late _GatedVaultKdbxService kdbx;
+
+    /// A vault with entries, linked to a connected Drive, on Settings.
+    Future<VaultBloc> pumpSettings(WidgetTester tester) async {
+      tester.view.physicalSize = const Size(1024, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      sync = _LinkedSyncRepository();
+      autofill = _PublishCountingAutofill();
+      session = _ClosingSessionCoordinator();
+      kdbx = _GatedVaultKdbxService();
+      final selectionBloc = DatabaseSelectionBloc(
+        databaseSessionCoordinator: _EmptyDatabaseSessionCoordinator(),
+      )..add(CheckInitialDatabase());
+      addTearDown(selectionBloc.close);
+      await tester.pumpWidget(
+        BlocProvider<DatabaseSelectionBloc>.value(
+          value: selectionBloc,
+          child: await pumpableVaultShell(
+            databaseSyncRepository: sync,
+            vaultKdbxService: kdbx,
+            appleAutofillV2Coordinator: autofill,
+            vaultSessionCoordinator: session,
+            sessionPassword: 'fixture-master',
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Settings'));
+      await tester.pumpAndSettle();
+      return tester.element(find.byType(Scaffold).first).read<VaultBloc>();
+    }
+
+    Future<void> confirmClose(WidgetTester tester) async {
+      await tester.tap(find.byTooltip('Close database'));
+      // Not `pumpAndSettle`: a held reload keeps a spinner running.
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      // The dialog's title carries the same words as its button.
+      await tester.tap(find.text('Close database').last);
+      await tester.pump(const Duration(milliseconds: 400));
+    }
+
+    void expectOnSelectionScreen(WidgetTester tester) {
+      expect(find.byType(DatabaseSelectionScreen), findsOneWidget);
+      expect(find.byType(VaultScreen, skipOffstage: false), findsNothing);
+      final navigator = tester.state<NavigatorState>(
+        find.byType(Navigator).first,
+      );
+      expect(navigator.canPop(), isFalse);
+    }
+
+    testWidgets('a sync waiting in the debounce never runs', (tester) async {
+      final bloc = await pumpSettings(tester);
+      final cleared = session.changeGate = Completer<void>();
+      bloc.add(
+        const UpdateVaultEntry(
+          entryId: 'entry-gmail',
+          title: 'Renamed',
+          username: 'user',
+          password: 'pw',
+          url: '',
+          notes: '',
+        ),
+      );
+      await tester.pump();
+      expect(kdbx.calls, hasLength(1));
+
+      await confirmClose(tester);
+      expect(session.changeDatabaseCalls, 1);
+      final syncs = sync.syncNowCalls;
+      final published = autofill.publishCalls;
+
+      await tester.pump(const Duration(seconds: 3));
+
+      expect(sync.syncNowCalls, syncs);
+      expect(autofill.publishCalls, published);
+
+      cleared.complete();
+      await tester.pumpAndSettle();
+      expectOnSelectionScreen(tester);
+    });
+
+    testWidgets('a lock asked for meanwhile does not run on top of it', (
+      tester,
+    ) async {
+      await pumpSettings(tester);
+      final cleared = session.changeGate = Completer<void>();
+      await confirmClose(tester);
+
+      // A lock asked for meanwhile must not run on top of the close.
+      di.sl<MenuBarPort>().initialize();
+      await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+        'dev.camillobucciarelli.custode/menu_bar',
+        const StandardMethodCodec().encodeMethodCall(
+          const MethodCall('lockVault'),
+        ),
+        (_) {},
+      );
+      await tester.pump();
+      expect(session.lockVaultCalls, 0);
+
+      cleared.complete();
+      await tester.pumpAndSettle();
+      expectOnSelectionScreen(tester);
+    });
+
+    testWidgets('a reload in flight finishes with its password and never '
+        'publishes', (tester) async {
+      final bloc = await pumpSettings(tester);
+      final published = autofill.publishCalls;
+      final gate = kdbx.loadGate = Completer<void>();
+      bloc.add(const RefreshVault());
+      await tester.pump();
+
+      await confirmClose(tester);
+      await tester.pumpAndSettle();
+      expectOnSelectionScreen(tester);
+      kdbx.recycleBinPasswords.clear();
+      gate.complete();
+      await tester.pumpAndSettle();
+
+      expect(kdbx.recycleBinPasswords, ['fixture-master']);
+      expect(autofill.publishCalls, published);
+    });
+
+    testWidgets('a sync in flight never publishes', (tester) async {
+      final bloc = await pumpSettings(tester);
+      final published = autofill.publishCalls;
+      final syncs = sync.syncNowCalls;
+      final gate = sync.syncGate = Completer<void>();
+      bloc.add(const BackgroundDriveSync());
+      await tester.pump();
+      expect(sync.syncNowCalls, syncs + 1);
+
+      await confirmClose(tester);
+      gate.complete();
+      await tester.pumpAndSettle();
+
+      expect(autofill.publishCalls, published);
+      expectOnSelectionScreen(tester);
+    });
+
+    testWidgets('a failed close still leaves, and says what may remain', (
+      tester,
+    ) async {
+      final bloc = await pumpSettings(tester);
+      expect(bloc.state.allEntries, isNotEmpty);
+      session.changeError = Exception('clear failed');
+
+      await confirmClose(tester);
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(bloc.state.allEntries, isEmpty);
+      expectOnSelectionScreen(tester);
+      expect(
+        find
+            .descendant(
+              of: find.byType(DatabaseSelectionScreen),
+              matching: find.text(
+                'Database closed, but its AutoFill credentials may not have '
+                'been removed.',
+              ),
+            )
+            .hitTestable(),
+        findsOneWidget,
+      );
+    });
+  });
+}
+
+class _LinkedSyncRepository implements DatabaseSyncRepository {
+  int syncNowCalls = 0;
+  Completer<void>? syncGate;
+
+  @override
+  Future<bool> isConnected() async => true;
+
+  @override
+  Future<DatabaseSyncMapping?> getMapping(String path) async =>
+      DatabaseSyncMapping(
+        databasePath: path,
+        providerId: 'google_drive',
+        remoteFileId: 'file-123',
+        remoteFileName: 'test.kdbx',
+        autoSyncEnabled: true,
+      );
+
+  @override
+  Future<SyncNowResult> syncNow(
+    String path, {
+    SyncConflictResolution? resolution,
+    SyncConflict? shownConflict,
+  }) async {
+    syncNowCalls++;
+    await syncGate?.future;
+    return const SyncNowSuccess();
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _PublishCountingAutofill extends NoopAppleAutofillV2Coordinator {
+  int publishCalls = 0;
+
+  @override
+  Future<void> publishVault({
+    required String databasePath,
+    required List<VaultEntry> entries,
+  }) async {
+    publishCalls++;
+  }
+}
+
+class _ClosingSessionCoordinator implements VaultSessionCoordinator {
+  int changeDatabaseCalls = 0;
+  int lockVaultCalls = 0;
+  Completer<void>? changeGate;
+  Object? changeError;
+
+  @override
+  Future<void> changeDatabase({required String currentDatabasePath}) async {
+    changeDatabaseCalls++;
+    await changeGate?.future;
+    final error = changeError;
+    if (error != null) throw error;
+  }
+
+  @override
+  Future<void> lockVault({required String currentDatabasePath}) async {
+    lockVaultCalls++;
+  }
+
+  @override
+  Future<String?> getSelectedKeyFilePath() async => null;
+
+  @override
+  Future<String?> getPersistedKeyFilePath(String databasePath) async => null;
+
+  @override
+  Future<bool> getBiometricProtectionEnabledForPath({
+    required String databasePath,
+  }) async => false;
+
+  @override
+  Future<int?> getInactivityLockTimeoutForPath({
+    required String databasePath,
+  }) async => null;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// The navigation fixture, able to hold a read and recording the password.
+class _GatedVaultKdbxService extends NavigationFixtureVaultKdbxService {
+  Completer<void>? loadGate;
+  final List<String> recycleBinPasswords = [];
+
+  @override
+  Future<VaultSnapshot> loadVault({
+    required String databasePath,
+    required String password,
+    String? keyFilePath,
+    String? currentGroupId,
+  }) async {
+    await loadGate?.future;
+    return super.loadVault(
+      databasePath: databasePath,
+      password: password,
+      keyFilePath: keyFilePath,
+      currentGroupId: currentGroupId,
+    );
+  }
+
+  @override
+  Future<List<VaultEntry>> loadRecycleBinEntries({
+    required String databasePath,
+    required String password,
+    String? keyFilePath,
+  }) async {
+    recycleBinPasswords.add(password);
+    return const [];
+  }
+}
+
+/// No registered database: the selection screen settles on Welcome.
+class _EmptyDatabaseSessionCoordinator implements DatabaseSessionCoordinator {
+  @override
+  Future<DatabaseSelectionSessionResult> checkInitialDatabase() async =>
+      const DatabaseSelectionSessionResult(
+        status: DatabaseSessionStatus.unselected,
+        items: [],
+      );
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
