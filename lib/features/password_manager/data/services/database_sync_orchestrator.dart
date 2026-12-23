@@ -233,12 +233,7 @@ class DatabaseSyncOrchestrator {
       }
 
       _logSyncConflict(
-        databasePath: databasePath,
-        remoteFileName: mapping.remoteFileName,
-        localChecksum: localChecksum,
-        remoteChecksum: remoteChecksum,
-        previousLocalChecksum: previousLocal,
-        previousRemoteChecksum: previousRemote,
+        providerId: mapping.providerId,
         localChanged: true,
         remoteChanged: true,
         firstSyncWithoutBaseline: true,
@@ -309,12 +304,7 @@ class DatabaseSyncOrchestrator {
             uploadRaced ||
             resolution == SyncConflictResolution.useRemote)) {
       _logSyncConflict(
-        databasePath: databasePath,
-        remoteFileName: mapping.remoteFileName,
-        localChecksum: localChecksum,
-        remoteChecksum: remoteChecksum,
-        previousLocalChecksum: previousLocal,
-        previousRemoteChecksum: previousRemote,
+        providerId: mapping.providerId,
         localChanged: localChanged,
         remoteChanged: remoteChanged,
         firstSyncWithoutBaseline: false,
@@ -588,13 +578,9 @@ class DatabaseSyncOrchestrator {
     return _RemoteChecksumSnapshot(value: checksum, computedFromDownload: true);
   }
 
+  /// Never a path, a file name, a remote id or a checksum.
   void _logSyncConflict({
-    required String databasePath,
-    required String remoteFileName,
-    required String localChecksum,
-    required String remoteChecksum,
-    required String? previousLocalChecksum,
-    required String? previousRemoteChecksum,
+    required String providerId,
     required bool localChanged,
     required bool remoteChanged,
     required bool firstSyncWithoutBaseline,
@@ -602,14 +588,11 @@ class DatabaseSyncOrchestrator {
   }) {
     logWarning(
       'Sync conflict details '
-      '(db: $databasePath, file: $remoteFileName, '
+      '(provider: $providerId, '
       'localChanged: $localChanged, remoteChanged: $remoteChanged, '
       'firstSyncWithoutBaseline: $firstSyncWithoutBaseline, '
       'remoteChecksumComputedFromDownload: '
-      '$remoteChecksumComputedFromDownload, '
-      'previousLocalChecksum: ${previousLocalChecksum ?? 'null'}, '
-      'previousRemoteChecksum: ${previousRemoteChecksum ?? 'null'}, '
-      'localChecksum: $localChecksum, remoteChecksum: $remoteChecksum)',
+      '$remoteChecksumComputedFromDownload)',
     );
   }
 }

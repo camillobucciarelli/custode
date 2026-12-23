@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:loggy/loggy.dart';
 import 'package:password_manager/features/password_manager/data/datasources/sync_metadata_data_source.dart';
 import 'package:password_manager/features/password_manager/data/repositories/database_sync_repository_impl.dart';
 import 'package:password_manager/features/password_manager/data/services/cloud_storage_provider_lookup.dart';
@@ -140,6 +141,52 @@ void _suite() {
       expect(conflict.remoteChecksum, _hash(remoteBytes));
     },
   );
+
+  for (final baseline in [null, 'old-checksum']) {
+    test('a conflict log identifies nothing, baseline: $baseline', () async {
+      final logs = _LogSink();
+      Loggy.initLoggy(logPrinter: logs);
+      final localBytes = Uint8List.fromList([1, 2, 3]);
+      final remoteBytes = Uint8List.fromList([9, 8, 7]);
+      final localFile = await _createTempDatabase(localBytes);
+      addTearDown(() => localFile.parent.delete(recursive: true));
+      await metadata.upsertMapping(
+        localFile.path,
+        DatabaseSyncMapping(
+          databasePath: localFile.path,
+          providerId: 'google_drive',
+          remoteFileId: 'remote-file-log',
+          remoteFileName: 'private-name.kdbx',
+          lastSyncedLocalChecksum: baseline,
+          lastSyncedRemoteChecksum: baseline,
+        ),
+      );
+      provider.setFile(
+        id: 'remote-file-log',
+        name: 'private-name.kdbx',
+        bytes: remoteBytes,
+        md5Checksum: _hash(remoteBytes),
+      );
+
+      expect(
+        await orchestrator.syncNow(localFile.path),
+        isA<SyncNowConflict>(),
+      );
+
+      final log = logs.messages.single;
+      for (final private in [
+        localFile.parent.path,
+        '.kdbx',
+        'remote-file-log',
+        'old-checksum',
+        _hash(localBytes),
+        _hash(remoteBytes),
+      ]) {
+        expect(log, isNot(contains(private)));
+      }
+      expect(log, contains('provider: google_drive'));
+    });
+  }
 
   test('remote checksum fallback via download avoids false conflict', () async {
     final localBytes = Uint8List.fromList([11, 12, 13, 14]);
@@ -2130,4 +2177,11 @@ class _RemoteFileState {
   final String? md5Checksum;
   final DateTime modifiedTime;
   final String? revision;
+}
+
+class _LogSink extends LoggyPrinter {
+  final messages = <String>[];
+
+  @override
+  void onLog(LogRecord record) => messages.add('$record ${record.error}');
 }

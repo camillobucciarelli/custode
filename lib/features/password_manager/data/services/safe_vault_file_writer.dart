@@ -202,7 +202,11 @@ class SafeVaultFileIo {
     // `--` so a path that begins with `-` is never parsed as an option.
     final result = await Process.run('chmod', [octal, '--', path]);
     if (result.exitCode != 0) {
-      throw FileSystemException('chmod $octal failed: ${result.stderr}', path);
+      // Not stderr: it names the path, and this message is logged.
+      throw FileSystemException(
+        'chmod $octal failed (exit ${result.exitCode})',
+        path,
+      );
     }
   }
 
