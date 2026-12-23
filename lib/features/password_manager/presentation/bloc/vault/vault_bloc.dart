@@ -1118,6 +1118,7 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
           groups: snapshot.groups,
           entries: snapshot.entries,
           allEntries: snapshot.allEntries,
+          encryption: snapshot.encryption,
           visibleEntries: _computeVisibleEntries(
             entries: snapshot.allEntries,
             searchQuery: state.searchQuery,
@@ -2656,6 +2657,7 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
     await _performSync(
       emit,
       resolution: event.resolution,
+      shownConflict: event.shownConflict,
       silentIfConflict: event.silentIfConflict,
     );
     await _reload(
@@ -3367,6 +3369,7 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
   Future<void> _performSync(
     Emitter<VaultState> emit, {
     SyncConflictResolution? resolution,
+    SyncConflict? shownConflict,
     bool silentIfConflict = false,
     bool emitSyncingStatus = true,
   }) async {
@@ -3394,6 +3397,7 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
       final result = await syncDatabaseNow(
         state.databasePath,
         resolution: resolution,
+        shownConflict: shownConflict,
       );
 
       if (result is SyncNowConflict) {

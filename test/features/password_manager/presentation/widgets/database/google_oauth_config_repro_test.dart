@@ -17,6 +17,8 @@ import 'package:password_manager/core/widgets/kv_bottom_sheet.dart';
 import 'package:password_manager/features/password_manager/presentation/widgets/sync/remote_file_picker.dart';
 import 'package:xml/xml.dart';
 
+import '../../../../../support/fake_google_sign_in_gateway.dart';
+
 const _iosClientId = String.fromEnvironment('GOOGLE_IOS_CLIENT_ID');
 const _syntheticDesktopConfig = GoogleOAuthConfig(
   mobileClientId: null,
@@ -69,6 +71,7 @@ void main() {
       config: _syntheticDesktopConfig,
       googleTokenDataSource: _NoopGoogleTokenDataSource(),
       desktopOAuthPkceService: pkce,
+      googleSignInGateway: FakeGoogleSignInGateway(),
       isDesktopOverride: true,
     );
 
