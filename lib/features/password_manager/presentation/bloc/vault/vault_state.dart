@@ -50,6 +50,7 @@ class VaultState extends Equatable {
     this.autoSyncEnabled = true,
     this.syncStatus = DatabaseSyncStatus.disconnected,
     this.syncError,
+    this.syncFailure,
     this.driveReconnectRequired = false,
     this.lastSyncAt,
     this.lastSyncedLocalChecksum,
@@ -143,6 +144,10 @@ class VaultState extends Equatable {
   final bool autoSyncEnabled;
   final DatabaseSyncStatus syncStatus;
   final String? syncError;
+
+  /// Why the last sync failed, for as long as [syncStatus] stays there:
+  /// [syncError] is one-shot, cleared once its message was shown.
+  final String? syncFailure;
   final bool driveReconnectRequired;
   final DateTime? lastSyncAt;
 
@@ -259,6 +264,7 @@ class VaultState extends Equatable {
     bool? autoSyncEnabled,
     DatabaseSyncStatus? syncStatus,
     String? syncError,
+    String? syncFailure,
     bool? driveReconnectRequired,
     DateTime? lastSyncAt,
     String? lastSyncedLocalChecksum,
@@ -332,6 +338,7 @@ class VaultState extends Equatable {
       autoSyncEnabled: autoSyncEnabled ?? this.autoSyncEnabled,
       syncStatus: syncStatus ?? this.syncStatus,
       syncError: clearSyncError ? null : syncError ?? this.syncError,
+      syncFailure: syncStatus == null ? this.syncFailure : syncFailure,
       driveReconnectRequired:
           driveReconnectRequired ?? this.driveReconnectRequired,
       lastSyncAt: lastSyncAt ?? this.lastSyncAt,
@@ -460,6 +467,7 @@ class VaultState extends Equatable {
     autoSyncEnabled,
     syncStatus,
     syncError,
+    syncFailure,
     driveReconnectRequired,
     lastSyncAt,
     lastSyncedLocalChecksum,

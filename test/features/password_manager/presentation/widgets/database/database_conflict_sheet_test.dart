@@ -9,7 +9,7 @@ void main() {
   Future<List<DatabaseDuplicateResolution?>> open(
     WidgetTester tester, {
     bool recommendExisting = true,
-    bool importedRemote = true,
+    String? importedProviderId = 'google_drive',
     bool allowReplace = true,
     ThemeMode themeMode = ThemeMode.light,
   }) async {
@@ -21,9 +21,9 @@ void main() {
           await showDatabaseConflictSheet(
             context,
             importedName: 'Personal.kdbx',
-            importedRemote: importedRemote,
+            importedProviderId: importedProviderId,
             existingName: 'Personal.kdbx',
-            existingRemote: false,
+            existingProviderId: null,
             recommendExisting: recommendExisting,
             allowReplace: allowReplace,
           ),
@@ -119,7 +119,7 @@ void main() {
   });
 
   testWidgets('a local import is labelled This device', (tester) async {
-    await open(tester, importedRemote: false);
+    await open(tester, importedProviderId: null);
 
     expect(find.text('Personal.kdbx (This device)'), findsNWidgets(2));
   });

@@ -169,6 +169,7 @@ class _VaultSyncDestinationState extends State<_VaultSyncDestination> {
                 localChecksum: state.lastSyncedLocalChecksum,
                 autoSyncEnabled: state.autoSyncEnabled,
                 syncError: state.syncError,
+                syncFailure: state.syncFailure,
                 reconnectRequired: state.driveReconnectRequired,
                 isReconnecting: _isReconnecting,
                 recentActivity: _recentActivity(state),
@@ -249,7 +250,9 @@ class _VaultSyncDestinationState extends State<_VaultSyncDestination> {
     return [
       SyncActivityItem(
         icon: AppGlyph.import,
-        title: 'Synced with Drive',
+        title:
+            'Synced with '
+            '${syncProviderById(state.activeProviderId).shortName}',
         meta: _formatSyncDateTime(state.lastSyncAt!),
       ),
     ];
@@ -402,11 +405,14 @@ class _RemoteFilePickerScreenState extends State<_RemoteFilePickerScreen> {
                     onPressed: () => VaultOperationScope.of(context).cancel(),
                   ),
                   const SizedBox(width: 12),
-                  Text(
-                    'Link to a Drive file',
-                    style: AppTextStyles.panelTitleLarge.copyWith(
-                      fontSize: 17,
-                      color: colors.textPrimary,
+                  Expanded(
+                    child: Text(
+                      'Link to a '
+                      '${syncProviderById(widget.providerId).shortName} file',
+                      style: AppTextStyles.panelTitleLarge.copyWith(
+                        fontSize: 17,
+                        color: colors.textPrimary,
+                      ),
                     ),
                   ),
                 ],
@@ -459,6 +465,10 @@ class _RemoteFilePickerScreenState extends State<_RemoteFilePickerScreen> {
                                 ),
                               )
                             : RemoteFileList(
+                                provider: provider,
+                                emptyMessage: _query.trim().isEmpty
+                                    ? provider.emptyFolderHint
+                                    : null,
                                 files: state.remoteFiles,
                                 isLoading: state.isLoadingRemoteFiles,
                                 errorMessage: state.remoteFilesError,
@@ -543,7 +553,10 @@ Future<void> _showSyncConflictDialog(
   final resolution = await router.open<SyncConflictRouteResult>(
     context: context,
     surface: SyncConflictSurface<SyncConflictRouteResult>(
-      builder: (dialogContext) => _SyncConflictSheet(conflict: conflict),
+      builder: (dialogContext) => _SyncConflictSheet(
+        conflict: conflict,
+        provider: syncProviderById(bloc.state.activeProviderId),
+      ),
     ),
   );
 
@@ -614,9 +627,10 @@ Future<void> _openSyncMergeReview({
 /// mono 11, `remoteModifiedTime`; Keep local / Use remote / Cancel with
 /// which-side labels. `SyncConflictResolution` semantics unchanged.
 class _SyncConflictSheet extends StatelessWidget {
-  const _SyncConflictSheet({required this.conflict});
+  const _SyncConflictSheet({required this.conflict, required this.provider});
 
   final SyncConflict conflict;
+  final SyncProviderPresentation provider;
 
   @override
   Widget build(BuildContext context) {
@@ -655,9 +669,16 @@ class _SyncConflictSheet extends StatelessWidget {
           ),
           const SizedBox(height: 6),
           Text(
-            'This device and "${conflict.remoteFileName}" on Drive were both '
-            'edited since the last sync. Pick which one to keep — the '
-            'other is not deleted, it stays as a Drive revision.',
+            // Only Google Drive is known to keep the version not picked.
+            provider.id == googleDriveProviderId
+                ? 'This device and "${conflict.remoteFileName}" on Drive were '
+                      'both edited since the last sync. Pick which one to keep '
+                      '— the other is not deleted, it stays as a Drive '
+                      'revision.'
+                : 'This device and "${conflict.remoteFileName}" on '
+                      '${provider.shortName} were both edited since the last '
+                      'sync. Pick which one to keep, or review them field by '
+                      'field.',
             style: AppTextStyles.body.copyWith(color: colors.textSecondary),
           ),
           const SizedBox(height: 14),
@@ -669,7 +690,7 @@ class _SyncConflictSheet extends StatelessWidget {
           ),
           const SizedBox(height: 9),
           _VersionCard(
-            label: 'Drive',
+            label: provider.shortName,
             meta: _shortChecksum(conflict.remoteChecksum),
             secondaryMeta: conflict.remoteModifiedTime == null
                 ? null
@@ -732,7 +753,7 @@ class _SyncConflictSheet extends StatelessWidget {
                   'Remote checksum source',
                   conflict.remoteChecksumComputedFromDownload == true
                       ? 'download-fallback'
-                      : 'metadata-md5',
+                      : provider.checksumSource,
                 ),
               ],
             ),

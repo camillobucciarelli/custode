@@ -30,7 +30,7 @@ class DropboxDesktopAuthService extends DropboxPkceAuthService {
   @override
   Future<void> connect() async {
     final page = oauth.waitingPage;
-    final signIn = super.connect()..ignore();
+    final signIn = super.connect();
     if (page != null) await oauth.openBrowser(page);
     await signIn;
   }

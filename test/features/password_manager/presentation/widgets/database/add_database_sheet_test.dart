@@ -6,7 +6,14 @@ import '../../screens/database_selection_unlock_test_utils.dart';
 void main() {
   testWidgets('the title is a heading', (tester) async {
     final handle = tester.ensureSemantics();
-    await tester.pumpWidget(pumpableSheetHost(onOpen: showAddDatabaseSheet));
+    await tester.pumpWidget(
+      pumpableSheetHost(
+        onOpen: (context) => showAddDatabaseSheet(
+          context,
+          availableProviderIds: const {'google_drive'},
+        ),
+      ),
+    );
     await tester.pumpAndSettle();
 
     expect(

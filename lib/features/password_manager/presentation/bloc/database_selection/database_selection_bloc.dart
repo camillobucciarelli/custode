@@ -2,9 +2,13 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:loggy/loggy.dart';
 
 import '../../../domain/errors/database_access_failure.dart';
+import '../../../domain/models/cloud_storage_error.dart';
 import '../../../domain/models/create_database_step.dart';
 import '../../../domain/models/database_dedup_result.dart';
+import '../../../domain/models/database_sync_mapping.dart';
 import '../../coordinators/database_session_coordinator.dart';
+import '../../utils/cloud_storage_error_presentation.dart';
+import '../../utils/sync_provider_presentation.dart';
 import 'database_selection_event.dart';
 import 'database_selection_state.dart';
 
@@ -236,10 +240,11 @@ class DatabaseSelectionBloc
     SelectDriveDatabase event,
     Emitter<DatabaseSelectionState> emit,
   ) async {
+    final provider = syncProviderById(event.remoteProviderId);
     _safeEmit(
       emit,
       DatabaseSelectionLoading(
-        label: 'Downloading from Google Drive…',
+        label: 'Downloading from ${provider.name}…',
         items: state.items,
         remoteAccounts: state.remoteAccounts,
       ),
@@ -253,8 +258,19 @@ class DatabaseSelectionBloc
       _pendingDuplicatePrompt = null;
       _emitResult(emit, result);
     } catch (e, st) {
-      logError('Failed while selecting database from Drive.', e, st);
-      _emitFailure(emit, e);
+      logError('Failed while selecting a remote database.', e, st);
+      if (e is CloudStorageException && provider.id != googleDriveProviderId) {
+        _safeEmit(
+          emit,
+          DatabaseSelectionError(
+            cloudErrorMessage(e, provider, vaultIsHere: false),
+            items: state.items,
+            remoteAccounts: state.remoteAccounts,
+          ),
+        );
+      } else {
+        _emitFailure(emit, e);
+      }
       _safeEmit(
         emit,
         DatabaseSelectionUnselected(
@@ -513,11 +529,20 @@ class DatabaseSelectionBloc
           );
           return;
         }
+        final uploadFailure = result.remoteCreateFailure;
+        final notices = [
+          ?result.message,
+          if (uploadFailure != null)
+            remoteCreateFailedNotice(
+              uploadFailure.providerId,
+              uploadFailure.error,
+            ),
+        ];
         _safeEmit(
           emit,
           DatabaseSelectionSuccess(
             result.path!,
-            userMessage: result.message,
+            userMessage: notices.isEmpty ? null : notices.join(' '),
             openVault: result.openVault,
             items: result.items,
             remoteAccounts: result.remoteAccounts,

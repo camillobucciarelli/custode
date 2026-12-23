@@ -19,7 +19,7 @@ import '../../../../../injection_container.dart' as di;
 import '../../domain/errors/database_access_failure.dart';
 import '../../domain/models/database_dedup_result.dart';
 import '../../domain/repositories/database_file_repository.dart';
-import '../../domain/entities/database_record.dart';
+import '../../domain/repositories/database_sync_repository.dart';
 import '../../domain/models/database_selection_item.dart';
 import '../bloc/database_selection/database_selection_bloc.dart';
 import '../bloc/database_selection/database_selection_event.dart';
@@ -75,7 +75,12 @@ class DatabaseSelectionScreen extends StatelessWidget {
 
   /// Spec 025 FR-L1: the header "+" offers the same two actions as Welcome.
   Future<void> _onAddDatabase(BuildContext context) async {
-    final action = await showAddDatabaseSheet(context);
+    final action = await showAddDatabaseSheet(
+      context,
+      availableProviderIds: di
+          .sl<DatabaseSyncRepository>()
+          .availableProviderIds,
+    );
     if (action == null || !context.mounted) return;
     switch (action) {
       case AddDatabaseAction.create:
@@ -306,14 +311,13 @@ class DatabaseSelectionScreen extends StatelessWidget {
     final decision = await showDatabaseConflictSheet(
       context,
       importedName: prompt.imported.fileName,
-      importedRemote: prompt.imported.sourceType == DatabaseSourceType.drive,
+      importedProviderId: prompt.remoteProviderId,
       existingName: prompt.existingRecord.displayName,
       // Remote means "has a sync mapping" (FR-X4), not the record's origin.
-      existingRemote: state.items.any(
-        (item) =>
-            item.databaseId == prompt.existingRecord.databaseId &&
-            item.remoteProviderId != null,
-      ),
+      existingProviderId: state.items
+          .where((item) => item.databaseId == prompt.existingRecord.databaseId)
+          .firstOrNull
+          ?.remoteProviderId,
       recommendExisting: prompt.matchType != DatabaseDuplicateMatchType.name,
       allowReplace: prompt.canReplaceExisting,
     );
@@ -423,6 +427,9 @@ class DatabaseSelectionScreen extends StatelessWidget {
   Widget _content(BuildContext context, DatabaseSelectionState state) {
     if (state.items.isEmpty) {
       return WelcomeScreen(
+        availableProviderIds: di
+            .sl<DatabaseSyncRepository>()
+            .availableProviderIds,
         onCreateDatabase: () => _onCreateDatabase(context),
         onOpenDatabase: () => _onOpenDatabase(context),
       );

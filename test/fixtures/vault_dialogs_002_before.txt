@@ -16,6 +16,8 @@
 #   literal "Link to a Drive file" (07-09 mock, screen 3 header); the
 #   dialog also split into two one-tap hero actions (create/pick) plus
 #   this picker screen for the "pick existing" path only.
+#   Since spec 010 T020 the title names the linked provider, so only its
+#   fixed part is matched here; the picker's widget tests pin the whole text.
 # - Row 11: FR-5 requires the merge preview as a **bottom sheet** (spec.md
 #   screen 11 "Form: bottom sheet"), not spec-002's provisional
 #   route/pane guess. New surface `MergePreviewSurface`; title/action
@@ -50,7 +52,7 @@
 # and removes them for new and existing records alike, applied on Save through
 # `CreateVaultEntry` / `UpdateVaultEntry`.
 #07|_showAttachmentsDialog|Attachments|-|Close|VaultDone?|route|pane
-08|_pickExistingDriveFile|Link to a Drive file|-|Link|DriveLinkResult?|route|pane
+08|_pickExistingDriveFile|Link to a |-|Link|DriveLinkResult?|route|pane
 09|_showSyncConflictDialog|Both versions changed|This device and "{driveFileName}" on Drive were both edited since the last sync.|Use remote|SyncConflictRouteResult?|sheet|pane
 10|_showDuplicatesDialog|Manage duplicates|-|Close|VaultDone?|route|route
 11|_showMergePreviewSheet|What the merge does|-|Merge and move duplicate|ConfirmDecision?|route|route

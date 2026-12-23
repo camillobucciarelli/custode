@@ -69,7 +69,8 @@ void main() {
     'Delete',
     'Discard',
     'Dismiss',
-    'Drive',
+    // 'Drive', the conflict sheet's cloud side, is the linked provider's short
+    // name since spec 010 T020: an expression, pinned by the widget tests.
     'Edit',
     'Empty bin',
     'Entry',

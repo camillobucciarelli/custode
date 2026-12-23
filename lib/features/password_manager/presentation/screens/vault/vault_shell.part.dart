@@ -898,8 +898,8 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
                       state.infoMessage!.isNotEmpty) {
                     final isSyncInfo =
                         state.infoMessage!.toLowerCase().contains('sync') ||
-                        state.infoMessage!.toLowerCase().contains(
-                          'google drive',
+                        kSyncProviders.any(
+                          (it) => state.infoMessage!.contains(it.name),
                         );
                     if (isSyncInfo) {
                       _showSyncSnackBar(

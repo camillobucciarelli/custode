@@ -23,9 +23,9 @@ import 'source_option_card.dart';
 Future<DatabaseDuplicateResolution?> showDatabaseConflictSheet(
   BuildContext context, {
   required String importedName,
-  required bool importedRemote,
+  required String? importedProviderId,
   required String existingName,
-  required bool existingRemote,
+  required String? existingProviderId,
   required bool recommendExisting,
   bool allowReplace = true,
 }) {
@@ -81,13 +81,13 @@ Future<DatabaseDuplicateResolution?> showDatabaseConflictSheet(
             _SourceLine(
               role: 'Importing',
               name: importedName,
-              remote: importedRemote,
+              providerId: importedProviderId,
             ),
             const SizedBox(height: 6),
             _SourceLine(
               role: 'Existing',
               name: existingName,
-              remote: existingRemote,
+              providerId: existingProviderId,
             ),
             const SizedBox(height: 14),
             option(
@@ -135,12 +135,12 @@ class _SourceLine extends StatelessWidget {
   const _SourceLine({
     required this.role,
     required this.name,
-    required this.remote,
+    required this.providerId,
   });
 
   final String role;
   final String name;
-  final bool remote;
+  final String? providerId;
 
   @override
   Widget build(BuildContext context) {
@@ -164,7 +164,7 @@ class _SourceLine extends StatelessWidget {
                     ),
                   ),
                   TextSpan(
-                    text: ' (${databaseSourceLabel(remote: remote)})',
+                    text: ' (${databaseSourceLabel(providerId: providerId)})',
                     style: secondary,
                   ),
                 ],

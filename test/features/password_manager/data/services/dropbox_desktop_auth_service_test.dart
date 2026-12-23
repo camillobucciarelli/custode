@@ -229,9 +229,10 @@ void main() {
 
       browser = (_) => throw StateError('no browser');
       await expectLater(auth.connect(), throwsA(anything));
-      final cancelled = expectLater(first, throwsA(anything));
-      await auth.cancelSignIn();
-      await cancelled;
+      browser = approve;
+      await Future.wait([first, auth.connect()]);
+      expect(opened.last, opened.first);
+      expect(await auth.isConnected(), isTrue);
     });
 
     test('an explicit cancel ends the wait and allows a new sign-in', () async {

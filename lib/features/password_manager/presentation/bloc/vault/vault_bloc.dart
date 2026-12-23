@@ -48,8 +48,27 @@ import 'vault_state.dart';
 /// they duplicate something.
 const kDuplicateTitleSuffix = ' copy';
 
-const _driveAuthorizationRequiredMessage =
-    'Google authorization expired. Reconnect Google Drive to continue.';
+String _authorizationRequiredMessage(String providerId) =>
+    _providerErrorMessage(
+      providerId,
+      const CloudStorageException(CloudStorageErrorCode.authorizationRequired),
+      google:
+          'Google authorization expired. Reconnect Google Drive to continue.',
+    );
+
+/// [google] for Google Drive (and for an unknown provider, which shows as
+/// Google Drive), else what [cloudErrorMessage] says.
+String _providerErrorMessage(
+  String providerId,
+  Object error, {
+  required String google,
+  bool creating = false,
+}) {
+  final provider = syncProviderById(providerId);
+  return provider.id == googleDriveProviderId
+      ? google
+      : cloudErrorMessage(error, provider, creating: creating);
+}
 
 class VaultBloc extends Bloc<VaultEvent, VaultState> {
   VaultBloc({
@@ -2564,7 +2583,11 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
       emit,
       state.copyWith(
         syncStatus: DatabaseSyncStatus.error,
-        syncError: _buildDriveConnectErrorMessage(error),
+        syncError: _providerErrorMessage(
+          state.activeProviderId,
+          error,
+          google: _buildDriveConnectErrorMessage(error),
+        ),
         driveReconnectRequired: false,
       ),
     );
@@ -2607,10 +2630,14 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
     logError('Cloud storage reconnect failed.', null, event.stackTrace);
     final authorizationRequired = _requiresDrivePermissionReauth(event.error);
     final message = authorizationRequired
-        ? _driveAuthorizationRequiredMessage
-        : event.duringRemoteLoad
-        ? 'Unable to load remote Drive files.'
-        : _buildDriveConnectErrorMessage(event.error);
+        ? _authorizationRequiredMessage(event.providerId)
+        : _providerErrorMessage(
+            event.providerId,
+            event.error,
+            google: event.duringRemoteLoad
+                ? 'Unable to load remote Drive files.'
+                : _buildDriveConnectErrorMessage(event.error),
+          );
     if (event.remoteFiles) {
       _safeEmit(
         emit,
@@ -2759,7 +2786,8 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
         emit,
         state.copyWith(
           syncStatus: DatabaseSyncStatus.error,
-          syncError: 'Connect Google Drive first.',
+          syncError:
+              'Connect ${syncProviderById(event.providerId).name} first.',
         ),
       );
       return;
@@ -2801,7 +2829,12 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
         emit,
         state.copyWith(
           syncStatus: DatabaseSyncStatus.error,
-          syncError: 'Unable to link current database.',
+          syncError: _providerErrorMessage(
+            event.providerId,
+            e,
+            google: 'Unable to link current database.',
+            creating: event.remoteFileId == null,
+          ),
         ),
       );
     }
@@ -2867,7 +2900,9 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
           linkedRemoteFileName: null,
           lastSyncAt: null,
           syncStatus: DatabaseSyncStatus.idle,
-          infoMessage: 'Database unlinked from Drive.',
+          infoMessage:
+              'Database unlinked from '
+              '${syncProviderById(state.activeProviderId).shortName}.',
           clearSyncError: true,
         ),
       );
@@ -2959,7 +2994,7 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
             isDriveConnected: false,
             isDriveLinked: false,
             isLoadingRemoteFiles: false,
-            remoteFilesError: _driveAuthorizationRequiredMessage,
+            remoteFilesError: _authorizationRequiredMessage(providerId),
             remoteFilesReconnectRequired: true,
             syncStatus: DatabaseSyncStatus.error,
             isOffline: false,
@@ -2975,7 +3010,11 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
         emit,
         state.copyWith(
           isLoadingRemoteFiles: false,
-          remoteFilesError: 'Unable to load remote Drive files.',
+          remoteFilesError: _providerErrorMessage(
+            providerId,
+            e,
+            google: 'Unable to load remote Drive files.',
+          ),
           remoteFilesReconnectRequired: false,
           syncStatus: DatabaseSyncStatus.error,
           clearSyncError: true,
@@ -3007,7 +3046,7 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
         isDriveConnected: false,
         isDriveLinked: false,
         isLoadingRemoteFiles: false,
-        syncError: _driveAuthorizationRequiredMessage,
+        syncError: _authorizationRequiredMessage(providerId),
         driveReconnectRequired: true,
         syncStatus: DatabaseSyncStatus.error,
         isOffline: false,
@@ -3657,11 +3696,17 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
         return;
       }
       logError('Drive sync failed.', e, st);
+      final message = _providerErrorMessage(
+        providerId,
+        e,
+        google: 'Unable to sync with Google Drive.',
+      );
       _safeEmit(
         emit,
         state.copyWith(
           syncStatus: DatabaseSyncStatus.error,
-          syncError: 'Unable to sync with Google Drive.',
+          syncError: message,
+          syncFailure: message,
           isOffline: false,
         ),
       );

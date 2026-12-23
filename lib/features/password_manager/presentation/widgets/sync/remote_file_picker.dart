@@ -221,12 +221,19 @@ class _RemoteFilePickerSheetState extends State<RemoteFilePickerSheet> {
                           ),
                         )
                       : RemoteFileList(
+                          provider: _provider,
                           horizontalPadding: 0,
                           files: files,
                           isLoading: _isLoading,
                           errorMessage: error == null
                               ? null
-                              : driveOpenErrorMessage(error),
+                              : _provider.id == googleDriveProviderId
+                              ? driveOpenErrorMessage(error)
+                              : cloudErrorMessage(
+                                  error,
+                                  _provider,
+                                  vaultIsHere: false,
+                                ),
                           reconnectRequired: requiresReconnect,
                           isReconnecting: _isLoading && error != null,
                           onReconnect: () => _run(
@@ -237,11 +244,17 @@ class _RemoteFilePickerSheetState extends State<RemoteFilePickerSheet> {
                           header: data == null || _isLoading
                               ? null
                               : _AccountHeader(
+                                  title: _provider.id == googleDriveProviderId
+                                      ? 'Google account'
+                                      : '${_provider.name} account',
                                   account: data.account,
                                   onSwitch: () => _run(widget.switchAccount),
                                 ),
-                          emptyMessage:
-                              'No .kdbx files found for ${data?.account.email ?? data?.account.displayLabel ?? 'this account'}.',
+                          emptyMessage: _provider.emptyFolderHint == null
+                              ? 'No .kdbx files found for ${data?.account.email ?? data?.account.displayLabel ?? 'this account'}.'
+                              : needle.isEmpty
+                              ? _provider.emptyFolderHint
+                              : null,
                           emptyAction: KvSecondaryPillButton(
                             label: 'Switch account',
                             onPressed: () => _run(widget.switchAccount),
@@ -269,8 +282,13 @@ class _RemoteFilePickerSheetState extends State<RemoteFilePickerSheet> {
 }
 
 class _AccountHeader extends StatelessWidget {
-  const _AccountHeader({required this.account, required this.onSwitch});
+  const _AccountHeader({
+    required this.title,
+    required this.account,
+    required this.onSwitch,
+  });
 
+  final String title;
   final StorageAccountSummary account;
   final VoidCallback onSwitch;
 
@@ -305,7 +323,7 @@ class _AccountHeader extends StatelessWidget {
               Text(
                 // Sentence case (copy contract): `labelUpper` is the label
                 // style, and a screen reader spells an all-caps literal.
-                'Google account',
+                title,
                 style: AppTextStyles.labelUpper.copyWith(
                   color: colors.textSecondary,
                 ),
@@ -335,7 +353,7 @@ class _AccountHeader extends StatelessWidget {
   }
 }
 
-/// Preserves the former dialog's exact granular OAuth error copy (C-3-adjacent:
+/// Google Drive's. Preserves the former dialog's exact granular OAuth error copy (C-3-adjacent:
 /// still never renders a raw `e.toString()` for a recognized failure).
 @visibleForTesting
 String driveOpenErrorMessage(Object error) {

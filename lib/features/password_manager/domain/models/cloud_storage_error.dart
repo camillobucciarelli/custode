@@ -15,6 +15,7 @@ enum CloudStorageErrorCode {
   notFound,
   conflict,
   fileTooLarge,
+  storageFull,
   rateLimited,
   timeout,
   networkUnavailable,
@@ -41,6 +42,7 @@ final class CloudStorageException implements Exception {
     CloudStorageErrorCode.notFound => 'cloud_storage.not_found',
     CloudStorageErrorCode.conflict => 'cloud_storage.conflict',
     CloudStorageErrorCode.fileTooLarge => 'cloud_storage.file_too_large',
+    CloudStorageErrorCode.storageFull => 'cloud_storage.storage_full',
     CloudStorageErrorCode.rateLimited => 'cloud_storage.rate_limited',
     CloudStorageErrorCode.timeout => 'cloud_storage.timeout',
     CloudStorageErrorCode.networkUnavailable =>
@@ -66,6 +68,7 @@ final class CloudStorageException implements Exception {
       'Remote file changed before the operation completed.',
     CloudStorageErrorCode.fileTooLarge =>
       'The vault is too large for this cloud storage.',
+    CloudStorageErrorCode.storageFull => 'Cloud storage has no space left.',
     CloudStorageErrorCode.rateLimited =>
       'Cloud storage is temporarily busy. Try again later.',
     CloudStorageErrorCode.timeout => 'Cloud storage request timed out.',
