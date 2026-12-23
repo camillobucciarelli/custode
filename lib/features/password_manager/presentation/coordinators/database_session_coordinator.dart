@@ -1079,7 +1079,7 @@ class DatabaseSessionCoordinator {
     }
 
     await _removeRecordByPath(trimmed);
-    await appleAutofillV2Coordinator.clearCredentials();
+    await _clearAutofillBestEffort();
     try {
       await databaseSyncRepository.removeMapping(trimmed);
     } catch (e, st) {
@@ -1510,7 +1510,16 @@ class DatabaseSessionCoordinator {
   /// solely by FR-5 (flag turned off, database removed/unregistered).
   Future<void> _clearSessionCredentials() async {
     sessionSecretHolder.clear();
-    await appleAutofillV2Coordinator.clearCredentials();
+    await _clearAutofillBestEffort();
+  }
+
+  /// A failed clear must not stop a database from being opened or removed.
+  Future<void> _clearAutofillBestEffort() async {
+    try {
+      await appleAutofillV2Coordinator.clearCredentials();
+    } on AutofillClearException {
+      // Already logged by the coordinator.
+    }
   }
 
   Future<DatabaseSelectionSessionResult> _applyImportedDatabase(

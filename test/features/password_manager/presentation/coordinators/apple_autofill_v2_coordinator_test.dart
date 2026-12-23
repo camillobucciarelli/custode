@@ -115,6 +115,72 @@ void main() {
       expect(client.clearedDatabaseId, isNull);
     });
 
+    group('a clear that did not remove the credentials', () {
+      late _FakeAppleAutofillV2Client client;
+      late AppleAutofillV2Coordinator coordinator;
+      setUp(() {
+        client = _FakeAppleAutofillV2Client();
+        coordinator = AppleAutofillV2Coordinator(
+          client: client,
+          mapper: const AppleAutofillV2PayloadMapper(),
+        );
+      });
+
+      AppleAutofillV2ClearResult result({
+        bool cleared = true,
+        bool identities = true,
+        bool key = true,
+        List<String> warnings = const [],
+      }) => AppleAutofillV2ClearResult(
+        cleared: cleared,
+        identityStoreCleared: identities,
+        keychainKeyCleared: key,
+        warnings: warnings,
+      );
+
+      final surfaced = throwsA(isA<AutofillClearException>());
+
+      test('surfaces when the platform throws', () async {
+        client.clearError = Exception('clear_failed');
+        await expectLater(coordinator.clearCredentials(), surfaced);
+      });
+
+      test('surfaces when the platform only reports it', () async {
+        client.clearResult = result(cleared: false);
+        await expectLater(coordinator.clearCredentials(), surfaced);
+        client.clearResult = result(key: false);
+        await expectLater(coordinator.clearCredentials(), surfaced);
+        client
+          ..clearResult = result(identities: false)
+          ..extensionEnabled = true;
+        await expectLater(coordinator.clearCredentials(), surfaced);
+      });
+
+      test('is no failure where there was nothing to remove', () async {
+        client.clearResult = const AppleAutofillV2ClearResult.unsupported();
+        await coordinator.clearCredentials();
+        client.clearResult = result(
+          cleared: false,
+          identities: false,
+          key: false,
+          warnings: ['database_id_mismatch'],
+        );
+        await coordinator.clearCredentials();
+        // The user never turned the AutoFill extension on.
+        client
+          ..clearResult = result(identities: false)
+          ..extensionEnabled = false;
+        await coordinator.clearCredentials();
+      });
+
+      test('does not escape a publish', () async {
+        client.clearError = Exception('clear_failed');
+        await coordinator.publishVault(databasePath: ' ', entries: [_entry()]);
+        expect(client.clearCallCount, 1);
+        expect(client.publishCallCount, 0);
+      });
+    });
+
     test('readPendingAssociations filters by database hash', () async {
       const databasePath = '/private/vaults/main.kdbx';
       final databaseId = _databaseIdForPath(databasePath);
@@ -266,7 +332,7 @@ class _FakeAppleAutofillV2Client implements AppleAutofillV2Client {
   final bool isSupported;
 
   @override
-  Future<bool?> getExtensionEnabled() async => null;
+  Future<bool?> getExtensionEnabled() async => extensionEnabled;
 
   @override
   Future<bool> getAutofillServiceEnabled() async => false;
@@ -290,6 +356,13 @@ class _FakeAppleAutofillV2Client implements AppleAutofillV2Client {
   String? clearedDatabaseId;
   List<String>? clearedPendingIds;
   Object? clearPendingError;
+  Object? clearError;
+  bool? extensionEnabled;
+  AppleAutofillV2ClearResult clearResult = const AppleAutofillV2ClearResult(
+    cleared: true,
+    identityStoreCleared: true,
+    keychainKeyCleared: true,
+  );
   List<AppleAutofillV2Credential> publishedCredentials = const [];
   int? publishedAuthSessionTtlMs;
   List<AppleAutofillV2PendingAssociation> pendingAssociations = const [];
@@ -318,11 +391,9 @@ class _FakeAppleAutofillV2Client implements AppleAutofillV2Client {
   }) async {
     clearCallCount += 1;
     clearedDatabaseId = databaseId;
-    return const AppleAutofillV2ClearResult(
-      cleared: true,
-      identityStoreCleared: true,
-      keychainKeyCleared: true,
-    );
+    final error = clearError;
+    if (error != null) throw error;
+    return clearResult;
   }
 
   @override

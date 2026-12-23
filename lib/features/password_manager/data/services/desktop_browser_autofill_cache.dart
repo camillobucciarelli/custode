@@ -608,10 +608,16 @@ class DesktopBrowserAutofillCacheStore {
     }
   }
 
+  /// Tries every file, then throws if any of them may still be there.
   Future<void> clearCredentials() async {
-    await _deleteFile(metadataFile);
-    await _deleteFile(pendingAssociationsFile);
-    await _deleteFile(bridgeDescriptorFile);
+    final deleted = [
+      await _deleteFile(metadataFile),
+      await _deleteFile(pendingAssociationsFile),
+      await _deleteFile(bridgeDescriptorFile),
+    ];
+    if (deleted.contains(false)) {
+      throw const FileSystemException('Unable to delete the Autofill store');
+    }
   }
 
   Future<void> writeBridgeDescriptor(
@@ -798,15 +804,21 @@ class DesktopBrowserAutofillCacheStore {
     await _chmodOwnerOnly(file.path, isDirectory: false);
   }
 
-  Future<void> _deleteFile(File? file) async {
+  /// False when the file may still be there.
+  Future<bool> _deleteFile(File? file) async {
     if (file == null) {
-      return;
+      return true;
     }
     try {
       if (await file.exists()) {
         await file.delete();
       }
-    } catch (_) {}
+      return true;
+    } on PathNotFoundException {
+      return true; // Someone else deleted it first.
+    } catch (_) {
+      return false;
+    }
   }
 
   Future<void> _chmodOwnerOnly(String path, {required bool isDirectory}) async {

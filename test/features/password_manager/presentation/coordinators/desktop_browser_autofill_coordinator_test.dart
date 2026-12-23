@@ -35,6 +35,69 @@ void main() {
     expect(slow.published, isFalse);
   });
 
+  test('a failing child does not keep the others from being cleared, and '
+      'the failure surfaces', () async {
+    final failing = _SlowPublisher()..clearFails = true;
+    final other = _SlowPublisher()..published = true;
+
+    await expectLater(
+      CompositeAutofillV2Coordinator([failing, other]).clearCredentials(),
+      throwsA(isA<AutofillClearException>()),
+    );
+
+    expect(other.published, isFalse);
+  });
+
+  test('a failed re-clear does not escape an overtaken publish', () async {
+    final slow = _SlowPublisher()..clearFails = true;
+    final other = _SlowPublisher()..published = true;
+    final composite = CompositeAutofillV2Coordinator([slow, other]);
+    final publish = composite.publishVault(
+      databasePath: '/vault.kdbx',
+      entries: const [],
+    );
+    await expectLater(
+      composite.clearCredentials(),
+      throwsA(isA<AutofillClearException>()),
+    );
+    other.published = true;
+    slow.gate.complete();
+
+    await publish;
+
+    expect(slow.clears, 2);
+    expect(other.published, isFalse);
+  });
+
+  test('a store that cannot be deleted surfaces from a clear, not from a '
+      'publish', () async {
+    final directory = await Directory.systemTemp.createTemp('kv-undeletable-');
+    addTearDown(() => directory.delete(recursive: true));
+    final store = _UndeletableMetadataStore(directory: directory);
+    const mapper = DesktopBrowserAutofillMetadataMapper();
+    final coordinator = DesktopBrowserAutofillCoordinator(
+      store: store,
+      mapper: mapper,
+      revealBridge: DesktopBrowserAutofillRevealBridgeService(
+        store: store,
+        mapper: mapper,
+      ),
+    );
+    await store.bridgeDescriptorFile!.writeAsString('{}');
+
+    await expectLater(
+      coordinator.clearCredentials(),
+      throwsA(isA<AutofillClearException>()),
+    );
+    // The metadata cannot be written either, so this publish cleans up.
+    await coordinator.publishVault(
+      databasePath: '/vaults/a.kdbx',
+      entries: const [],
+    );
+
+    expect(await store.bridgeDescriptorFile!.exists(), isFalse);
+  });
+
   _passkeyWriteTests();
 
   group('DesktopBrowserAutofillCoordinator', () {
@@ -227,6 +290,8 @@ void main() {
 class _SlowPublisher implements AppleAutofillV2CoordinatorContract {
   final gate = Completer<void>();
   bool published = false;
+  bool clearFails = false;
+  int clears = 0;
 
   @override
   Future<void> publishVault({
@@ -238,8 +303,11 @@ class _SlowPublisher implements AppleAutofillV2CoordinatorContract {
   }
 
   @override
-  Future<void> clearCredentials({String? databasePath}) async =>
-      published = false;
+  Future<void> clearCredentials({String? databasePath}) async {
+    clears++;
+    if (clearFails) throw const AutofillClearException();
+    published = false;
+  }
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
@@ -447,6 +515,26 @@ void _passkeyWriteTests() {
       },
     );
   });
+}
+
+class _UndeletableMetadataStore extends DesktopBrowserAutofillCacheStore {
+  _UndeletableMetadataStore({required Directory directory})
+    : super(directory: directory);
+
+  @override
+  File? get metadataFile => _UndeletableFile();
+}
+
+class _UndeletableFile implements File {
+  @override
+  Future<bool> exists() async => true;
+
+  @override
+  Future<FileSystemEntity> delete({bool recursive = false}) async =>
+      throw const FileSystemException('locked');
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 class _FailingWriteStore extends DesktopBrowserAutofillCacheStore {
