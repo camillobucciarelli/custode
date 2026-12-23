@@ -1149,6 +1149,12 @@ class _FakeSyncRepository implements DatabaseSyncRepository {
   Future<void> restoreMappingPathMove(DatabaseSyncMappingPathMove move) async {}
 
   @override
+  Future<void> setDownloadedBaseline(
+    String databasePath,
+    Uint8List bytes,
+  ) async {}
+
+  @override
   Future<void> removeMapping(String databasePath) async {}
 
   @override

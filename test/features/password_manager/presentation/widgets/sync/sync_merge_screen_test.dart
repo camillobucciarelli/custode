@@ -358,6 +358,76 @@ void main() {
       }
     });
   });
+
+  group('a rejected commit names its reason', () {
+    Future<void> commit(WidgetTester tester, MergeCommitOutcome outcome) async {
+      await setMergeTestSize(tester, _phone);
+      final harness = MergeScreenHarness();
+      addTearDown(harness.dispose);
+      harness.port.commitOutcome = outcome;
+      await tester.pumpWidget(harness.app());
+      await harness.startReview(tester);
+      harness.bloc.add(const ApplySyncMergeShortcut(MergeShortcut.preferLocal));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Merge and sync'));
+      await tester.pumpAndSettle();
+    }
+
+    // Every code `commit` can return with nothing written.
+    const reasons = {
+      MergeFailureCode.staleLocal:
+          'This vault changed while reviewing. Start the review again.',
+      MergeFailureCode.mergePreconditionFailed:
+          'This vault is not linked to a Drive file that can be merged.',
+      MergeFailureCode.uploadOutcomeAmbiguous:
+          'Drive could not be read, so nothing was written. Try the merge '
+          'again.',
+      MergeFailureCode.unresolvedConflict:
+          'Drive kept changing during the merge, so nothing was written. '
+          'Start the review again.',
+      MergeFailureCode.backupFailed:
+          'The backup could not be created, so nothing was written.',
+      MergeFailureCode.atomicReplaceFailed:
+          'The merged vault could not be written safely. Nothing was changed.',
+    };
+    for (final MapEntry(key: code, value: text) in reasons.entries) {
+      testWidgets('${code.name}, nothing written', (tester) async {
+        await commit(tester, MergeRejected(code, localCommitCompleted: false));
+
+        expect(find.text(text), findsOneWidget);
+        expect(find.text('No merge review is open.'), findsNothing);
+        expect(find.text('Check now'), findsNothing);
+      });
+    }
+
+    testWidgets('something written keeps the recovery pane', (tester) async {
+      await commit(
+        tester,
+        const MergeRejected(
+          MergeFailureCode.unresolvedConflict,
+          localCommitCompleted: true,
+        ),
+      );
+
+      expect(find.text('Merge saved locally'), findsOneWidget);
+      expect(
+        find.text(
+          'Drive kept changing during the merge. Review the new conflicts.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Check now'), findsOneWidget);
+    });
+
+    testWidgets('no commit and no review: nothing is open', (tester) async {
+      await setMergeTestSize(tester, _phone);
+      final harness = MergeScreenHarness();
+      addTearDown(harness.dispose);
+      await tester.pumpWidget(harness.app());
+
+      expect(find.text('No merge review is open.'), findsOneWidget);
+    });
+  });
 }
 
 // ---------------------------------------------------------------------------

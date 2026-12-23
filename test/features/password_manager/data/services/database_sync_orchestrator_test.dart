@@ -4,12 +4,14 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:password_manager/features/password_manager/data/datasources/sync_metadata_data_source.dart';
+import 'package:password_manager/features/password_manager/data/repositories/database_sync_repository_impl.dart';
 import 'package:password_manager/features/password_manager/data/services/database_file_hash_recorder.dart';
 import 'package:password_manager/features/password_manager/data/services/database_path_mutex.dart';
 import 'package:password_manager/features/password_manager/data/services/database_sync_orchestrator.dart';
 import 'package:password_manager/features/password_manager/data/services/safe_vault_file_writer.dart';
 import 'package:password_manager/features/password_manager/domain/entities/database_record.dart';
 import 'package:password_manager/features/password_manager/domain/models/cloud_storage_error.dart';
+import 'package:password_manager/features/password_manager/domain/models/database_import_transaction.dart';
 import 'package:password_manager/features/password_manager/domain/models/database_sync_mapping.dart';
 import 'package:password_manager/features/password_manager/domain/models/remote_file.dart';
 import 'package:password_manager/features/password_manager/domain/models/storage_account_summary.dart';
@@ -17,6 +19,14 @@ import 'package:password_manager/features/password_manager/domain/models/sync_co
 import 'package:password_manager/features/password_manager/domain/repositories/cloud_storage_provider.dart';
 import 'package:password_manager/features/password_manager/domain/repositories/database_registry_repository.dart';
 import 'package:password_manager/features/password_manager/domain/repositories/database_sync_repository.dart';
+import 'package:password_manager/features/password_manager/domain/usecases/create_database_usecase.dart';
+import 'package:password_manager/features/password_manager/domain/usecases/get_active_database_usecase.dart';
+import 'package:password_manager/features/password_manager/domain/usecases/link_database_to_remote_usecase.dart';
+import 'package:password_manager/features/password_manager/domain/usecases/resolve_database_duplicate_usecase.dart';
+import 'package:password_manager/features/password_manager/presentation/coordinators/database_session_coordinator.dart';
+import 'package:password_manager/features/password_manager/presentation/coordinators/session_secret_holder.dart';
+
+import '../../presentation/coordinators/fake_database_ports.dart';
 
 void main() {
   late _InMemorySyncMetadataDataSource metadata;
@@ -890,6 +900,134 @@ void main() {
     }
   });
 
+  group('a missing database is downloaded again', () {
+    final base = Uint8List.fromList([4, 4, 4]);
+    final moved = Uint8List.fromList([7, 7, 7]);
+    final stale = Uint8List.fromList([8, 8, 8]);
+    final edited = Uint8List.fromList([5, 5, 5]);
+    late File file;
+
+    /// The registered database was last synced at [base], its file is gone,
+    /// the remote holds [remote] and the download answers [downloaded].
+    Future<void> redownload({
+      required Uint8List remote,
+      required Uint8List downloaded,
+      required String? Function(Uint8List bytes) report,
+    }) async {
+      provider.hash = (bytes) => sha256.convert(bytes).toString();
+      file = await _createTempDatabase(base);
+      addTearDown(() => file.parent.delete(recursive: true));
+      await file.delete();
+      await metadata.upsertMapping(
+        'db-1',
+        DatabaseSyncMapping(
+          databasePath: file.path,
+          providerId: 'google_drive',
+          remoteFileId: 'r',
+          remoteFileName: 'vault.kdbx',
+          lastSyncedLocalChecksum: provider.hash(base),
+          lastSyncedRemoteChecksum: provider.hash(base),
+          autoSyncEnabled: false,
+        ),
+      );
+      provider
+        ..reportChecksum = report
+        ..setFile(
+          id: 'r',
+          name: 'vault.kdbx',
+          bytes: remote,
+          md5Checksum: report(remote),
+        )
+        ..downloadQueue.add(downloaded);
+      orchestrator = DatabaseSyncOrchestrator(
+        syncMetadataDataSource: metadata,
+        cloudStorageProvider: provider,
+        resolveDatabaseId: (path) async => path == file.path ? 'db-1' : null,
+      );
+
+      final files = _WritingFileRepository(downloaded);
+      final registry = FakeDatabaseRegistryRepository()
+        ..records = [
+          DatabaseRecord(
+            databaseId: 'db-1',
+            canonicalPath: file.path,
+            displayName: 'vault.kdbx',
+            sourceType: DatabaseSourceType.drive,
+            createdAt: DateTime(2026),
+            updatedAt: DateTime(2026),
+          ),
+        ];
+      final sync = DatabaseSyncRepositoryImpl(
+        cloudStorageProvider: provider,
+        databaseSyncOrchestrator: orchestrator,
+      );
+      final result = await DatabaseSessionCoordinator(
+        sessionSecretHolder: SessionSecretHolder(),
+        databaseFileRepository: files,
+        databaseSessionRepository: FakeDatabaseSessionRepository(),
+        databaseRegistryRepository: registry,
+        databaseSecurityRepository: FakeDatabaseSecurityRepository(),
+        databaseSyncRepository: sync,
+        linkDatabaseToRemote: LinkDatabaseToRemoteUseCase(sync),
+        getActiveDatabaseUseCase: GetActiveDatabaseUseCase(registry),
+        resolveDatabaseDuplicateUseCase: ResolveDatabaseDuplicateUseCase(
+          registry,
+          sync,
+        ),
+        unlockDatabaseUseCase: FakeUnlockDatabaseUseCase(),
+        createDatabaseUseCase: CreateDatabaseUseCase(
+          databaseFileRepository: files,
+        ),
+      ).redownloadMissingDatabase('db-1');
+      expect(result.status, DatabaseSessionStatus.success);
+      expect(await file.readAsBytes(), downloaded);
+    }
+
+    final reports = <String, String? Function(Uint8List bytes)>{
+      'reported': (bytes) => sha256.convert(bytes).toString(),
+      'missing': (_) => null,
+      'blank': (_) => ' ',
+    };
+    for (final MapEntry(key: label, value: report) in reports.entries) {
+      test('$label checksum: a stale copy is never uploaded, the next sync '
+          'fetches the current one', () async {
+        await redownload(remote: base, downloaded: stale, report: report);
+
+        final result = await orchestrator.syncNow(file.path);
+
+        expect(provider.updateCalls, 0, reason: 'remote overwritten');
+        expect(result, isA<SyncNowSuccess>());
+        expect(await file.readAsBytes(), base);
+        final mapping = (await metadata.getMapping('db-1'))!;
+        expect(mapping.lastSyncedRemoteChecksum, provider.hash(base));
+        expect(mapping.autoSyncEnabled, isFalse);
+      });
+
+      test('$label checksum: an edit on a stale copy asks the user', () async {
+        await redownload(remote: base, downloaded: stale, report: report);
+        await file.writeAsBytes(edited);
+
+        final result = await orchestrator.syncNow(file.path);
+
+        expect(provider.updateCalls, 0, reason: 'remote overwritten');
+        expect(result, isA<SyncNowConflict>());
+      });
+
+      test('$label checksum: a remote that moved on is in sync, and a later '
+          'edit uploads without a false conflict', () async {
+        await redownload(remote: moved, downloaded: moved, report: report);
+
+        expect(await orchestrator.syncNow(file.path), isA<SyncNowSuccess>());
+        expect(provider.updateCalls, 0);
+        expect(await file.readAsBytes(), moved);
+
+        await file.writeAsBytes(edited);
+        expect(await orchestrator.syncNow(file.path), isA<SyncNowSuccess>());
+        expect(provider.updateCalls, 1);
+      });
+    }
+  });
+
   group('spec 026 T005 upload outcomes', () {
     final oldBytes = Uint8List.fromList([1, 2, 3]);
     final newLocal = Uint8List.fromList([4, 5, 6]);
@@ -1433,6 +1571,22 @@ class _FakeRegistryRepository implements DatabaseRegistryRepository {
       throw StateError('registry write failed');
     }
     record = value;
+  }
+}
+
+/// Installs [bytes] at the commit target, as the real commit does.
+class _WritingFileRepository extends FakeDatabaseFileRepository {
+  _WritingFileRepository(this.bytes);
+
+  final Uint8List bytes;
+
+  @override
+  Future<DatabaseFileCommit> commitStagedDatabase(
+    StagedDatabaseImport staged, {
+    String? targetPath,
+  }) async {
+    await File(targetPath!).writeAsBytes(bytes, flush: true);
+    return DatabaseFileCommit(databasePath: targetPath);
   }
 }
 

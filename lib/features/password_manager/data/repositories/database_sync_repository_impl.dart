@@ -99,6 +99,11 @@ class DatabaseSyncRepositoryImpl implements DatabaseSyncRepository {
   }
 
   @override
+  Future<void> setDownloadedBaseline(String databasePath, Uint8List bytes) {
+    return _databaseSyncOrchestrator.setDownloadedBaseline(databasePath, bytes);
+  }
+
+  @override
   Future<void> setAutoSync(String databasePath, bool enabled) {
     return _databaseSyncOrchestrator.setAutoSync(databasePath, enabled);
   }

@@ -346,6 +346,19 @@ void main() {
       expect(failing.records.single.fileHash, 'old-hash');
     });
 
+    test('a baseline failure rolls the file and the hash back', () async {
+      sync.mappings[path] = mapping(path);
+      sync.baselineError = StateError('metadata store unavailable');
+
+      await expectLater(
+        coordinator.redownloadMissingDatabase('db-1'),
+        throwsStateError,
+      );
+
+      expect(files.rolledBack, hasLength(1));
+      expect(registry.records.single.fileHash, 'old-hash');
+    });
+
     test('no mapping is a typed error and nothing is fetched', () async {
       final result = await coordinator.redownloadMissingDatabase('db-1');
 

@@ -448,6 +448,25 @@ class DatabaseSyncOrchestrator {
     return _provider.downloadFile(fileId);
   }
 
+  /// Same rule as [_replaceLocalDatabase]: the hash of the downloaded [bytes]
+  /// is both baselines, so a stale download reads as a remote change.
+  Future<void> setDownloadedBaseline(String databasePath, Uint8List bytes) {
+    return _mutex.withDatabaseLock([databasePath], () async {
+      final mapping = await _mappingForPath(databasePath);
+      if (mapping == null) {
+        throw Exception('Current database is not linked to Google Drive.');
+      }
+      _requireSupportedProvider(mapping.providerId);
+      final checksum = _provider.checksumOf(bytes);
+      await _upsertMappingKeyed(
+        mapping.copyWith(
+          lastSyncedLocalChecksum: checksum,
+          lastSyncedRemoteChecksum: checksum,
+        ),
+      );
+    });
+  }
+
   Future<void> setAutoSync(String databasePath, bool enabled) async {
     final mapping = await _mappingForPath(databasePath);
     if (mapping == null) {
