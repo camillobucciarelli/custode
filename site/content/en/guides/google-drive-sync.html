@@ -1,16 +1,17 @@
-<p class="lead">Connect your Google account to have the same vault on all your devices. Custode uploads only the encrypted <code>.kdbx</code> file, to your own Drive space.</p>
+<p class="lead">Connect your Google or Dropbox account to have the same vault on all your devices. Custode uploads only the encrypted <code>.kdbx</code> file, to your own storage space.</p>
 <p class="pills"><span class="pill">All platforms</span><span class="pill">5 minutes</span></p>
 
 <div class="callout">
 <p><strong>Before you start</strong></p>
-<p>You need a vault already open in Custode and a Google account. Sync is optional: you can unlink it whenever you want and the file stays on the device.</p>
+<p>You need a vault already open in Custode and a Google or Dropbox account. Sync is optional: you can unlink it whenever you want and the file stays on the device.</p>
+<p>Each vault is linked to one provider at a time. Two vaults can use different providers.</p>
 </div>
 
 <h2>Link the vault</h2>
 <ol class="steps">
 <li><p>Open the vault and go to sync</p><p>Unlock the vault, then open <span class="chip">Sync</span>: on a phone it is a tab in the bottom bar, on a computer it is the icon with the two arrows in the sidebar.</p></li>
-<li><p>Choose <span class="chip">Google Drive</span></p><p>You find it under <span class="chip">Choose a provider</span>. The Google sign-in page opens: sign in and allow Custode to use your Drive.</p></li>
-<li><p>Link a file</p><p>Under <span class="chip">Link a file</span> choose <span class="chip">Create a new file on Google Drive</span> to upload the vault to the top folder of your Drive, or <span class="chip">Pick an existing .kdbx</span> to link one that is already there, for example the one uploaded from another device.</p></li>
+<li><p>Choose <span class="chip">Google Drive</span> or <span class="chip">Dropbox</span></p><p>You find them under <span class="chip">Choose a provider</span>. The provider’s sign-in page opens: sign in and allow Custode to use your Drive, or its own folder in your Dropbox. Until you link a file, <span class="chip">Change provider</span> takes you back to the choice.</p></li>
+<li><p>Link a file</p><p>Under <span class="chip">Link a file</span> choose <span class="chip">Create a new file on Google Drive</span> or <span class="chip">Create a new file on Dropbox</span>, which uploads the vault to the top folder of your Drive or to Custode’s folder in Dropbox, or <span class="chip">Pick an existing .kdbx</span> to link one that is already there, for example the one uploaded from another device.</p></li>
 <li><p>Run the first sync</p><p>Tap <span class="chip">Sync now</span>, the round button with the two arrows. <span class="chip">Auto-sync</span> is already on: Custode syncs by itself a few seconds after each change. If you prefer to do it by hand, turn it off on the same screen.</p></li>
 </ol>
 
@@ -19,15 +20,38 @@
 <figcaption>The sync screen on iPhone, with the vault already linked.</figcaption>
 </figure>
 
-<h2>If a conflict appears</h2>
-<p>It happens when the same vault was changed on two devices before syncing. Custode does not choose for you: it shows <span class="chip">Both versions changed</span> and asks what to keep.</p>
+<h2>If you choose Dropbox</h2>
+<p>You sign in on the Dropbox page, in your browser: Custode never sees your Dropbox password. It gets access to one folder only, the one Dropbox creates for Custode inside the <strong>Apps</strong> folder of your Dropbox. It cannot see the rest of your files.</p>
+<p>While Custode waits for the sign-in, <span class="chip">Open browser again</span> reopens the page if you closed it, and <span class="chip">Cancel</span> gives up.</p>
+<p>A vault that is already in Dropbox, but outside that folder, does not appear in the list. To use it:</p>
+<ol class="steps">
+<li><p>Connect Dropbox in Custode</p><p>Sign in as described above.</p></li>
+<li><p>Move the vault into Custode’s folder</p><p>In the Dropbox app or on its website, move the <code>.kdbx</code> file into Custode’s folder inside <strong>Apps</strong>. A subfolder of it works too.</p></li>
+<li><p>Pick the file in Custode</p><p>Choose <span class="chip">Pick an existing .kdbx</span>: the vault is now in the list.</p></li>
+</ol>
 <dl class="facts">
-<div><dt>Keep local</dt><dd>Keeps the version on this device and uploads it to Drive.</dd></div>
-<div><dt>Use remote</dt><dd>Replaces the local file with the one on Drive, after saving a copy of it.</dd></div>
+<div><dt>One normal file</dt><dd>The vault in Dropbox stays a single encrypted <code>.kdbx</code> file, which other KeePass apps can open too.</dd></div>
+<div><dt>Same name</dt><dd>If Custode’s folder already has a file with the same name, Custode does not overwrite it and the upload is refused.</dd></div>
+<div><dt>Size limit</dt><dd>Custode can upload vaults of up to 150 MiB to Dropbox.</dd></div>
+</dl>
+
+<h2>Unlink or disconnect</h2>
+<dl class="facts">
+<div><dt>Unlink</dt><dd>The button next to the linked file. It stops the sync of this vault and leaves the account connected.</dd></div>
+<div><dt>Disconnect Google Drive, Disconnect Dropbox</dt><dd>The button at the bottom of the sync screen. After you confirm, it signs this device out of that provider for every vault. The vaults keep their link: to sync again, sign in again from the same screen. Your files stay on the device and in the cloud.</dd></div>
+<div><dt>Access to your account</dt><dd>When you disconnect Dropbox, Custode asks it to revoke the access. If you are offline, also remove Custode on the Dropbox website, under <strong>Settings</strong>, <strong>Apps</strong>. With Google Drive, Custode asks for this only on phones and tablets: on a computer, remove the access in your Google Account.</dd></div>
+</dl>
+
+<h2>If a conflict appears</h2>
+<p>It happens when the same vault was changed on two devices before syncing. Custode does not choose for you: it shows <span class="chip">Both versions changed</span> and asks what to keep. Dropbox also refuses a save based on an old version of the file: Custode then checks the new version and, if both changed, asks you. Google Drive does not refuse it: if two devices save at the same moment, one save can replace the other. The replaced changes then remain in the backup that Custode keeps on the device that made them, and possibly in the revisions Drive keeps of the file.</p>
+<dl class="facts">
+<div><dt>Keep local</dt><dd>Keeps the version on this device and uploads it to Drive or Dropbox.</dd></div>
+<div><dt>Use remote</dt><dd>Replaces the local file with the one on Drive or Dropbox, after saving a copy of it.</dd></div>
 <div><dt>Review field by field</dt><dd>Opens the comparison of the two versions, to decide field by field.</dd></div>
 <div><dt>Cancel</dt><dd>Changes nothing: you can check calmly and try again.</dd></div>
 </dl>
+<p>To get back changes replaced on Google Drive, on a computer, find the backup next to the vault file: it has the same name followed by a number and <code>.bak</code>. Make a copy of it and give the copy a name that ends in <code>.kdbx</code>. In the <span class="chip">Databases</span> list, open the copy with the + button, <span class="chip">Open a database</span> and <span class="chip">This device</span>. If Custode says <span class="chip">This database is already here</span>, choose <span class="chip">Keep both</span>. Then copy the missing changes into the synced vault by hand. On a phone the backup is in the app’s own storage, and Custode has no screen to open it.</p>
 
 <div class="callout callout-warn">
-<p><strong>What Google sees.</strong> The encrypted file and its name. The master password does not leave the device and the content of the vault travels only encrypted.</p>
+<p><strong>What Google or Dropbox sees.</strong> The encrypted file and its name. The master password does not leave the device and the content of the vault travels only encrypted.</p>
 </div>

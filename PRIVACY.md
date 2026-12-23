@@ -3,7 +3,7 @@
 **Application:** Custode Password Manager
 **Data controller:** Camillo Bucciarelli
 **Contact:** bucciarelli.camillo92@gmail.com
-**Last updated:** 2026-11-16
+**Last updated:** 2026-12-24
 
 ## Summary
 
@@ -20,6 +20,7 @@ receives no identifiers and no vault data.
 | Vault contents (entries, passwords, notes, TOTP secrets) | Encrypted `.kdbx` file in a location you choose | The core function of the application |
 | Master password, only if you enable biometric unlock for a database | Platform keystore (Apple Keychain, Android Keystore, OS secure store on desktop), in an entry scoped to that database | Serving a biometric unlock of that same database. Removed immediately when you disable biometric unlock. Without biometric unlock the master password is never written to the keystore; it exists only in memory while the vault is unlocked. |
 | Google OAuth tokens, only if you enable cloud sync | Platform keystore | Authenticating to your own cloud storage |
+| Dropbox OAuth tokens, only if you connect Dropbox | Platform keystore | Authenticating to your own Dropbox. On mobile devices the same keystore also holds the data of a sign-in waiting for the browser, which is valid for ten minutes. |
 | Preferences (theme, selected database path, update-check setting and the last version seen) | Application preferences storage | Restoring your settings |
 
 This data never leaves your device except through the cloud sync you explicitly
@@ -27,20 +28,74 @@ enable, described below. It is not accessible to the developer.
 
 ## Optional cloud sync
 
-Cloud sync is off by default. If you enable it:
+Cloud sync is off by default. You choose the provider, Google Drive or Dropbox,
+for each database. A database is linked to one provider at a time, and different
+databases may use different providers.
+
+If you enable it with Google Drive:
 
 - You authenticate directly with Google. The developer never sees your Google
   credentials.
+- The application asks Google for full access to your Google Drive (the
+  `https://www.googleapis.com/auth/drive` permission), which would allow it to
+  see, change and delete all your files there. It uses this access only to list
+  the files whose name contains `.kdbx`, shared drives included, with their name,
+  size, modification date and checksum; to read and update the file you choose; and
+  to create a new file when you ask for it. It never deletes a file from your
+  Drive. On a phone or tablet, sign-in also gives the application your account
+  details, of which it shows you only the email address. On a computer it does
+  not ask for them.
 - Only the **encrypted** `.kdbx` file is uploaded. Your master password is never
   uploaded, and the file cannot be decrypted without it. Google, and anyone who
   obtains the file, sees ciphertext.
 - The file is stored in **your own** Google Drive, under your own account and
   your agreement with Google. The developer has no access to it.
+- If you disconnect Google Drive, the application removes the sign-in from your
+  device. On a phone or tablet it also asks Google to revoke its access. On a
+  computer it does not. If the access is still listed in your Google Account,
+  remove it there. Disconnecting does not delete any file.
 - Google's handling of that data is governed by the Google Privacy Policy:
   https://policies.google.com/privacy
 
-Disabling sync stops all uploads. Deleting the file from your Google Drive
-removes the cloud copy; the developer cannot do this for you because the
+If you enable it with Dropbox:
+
+- You sign in on Dropbox's own page, in your system browser. The application and
+  the developer never see your Dropbox password. The application then talks to
+  Dropbox directly, with no server of the developer in between.
+- The application asks for access to its own app folder only, the one Dropbox
+  creates for it inside the Apps folder of your Dropbox. It cannot see or change
+  the rest of your Dropbox.
+- Within that limit it requests four permissions: read your account information
+  (`account_info.read`), read file details (`files.metadata.read`), read file
+  contents (`files.content.read`), and write files (`files.content.write`).
+- Of your account information, the application uses only the email address, to
+  show you which account is connected. The address is read from Dropbox when it
+  is needed, is not saved by the application, and is never sent to the
+  developer.
+- The application lists the `.kdbx` files in its app folder, with their name,
+  size and modification date, so that you can choose one.
+- Only the **encrypted** `.kdbx` file is uploaded, with its file name and a
+  checksum of the encrypted file. Your master password is never uploaded, and
+  the file cannot be decrypted without it. Dropbox, and anyone who obtains the
+  file, sees ciphertext.
+- The file is stored in **your own** Dropbox, under your own account and your
+  agreement with Dropbox. The developer has no access to it.
+- If you disconnect Dropbox, or switch to another Dropbox account, the
+  application asks Dropbox to revoke its access and deletes the tokens from your
+  device. The tokens are deleted even when Dropbox cannot be reached, for
+  example offline. In that case the access may still be listed in your Dropbox
+  account: remove it on the Dropbox website, under Settings, Apps. Disconnecting
+  does not delete any file.
+- Dropbox's handling of that data is governed by the Dropbox Privacy Policy:
+  https://www.dropbox.com/privacy
+
+Unlinking a database stops its sync, but leaves the account connected.
+Disconnecting a provider signs this device out of it for every database. Each
+database keeps the link to its cloud file, so its sync can resume if you sign in
+again.
+
+Disabling sync stops all uploads. Deleting the file from your Google Drive or
+Dropbox removes the cloud copy; the developer cannot do this for you because the
 developer has no access.
 
 ## Optional update check
@@ -95,10 +150,18 @@ The application connects only to:
   enable cloud sync
 - `www.googleapis.com` — Google Drive upload and download, only when you enable
   cloud sync
+- `api.dropboxapi.com`: Dropbox sign-in, account email, file list and file
+  details, and revoking access, only when you connect Dropbox. The sign-in page
+  itself, on `www.dropbox.com`, opens in your system browser.
+- `content.dropboxapi.com`: Dropbox upload and download, only when you connect
+  Dropbox
 - `custode.camillobucciarelli.dev` — the update check, only when you enable
   "Check automatically" or tap "Check for updates"
 - `127.0.0.1` on a local port — detecting the desktop native messaging host for
   browser autofill. This connection never leaves your computer.
+
+On desktop, while a cloud sign-in is open, the application also listens on a
+local port of your computer, so that your browser can hand the result back to it.
 
 Opening the browser extension page, the native host download or the download
 page uses links handed to your system browser; the application itself makes no
@@ -111,9 +174,9 @@ update check above. It is off unless you turn it on.
 
 There are no analytics providers, advertising networks, or data processors. No
 data is sold, shared, or disclosed, because none is collected. The only third
-parties involved are Google, only for the cloud sync you choose to enable under
-your own account, and Cloudflare, which hosts the static file of the optional
-update check.
+parties involved are Google and Dropbox, each only for the cloud sync you choose
+to enable under your own account, and Cloudflare, which hosts the static file of
+the optional update check.
 
 ## Your rights
 
@@ -124,7 +187,8 @@ data is under your direct control:
 - **Export:** your vault is a standard `.kdbx` file, readable by KeePass and
   compatible clients.
 - **Erase:** delete the `.kdbx` file and uninstall the application. Uninstalling
-  removes the keystore entries. Delete any cloud copy from your own Drive.
+  removes the keystore entries. Delete any cloud copy from your own
+  Drive or Dropbox.
 
 Under the GDPR the developer acts as a data controller with no processing
 activity. Enquiries may be sent to the contact address above.

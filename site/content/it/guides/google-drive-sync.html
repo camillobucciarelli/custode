@@ -1,16 +1,17 @@
-<p class="lead">Collega il tuo account Google per avere lo stesso archivio su tutti i dispositivi. Custode carica soltanto il file <code>.kdbx</code> cifrato, nel tuo spazio Drive.</p>
+<p class="lead">Collega il tuo account Google o Dropbox per avere lo stesso archivio su tutti i dispositivi. Custode carica soltanto il file <code>.kdbx</code> cifrato, nel tuo spazio personale.</p>
 <p class="pills"><span class="pill">Tutte le piattaforme</span><span class="pill">5 minuti</span></p>
 
 <div class="callout">
 <p><strong>Prima di iniziare</strong></p>
-<p>Ti servono un archivio già aperto in Custode e un account Google. La sincronizzazione è facoltativa: puoi scollegarla quando vuoi e il file resta sul dispositivo.</p>
+<p>Ti servono un archivio già aperto in Custode e un account Google o Dropbox. La sincronizzazione è facoltativa: puoi scollegarla quando vuoi e il file resta sul dispositivo.</p>
+<p>Ogni archivio è collegato a un solo servizio alla volta. Due archivi possono usare servizi diversi.</p>
 </div>
 
 <h2>Collegare l’archivio</h2>
 <ol class="steps">
 <li><p>Apri l’archivio e vai alla sincronizzazione</p><p>Sblocca l’archivio, poi apri <span class="chip">Sync</span>: sul telefono è una scheda nella barra in basso, sul computer è l’icona con le due frecce nella barra laterale.</p></li>
-<li><p>Scegli <span class="chip">Google Drive</span></p><p>Lo trovi sotto <span class="chip">Choose a provider</span>. Si apre la pagina di accesso di Google: accedi e consenti a Custode di usare il tuo Drive.</p></li>
-<li><p>Collega un file</p><p>Sotto <span class="chip">Link a file</span> scegli <span class="chip">Create a new file on Google Drive</span> per caricare l’archivio nella cartella principale del tuo Drive, oppure <span class="chip">Pick an existing .kdbx</span> per collegarne uno che c’è già, per esempio quello caricato da un altro dispositivo.</p></li>
+<li><p>Scegli <span class="chip">Google Drive</span> o <span class="chip">Dropbox</span></p><p>Li trovi sotto <span class="chip">Choose a provider</span>. Si apre la pagina di accesso del servizio: accedi e consenti a Custode di usare il tuo Drive, oppure la sua cartella nel tuo Dropbox. Finché non colleghi un file, <span class="chip">Change provider</span> ti riporta alla scelta.</p></li>
+<li><p>Collega un file</p><p>Sotto <span class="chip">Link a file</span> scegli <span class="chip">Create a new file on Google Drive</span> o <span class="chip">Create a new file on Dropbox</span>, per caricare l’archivio nella cartella principale del tuo Drive o nella cartella di Custode su Dropbox, oppure <span class="chip">Pick an existing .kdbx</span> per collegarne uno che c’è già, per esempio quello caricato da un altro dispositivo.</p></li>
 <li><p>Avvia la prima sincronizzazione</p><p>Tocca <span class="chip">Sync now</span>, il pulsante rotondo con le due frecce. <span class="chip">Auto-sync</span> è già attivo: Custode sincronizza da sola pochi secondi dopo ogni modifica. Se preferisci farlo a mano, spegnilo dalla stessa schermata.</p></li>
 </ol>
 
@@ -19,15 +20,38 @@
 <figcaption>La schermata di sincronizzazione su iPhone, con l’archivio già collegato.</figcaption>
 </figure>
 
-<h2>Se compare un conflitto</h2>
-<p>Succede quando lo stesso archivio è stato modificato su due dispositivi prima di sincronizzare. Custode non sceglie al posto tuo: mostra <span class="chip">Both versions changed</span> e ti chiede cosa tenere.</p>
+<h2>Se scegli Dropbox</h2>
+<p>Accedi dalla pagina di Dropbox, nel browser: Custode non vede mai la tua password di Dropbox. Può usare una sola cartella, quella che Dropbox crea per Custode dentro la cartella <strong>Apps</strong> del tuo Dropbox. Non vede gli altri tuoi file.</p>
+<p>Mentre Custode aspetta l’accesso, <span class="chip">Open browser again</span> riapre la pagina se l’hai chiusa, e <span class="chip">Cancel</span> rinuncia.</p>
+<p>Un archivio che è già su Dropbox, ma fuori da quella cartella, non compare nell’elenco. Per usarlo:</p>
+<ol class="steps">
+<li><p>Collega Dropbox in Custode</p><p>Accedi come descritto sopra.</p></li>
+<li><p>Sposta l’archivio nella cartella di Custode</p><p>Nell’app di Dropbox o sul suo sito, sposta il file <code>.kdbx</code> nella cartella di Custode dentro <strong>Apps</strong>. Va bene anche una sua sottocartella.</p></li>
+<li><p>Scegli il file in Custode</p><p>Scegli <span class="chip">Pick an existing .kdbx</span>: ora l’archivio è nell’elenco.</p></li>
+</ol>
 <dl class="facts">
-<div><dt>Keep local</dt><dd>Tiene la versione di questo dispositivo e la carica su Drive.</dd></div>
-<div><dt>Use remote</dt><dd>Sostituisce il file locale con quello su Drive, dopo averne salvato una copia.</dd></div>
+<div><dt>Un file normale</dt><dd>Su Dropbox l’archivio resta un unico file <code>.kdbx</code> cifrato, che puoi aprire anche con altre app KeePass.</dd></div>
+<div><dt>Stesso nome</dt><dd>Se nella cartella di Custode c’è già un file con lo stesso nome, Custode non lo sovrascrive e il caricamento viene rifiutato.</dd></div>
+<div><dt>Dimensione massima</dt><dd>Custode può caricare su Dropbox archivi fino a 150 MiB.</dd></div>
+</dl>
+
+<h2>Scollegare o disconnettere</h2>
+<dl class="facts">
+<div><dt>Unlink</dt><dd>Il pulsante accanto al file collegato. Ferma la sincronizzazione di questo archivio e lascia l’account connesso.</dd></div>
+<div><dt>Disconnect Google Drive, Disconnect Dropbox</dt><dd>Il pulsante in fondo alla schermata di sincronizzazione. Dopo la conferma, disconnette questo dispositivo da quel servizio per tutti gli archivi. Gli archivi mantengono il collegamento: per sincronizzare di nuovo, accedi ancora dalla stessa schermata. I tuoi file restano sul dispositivo e nel cloud.</dd></div>
+<div><dt>Accesso al tuo account</dt><dd>Quando disconnetti Dropbox, Custode gli chiede di revocare l’accesso. Se sei offline, rimuovi Custode anche dal sito di Dropbox, nelle impostazioni dell’account, alla voce dedicata alle app. Con Google Drive, Custode lo chiede solo su telefoni e tablet: sul computer, rimuovi l’accesso dal tuo account Google.</dd></div>
+</dl>
+
+<h2>Se compare un conflitto</h2>
+<p>Succede quando lo stesso archivio è stato modificato su due dispositivi prima di sincronizzare. Custode non sceglie al posto tuo: mostra <span class="chip">Both versions changed</span> e ti chiede cosa tenere. Dropbox rifiuta inoltre un salvataggio basato su una versione vecchia del file: Custode controlla allora la versione nuova e, se sono cambiate entrambe, chiede a te. Google Drive non lo rifiuta: se due dispositivi salvano nello stesso momento, un salvataggio può sostituire l’altro. Le modifiche sostituite restano allora nella copia di sicurezza che Custode tiene sul dispositivo che le ha fatte, ed eventualmente nelle revisioni del file che Drive conserva.</p>
+<dl class="facts">
+<div><dt>Keep local</dt><dd>Tiene la versione di questo dispositivo e la carica su Drive o Dropbox.</dd></div>
+<div><dt>Use remote</dt><dd>Sostituisce il file locale con quello su Drive o Dropbox, dopo averne salvato una copia.</dd></div>
 <div><dt>Review field by field</dt><dd>Apre il confronto tra le due versioni, per decidere campo per campo.</dd></div>
 <div><dt>Cancel</dt><dd>Non cambia niente: puoi controllare con calma e riprovare.</dd></div>
 </dl>
+<p>Per recuperare le modifiche sostituite su Google Drive, da un computer, cerca la copia accanto al file dell’archivio: ha lo stesso nome seguito da un numero e da <code>.bak</code>. Duplicala e dai al duplicato un nome che finisce in <code>.kdbx</code>. Nell’elenco <span class="chip">Databases</span>, apri il duplicato con il pulsante +, <span class="chip">Open a database</span> e <span class="chip">This device</span>. Se Custode dice <span class="chip">This database is already here</span>, scegli <span class="chip">Keep both</span>. Poi riporta a mano le modifiche mancanti nell’archivio sincronizzato. Sul telefono la copia è nello spazio riservato all’app, e Custode non ha una schermata per aprirla.</p>
 
 <div class="callout callout-warn">
-<p><strong>Cosa vede Google.</strong> Il file cifrato e il suo nome. La password principale non lascia il dispositivo e il contenuto dell’archivio viaggia soltanto cifrato.</p>
+<p><strong>Cosa vedono Google o Dropbox.</strong> Il file cifrato e il suo nome. La password principale non lascia il dispositivo e il contenuto dell’archivio viaggia soltanto cifrato.</p>
 </div>

@@ -1,5 +1,10 @@
-<p class="lead">A conflict means the vault on this device and the file on Google Drive were both changed since the last sync. Custode never picks a side by itself: it stops and asks you.</p>
+<p class="lead">A conflict means the vault on this device and the file on Google Drive or Dropbox were both changed since the last sync. Custode never picks a side by itself: it stops and asks you.</p>
 <p class="pills"><span class="pill">All platforms</span><span class="pill">5 minutes</span></p>
+
+<div class="callout">
+<p><strong>If the vault is linked to Dropbox</strong></p>
+<p>The steps are the same. This guide says Drive for short: where it says <span class="chip">Drive</span>, the app shows <span class="chip">Dropbox</span>.</p>
+</div>
 
 <h2>Open the conflict</h2>
 <ol class="steps">
@@ -9,7 +14,7 @@
 
 <h2>The four choices</h2>
 <dl class="facts">
-<div><dt>Keep local</dt><dd>Uploads the version on this device over the file on Drive. The version that was on Drive is not deleted: the app tells you it stays as a Drive revision.</dd></div>
+<div><dt>Keep local</dt><dd>Uploads the version on this device over the file on Drive. With Google Drive the version that was there is not deleted: the app tells you it stays as a Drive revision. With Dropbox, Custode does not promise this: if you are not sure, choose <span class="chip">Review field by field</span>.</dd></div>
 <div><dt>Use remote</dt><dd>Downloads the file from Drive and puts it in place of the one on this device. Before replacing it, Custode saves a copy of your local file. If the copy cannot be made, nothing is replaced.</dd></div>
 <div><dt>Review field by field</dt><dd>Opens a comparison of the two versions, so you can keep some things from one and some from the other. See the steps below.</dd></div>
 <div><dt>Cancel</dt><dd>Changes nothing, on the device or on Drive. The conflict is shown again at the next sync.</dd></div>
@@ -34,5 +39,5 @@
 <p>After a merge you may see <span class="chip">Upload not confirmed</span> or <span class="chip">Merge saved locally</span>. The merged vault is already saved on this device, together with the backup of the previous version, but it is not marked as synced. Choose <span class="chip">Check now</span> to try again, or <span class="chip">Close</span>: the next sync checks what Drive holds and finishes safely.</p>
 
 <div class="callout callout-warn">
-<p><strong>If the vault or the Drive file changes while you review.</strong> Custode stops the merge and asks you to start the review again, so that no change is lost.</p>
+<p><strong>If the vault or the file on Drive or Dropbox changes while you review.</strong> Custode stops the merge and asks you to start the review again, so that no change is lost.</p>
 </div>

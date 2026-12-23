@@ -16,7 +16,18 @@ Domain repository/port contracts define application-required behavior; data impl
 
 DI uses `get_it`, split across `lib/core/di/core_di.dart` and `lib/features/password_manager/di/*.dart`, assembled by `lib/injection_container.dart`. `data/services/vault_kdbx_service.dart` owns semantic KDBX parsing/edits. Approved raw-byte replacement, import, and sync writers remain in data services/orchestrator paths under shared `DatabasePathMutex`, backup, and safe-writer invariants; never bypass those protections or imply every vault write routes through `VaultKdbxService`.
 
-Cloud sync is currently hard-coded to Google Drive. [Spec 010](specs/010-multi-cloud-storage/spec.md) plans one provider-neutral storage port, a sole Google data adapter, remote identity as `(providerId, remoteFileId)`, typed safe errors, and direct DI without a registry. Do not describe that refactor as implemented until its tasks land. Its deferred provider evidence/single-file constraints remain normative outside the immediate Google-only DoD. Autofill has two live paths: Apple (`apple_autofill_v2_coordinator.dart` + `ios/CredentialProviderExtension`, `macos/CredentialProviderExtension`) and desktop browsers (`desktop_browser_autofill_*.dart` + `desktop/native_host/` + `desktop/browser_extension/`). The native messaging protocol is Dart in `tool/native_host_protocol.dart`, entry point `tool/native_host.dart`.
+Cloud sync supports Google Drive and Dropbox behind one port, `CloudStorageProvider`; Dropbox is specified in issue #296, on top of [Spec 010](specs/010-multi-cloud-storage/spec.md).
+
+- Remote identity is always `(providerId, remoteFileId)`. A database is linked to one provider, and its mapping names it.
+- `CloudStorageProviderLookup` is the only place that picks a provider. It holds exactly two, with no registry, factory or fallback; an unknown id fails with `unsupportedProvider` before any I/O. Dropbox is registered only when the build has `DROPBOX_APP_KEY`; without it, Dropbox is unsupported.
+- `DROPBOX_APP_KEY` is a public dart-define. The release workflow stops before the version bump when the `ENV_DART_DEFINE` secret has no valid one. An app secret must never reach the repository, CI or a build.
+- Providers throw only `CloudStorageException`. Sync compares content through the provider's `checksumOf`, never with a direct MD5.
+- Pass `updateFile` the revision of the metadata read the decision was based on, never one fetched just before the upload. Dropbox enforces it and refuses a stale write with `conflict`; Google ignores it.
+- The UI takes a provider's name and texts from `SyncProviderPresentation` (`presentation/utils/sync_provider_presentation.dart`) and offers only the ids in `availableProviderIds`. Do not promise for one provider what only the other does: only Google Drive is known to keep the version not picked in a conflict.
+- Sign-ins started from an open vault go through `CloudReconnectCoordinator`, not a BLoC handler.
+- The remote is one normal `.kdbx` at every instant. A new adapter needs sanitized live evidence under `specs/010-multi-cloud-storage/evidence/`.
+
+Autofill has two live paths: Apple (`apple_autofill_v2_coordinator.dart` + `ios/CredentialProviderExtension`, `macos/CredentialProviderExtension`) and desktop browsers (`desktop_browser_autofill_*.dart` + `desktop/native_host/` + `desktop/browser_extension/`). The native messaging protocol is Dart in `tool/native_host_protocol.dart`, entry point `tool/native_host.dart`.
 
 ## Build, Test, and Development Commands
 

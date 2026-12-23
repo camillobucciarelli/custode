@@ -41,8 +41,8 @@ GUIDES = [
     ]},
     {"en": "Sync", "it": "Sincronizzazione", "guides": [
         {"slug": "google-drive-sync",
-         "en": ("Sync with Google Drive", "Connect the account, choose the file, resolve a conflict."),
-         "it": ("Sincronizzare con Google Drive", "Collegare l’account, scegliere il file, risolvere un conflitto.")},
+         "en": ("Sync with Google Drive or Dropbox", "Connect the account, choose the file, resolve a conflict."),
+         "it": ("Sincronizzare con Google Drive o Dropbox", "Collegare l’account, scegliere il file, risolvere un conflitto.")},
         {"slug": "resolve-sync-conflict",
          "en": ("Resolve a conflict", "Choose which version to keep when two devices changed the same vault."),
          "it": ("Risolvere un conflitto", "Scegliere quale versione tenere quando due dispositivi hanno modificato lo stesso archivio.")},
