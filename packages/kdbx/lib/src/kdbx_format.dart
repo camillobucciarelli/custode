@@ -684,11 +684,33 @@ class KdbxFormat {
   /// the KDF parameters and salt of [input], it is reused and the KDF does not run; the result is the same
   /// as a full read and keeps [credentials], so it can be saved. Otherwise
   /// (other credentials, other salt, kdbx 3) [keySource] is ignored.
+  ///
+  /// Custode: a key file older versions read differently
+  /// ([KeyFileComposite.legacy]) is tried both ways, the standard one first
+  /// unless [keySource] is known to use the other. The file keeps the
+  /// credentials that opened it, so a save does not change its key.
   Future<KdbxFile> read(
     Uint8List input,
     Credentials credentials, {
     KdbxFile? keySource,
   }) async {
+    final legacy = credentials is KeyFileComposite ? credentials.legacy : null;
+    if (legacy == null) {
+      return _read(input, credentials, keySource);
+    }
+    final legacyFirst = keySource?.isLockedWith(legacy) ?? false;
+    try {
+      return await _read(input, legacyFirst ? legacy : credentials, keySource);
+    } on KdbxInvalidKeyException {
+      return _read(input, legacyFirst ? credentials : legacy, keySource);
+    }
+  }
+
+  Future<KdbxFile> _read(
+    Uint8List input,
+    Credentials credentials,
+    KdbxFile? keySource,
+  ) async {
     final reader = ReaderHelper(input);
     final header = KdbxHeader.read(reader);
     if (header.version.major == KdbxVersion.V3.major) {
@@ -803,24 +825,30 @@ class KdbxFormat {
 
     _logger.finer('compression: ${header.compression}');
     final ctx = KdbxReadWriteContext(binaries: [], header: header);
-    if (header.compression == Compression.gzip) {
-      final xml = KdbxFormat._gzipDecode(blocks);
-      final string = utf8.decode(xml);
-      return KdbxFile(
-        ctx,
-        this,
-        credentials,
-        header,
-        _loadXml(ctx, header, string),
-      );
-    } else {
-      return KdbxFile(
-        ctx,
-        this,
-        credentials,
-        header,
-        _loadXml(ctx, header, utf8.decode(blocks)),
-      );
+    final xml = header.compression == Compression.gzip
+        ? KdbxFormat._gzipDecode(blocks)
+        : blocks;
+    final body = _loadXml(ctx, header, utf8.decode(xml));
+    _checkHeaderHashV3(
+      body.meta,
+      reader.byteData.sublist(0, header.endPos),
+    );
+    return KdbxFile(ctx, this, credentials, header, body);
+  }
+
+  /// Custode: kdbx 3 authenticates its header only through this hash inside
+  /// the encrypted XML. Optional: kdbx 3.0 files do not have it.
+  static void _checkHeaderHashV3(KdbxMeta meta, Uint8List headerBytes) {
+    final stored = meta.node
+        .findElements('HeaderHash')
+        .firstOrNull
+        ?.innerText
+        .replaceAll(RegExp(r'\s'), '');
+    if (stored == null || stored.isEmpty) {
+      return;
+    }
+    if (stored != base64.encode(crypto.sha256.convert(headerBytes).bytes)) {
+      throw KdbxCorruptedFileException('Header hash does not match.');
     }
   }
 

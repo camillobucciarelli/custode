@@ -119,6 +119,29 @@ void main() {
       },
     );
 
+    test('a kdbx 3 header that does not match its stored hash maps to '
+        'CorruptDatabaseFailure', () async {
+      const password = 'kv-test-only-not-a-real-password';
+      final bytes = await KdbxFormat()
+          .create(
+            Credentials(ProtectedValue.fromString(password)),
+            'Test Database',
+            header: KdbxHeader.createV3(),
+          )
+          .save();
+      // An added comment field: decryption still works, the hash does not.
+      final path = '${tempDir.path}/v3.kdbx';
+      await File(path).writeAsBytes([
+        ...bytes.sublist(0, 12),
+        ...[1, 1, 0, 0x68],
+        ...bytes.sublist(12),
+      ]);
+      await expectLater(
+        useCase(databasePath: path, password: password),
+        throwsA(isA<CorruptDatabaseFailure>()),
+      );
+    });
+
     test('correct credentials succeed without throwing', () async {
       final path = await writeValidDatabase('kv-test-only-not-a-real-password');
       await useCase(

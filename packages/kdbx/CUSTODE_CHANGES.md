@@ -35,6 +35,23 @@ offers (AES-256, ChaCha20, Twofish x AES-KDF, Argon2d, Argon2id).
   (`KdbxFile.transformedKeyFor`), so the revision still on disk while a save
   is written, or after a failed write, reopens without a KDF too; a
   credential change drops both keys.
+- `lib/src/credentials/keyfile.dart`: a key file of exactly 32 bytes is the raw
+  key, as in KeePass and KeePassXC; upstream hashed it with SHA-256, so
+  vaults made by those programs with such a file did not open. The upstream
+  reading stays as `KeyFileCredentials.legacy` / `KeyFileComposite.legacy`
+  (`null` for every other length, where nothing changed). `KdbxFormat.read`
+  tries the standard key and, only on `KdbxInvalidKeyException`, the legacy
+  one (the legacy first when `keySource` uses it). The file keeps the
+  credentials that opened it, so a save does not change its key. New files and
+  new credentials use the standard key. `KdbxFile.isLockedWith(credentials)`
+  accepts either reading; the app's open vault cache uses it.
+- `lib/src/credentials/keyfile.dart`: the "unable to parse key file" warning no
+  longer logs the exception, whose text can quote the key file.
+- `lib/src/kdbx_format.dart`: a kdbx 3 read compares `Meta/HeaderHash`, when
+  present and not empty, with the SHA-256 of the raw header and throws
+  `KdbxCorruptedFileException` on a mismatch, as KeePassXC does.
+  Every kdbx 3 save, here and upstream since at least 2.4.2, writes it for
+  the header just written.
 - `lib/src/crypto/key_encrypter_kdf.dart`:
   - `KdfType.Argon2id`, UUID `9e298b19-56db-4773-b23d-fc3ec6f0a1e6`
     (`KdfType.Argon2` keeps its name and means Argon2d).
@@ -146,6 +163,12 @@ several times longer.
   CommonCrypto), native vs Dart on random parameters (including the
   KeePassXC defaults), the parameter limits, and the fallbacks. `test/kdbx4_test_pointycastle.dart`
   passes `PointyCastleArgon2` explicitly.
+- `test/keyfile/keyfile_custode_test.dart`: 32 byte and 64 hex character key
+  files, legacy vaults, KDF count of the second attempt, the log message.
+  `test/keyfile/keepassxc-*.kdbx` were made with KeePassXC 2.8.0
+  (`keepassxc-cli`); their throwaway keys are in the test.
+- `test/kdbx3_header_hash_test.dart`: the stored hash after a save, a changed
+  header, and files without the hash.
 - `test/deleted_objects_test.dart`: permanent deletion of the recycle bin, then
   a delete to trash on the same file, survives a save and re-read.
 - `test/pykeepass/`: KDBX 4 files written by KeePass and KeePassXC, copied from

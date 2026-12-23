@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:collection/collection.dart';
 import 'package:kdbx/src/credentials/credentials.dart';
+import 'package:kdbx/src/credentials/keyfile.dart';
 import 'package:kdbx/src/crypto/protected_value.dart';
 import 'package:kdbx/src/kdbx_consts.dart';
 import 'package:kdbx/src/kdbx_dao.dart';
@@ -11,6 +12,7 @@ import 'package:kdbx/src/kdbx_format.dart';
 import 'package:kdbx/src/kdbx_group.dart';
 import 'package:kdbx/src/kdbx_header.dart';
 import 'package:kdbx/src/kdbx_object.dart';
+import 'package:kdbx/src/utils/byte_utils.dart';
 import 'package:kdbx/src/utils/sequence.dart';
 import 'package:logging/logging.dart';
 import 'package:quiver/check.dart';
@@ -80,6 +82,18 @@ class KdbxFile {
   }
 
   Credentials _credentials;
+
+  /// Custode: whether [other] is what this file is locked with, including the
+  /// legacy reading of its key file (see [KeyFileComposite.legacy]).
+  bool isLockedWith(Credentials other) {
+    final legacy = other is KeyFileComposite ? other.legacy : null;
+    return _hasHashOf(other) || (legacy != null && _hasHashOf(legacy));
+  }
+
+  bool _hasHashOf(Credentials other) =>
+      _credentials is! TransformedKeyCredentials &&
+      other is! TransformedKeyCredentials &&
+      ByteUtils.eq(_credentials.getHash(), other.getHash());
 
   Uint8List? _transformedKey;
 

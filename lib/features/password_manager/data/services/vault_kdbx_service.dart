@@ -1808,7 +1808,7 @@ class VaultKdbxService implements PasskeyAdoptionVaultPort {
     }
     if (_keepOpenWhile() &&
         _sameBytes(open.bytes, bytes) &&
-        _sameBytes(open.file.credentials.getHash(), credentials.getHash())) {
+        open.file.isLockedWith(credentials)) {
       return open.file;
     }
     _openVaults.remove(databasePath);

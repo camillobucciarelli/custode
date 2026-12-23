@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kdbx/kdbx.dart';
 import 'package:password_manager/features/password_manager/data/services/database_import_service.dart';
@@ -408,6 +409,57 @@ void main() {
 
     expect(await titles(pw: 'new-password'), ['Seed']);
     expect(argon2.calls, 1);
+  });
+
+  test('a vault older versions locked with the SHA-256 of a 32 byte key file '
+      'stays cached, keeps that key on edits, and gets the standard one from '
+      'a credential change', () async {
+    final keyBytes = Uint8List.fromList(List.generate(32, (i) => 200 + i));
+    final keyFile = File('${tempDir.path}/raw.key');
+    await keyFile.writeAsBytes(keyBytes);
+    Credentials exact(List<int> key) => KeyFileComposite(
+      password: PasswordCredentials(ProtectedValue.fromString(password)),
+      keyFile: KeyFileCredentials.fromBytes(Uint8List.fromList(key)),
+    );
+    final hashed = exact(sha256.convert(keyBytes).bytes);
+    final vault = File(databasePath);
+    await vault.writeAsBytes(
+      await KdbxFormat().create(hashed, 'Legacy').save(),
+      flush: true,
+    );
+    Future<String> load() async => (await service.loadVault(
+      databasePath: databasePath,
+      password: password,
+      keyFilePath: keyFile.path,
+    )).rootGroupId;
+
+    final groupId = await load();
+    expect(argon2.calls, 2, reason: 'standard key, then the legacy one');
+    argon2.calls = 0;
+    await load();
+    await service.createEntry(
+      databasePath: databasePath,
+      password: password,
+      keyFilePath: keyFile.path,
+      groupId: groupId,
+      title: 'One',
+      username: 'user',
+      entryPassword: 'secret',
+      url: '',
+      notes: '',
+    );
+    await load();
+    expect(argon2.calls, 1, reason: 'the save only');
+    await KdbxFormat().read(await vault.readAsBytes(), hashed);
+
+    await service.changeCredentials(
+      databasePath: databasePath,
+      currentPassword: password,
+      currentKeyFilePath: keyFile.path,
+      newPassword: password,
+      newKeyFilePath: keyFile.path,
+    );
+    await KdbxFormat().read(await vault.readAsBytes(), exact(keyBytes));
   });
 }
 
