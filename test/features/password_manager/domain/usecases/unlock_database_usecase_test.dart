@@ -4,6 +4,7 @@
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kdbx/kdbx.dart';
 import 'package:password_manager/features/password_manager/domain/errors/database_access_failure.dart';
@@ -60,6 +61,34 @@ void main() {
       await expectLater(
         useCase(databasePath: path, password: 'wrong-password'),
         throwsA(isA<InvalidCredentialsFailure>()),
+      );
+    });
+
+    test('KDF parameters over the limits map to InvalidDatabaseFileFailure, '
+        'before the KDF runs', () async {
+      final path = await writeValidDatabase('kv-test-only-not-a-real-password');
+      final bytes = await File(path).readAsBytes();
+      // The Argon2 memory item: type UInt64, key length 1, 'M', value length 8.
+      const item = [0x05, 1, 0, 0, 0, 0x4D, 8, 0, 0, 0];
+      final value =
+          Iterable<int>.generate(bytes.length).firstWhere(
+            (i) =>
+                Iterable<int>.generate(item.length)
+                    .every((j) => bytes[i + j] == item[j]),
+          ) +
+          item.length;
+      ByteData.sublistView(bytes).setUint64(value, 1 << 42, Endian.little);
+      // The header hash is a plain SHA-256: whoever crafts the file fixes it.
+      final end = KdbxHeader.readFromBytes(bytes).endPos!;
+      bytes.setAll(end, sha256.convert(bytes.sublist(0, end)).bytes);
+      await File(path).writeAsBytes(bytes, flush: true);
+
+      await expectLater(
+        useCase(
+          databasePath: path,
+          password: 'kv-test-only-not-a-real-password',
+        ),
+        throwsA(isA<InvalidDatabaseFileFailure>()),
       );
     });
 
