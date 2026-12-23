@@ -1,3 +1,6 @@
+@Tags(['golden'])
+library;
+
 // spec 023 T104: a secret custom field in the entry detail, masked, beside
 // a plain one. Same deterministic-render pattern as
 // entry_editor_generator_test.dart.

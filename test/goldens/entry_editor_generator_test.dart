@@ -1,3 +1,6 @@
+@Tags(['golden'])
+library;
+
 // spec-004 T24: exact golden inventory — 18 files across the 13 named
 // screens in spec.md's "Screens" table (several screens have a
 // light/dark and/or 390×844/1024×768 pair). Same deterministic-render

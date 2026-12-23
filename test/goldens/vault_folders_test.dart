@@ -1,3 +1,6 @@
+@Tags(['golden'])
+library;
+
 // spec-019 T034/T043/T050 — the goldens of navigation model 1a.
 //
 // The vault_shell goldens render an EMPTY vault; these render the navigation

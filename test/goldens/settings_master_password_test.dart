@@ -1,3 +1,6 @@
+@Tags(['golden'])
+library;
+
 // spec-006 T16: goldens for screens 1 (Settings destination), 2 (Change
 // master password) and 3 (Confirm security changes sheet). Same
 // deterministic-render harness as vault_shell_test.dart /

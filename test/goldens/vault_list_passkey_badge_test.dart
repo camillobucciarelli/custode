@@ -1,3 +1,6 @@
+@Tags(['golden'])
+library;
+
 // spec 024 T006 (023 T211): the records list badging the record that holds
 // a passkey (plan.md "Golden inventory": 390x844, dark).
 import 'package:flutter_test/flutter_test.dart';

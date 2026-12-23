@@ -1,3 +1,6 @@
+@Tags(['golden'])
+library;
+
 // spec 024 T006 (023 T211): the delete-passkey confirmation, which names the
 // site and says what is lost (plan.md "Golden inventory": 390x844, light).
 import 'package:flutter_test/flutter_test.dart';

@@ -1,3 +1,6 @@
+@Tags(['golden'])
+library;
+
 // spec-003 T20 / spec 025: exact golden inventory harness, 25 files since
 // spec 025 S4.
 //

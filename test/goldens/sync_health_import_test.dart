@@ -1,3 +1,6 @@
+@Tags(['golden'])
+library;
+
 // spec-005 T22: exact 22-file golden inventory for the 17 screens in
 // spec.md's "Screens" table (some screens need light+dark and/or a tablet
 // variant, per that table's "Golden" column).

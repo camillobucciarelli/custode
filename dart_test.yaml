@@ -1,0 +1,3 @@
+tags:
+  # Compared with PNGs rendered on macOS; other hosts rasterize text differently.
+  golden:
