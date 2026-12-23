@@ -334,6 +334,8 @@ class AppTheme {
         ),
       ),
       dialogTheme: DialogThemeData(
+        // PIXEL_SPEC: 30% on confirmations; pinned against package defaults.
+        barrierColor: Colors.black.withValues(alpha: 0.3),
         backgroundColor: colors.surface,
         surfaceTintColor: Colors.transparent,
         titleTextStyle: AppTextStyles.sheetTitle.copyWith(

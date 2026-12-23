@@ -149,7 +149,8 @@ internal class AndroidAutofillStore(context: Context) {
     }
 
     fun clearCredentials(databaseId: String?): Map<String, Any> {
-        val pendingCleared = clearPendingAssociationsBestEffort()
+        // Deletes without parsing, so a corrupt file goes too.
+        val pendingCleared = deleteBestEffort(pendingAssociationsFile)
         val currentDatabaseId = readMetadataCache()?.databaseId
         val requestedDatabaseId = databaseId?.trim()?.takeIf { it.isNotEmpty() }
         if (requestedDatabaseId != null && currentDatabaseId != null && requestedDatabaseId != currentDatabaseId) {
@@ -167,19 +168,25 @@ internal class AndroidAutofillStore(context: Context) {
 
         clearAuthSessionBestEffort()
         // Declines hold usernames; clearing the cache forgets them too.
-        runCatching { declinedSavesFile.delete() }
-        removeCacheFilesBestEffort()
+        val declinedCleared = deleteBestEffort(declinedSavesFile)
+        val cacheCleared = removeCacheFilesBestEffort()
         val keyCleared = deleteKeyBestEffort()
         val warnings = mutableListOf<String>()
         if (!pendingCleared) {
             warnings.add("pending_associations_not_cleared")
         }
+        if (!cacheCleared) {
+            warnings.add("cache_files_not_cleared")
+        }
+        if (!declinedCleared) {
+            warnings.add("declined_saves_not_cleared")
+        }
         if (!keyCleared) {
             warnings.add("keystore_key_not_cleared")
         }
         return mapOf(
-            "cleared" to true,
-            "identityStoreCleared" to true,
+            "cleared" to (cacheCleared && declinedCleared && pendingCleared),
+            "identityStoreCleared" to cacheCleared,
             "keychainKeyCleared" to keyCleared,
             "warnings" to warnings,
         )
@@ -236,7 +243,8 @@ internal class AndroidAutofillStore(context: Context) {
     }
 
     private fun clearAuthSessionBestEffort() {
-        runCatching { authSessionFile.delete() }
+        // Result ignored: it holds only a TTL and a timestamp.
+        deleteBestEffort(authSessionFile)
     }
 
     /**
@@ -408,21 +416,33 @@ internal class AndroidAutofillStore(context: Context) {
         )
     }
 
-    private fun clearPendingAssociationsBestEffort(): Boolean {
-        return runCatching {
-            clearPendingAssociations(ids = null)
-            true
-        }.getOrDefault(false)
+    /** True when neither cache file is left; both are attempted. */
+    private fun removeCacheFilesBestEffort(): Boolean {
+        val metadataGone = deleteBestEffort(metadataFile)
+        val encryptedGone = deleteBestEffort(encryptedFile)
+        return metadataGone && encryptedGone
     }
 
-    private fun removeCacheFilesBestEffort() {
-        runCatching { metadataFile.delete() }
-        runCatching { encryptedFile.delete() }
-    }
+    /**
+     * Deletes [file] and the temp copy an interrupted [writePrivate] leaves; true
+     * when neither is left. File.delete() returns false instead of throwing, so
+     * check what is left.
+     */
+    private fun deleteBestEffort(file: File): Boolean =
+        listOf(file, tempFileFor(file))
+            .map { target ->
+                runCatching {
+                    target.delete()
+                    !target.exists()
+                }.getOrDefault(false)
+            }
+            .all { it }
+
+    private fun tempFileFor(file: File) = File(file.parentFile, "${file.name}.tmp")
 
     private fun writePrivate(file: File, bytes: ByteArray) {
         directory.mkdirs()
-        val tempFile = File(file.parentFile, "${file.name}.tmp")
+        val tempFile = tempFileFor(file)
         tempFile.writeBytes(bytes)
         if (file.exists()) {
             file.delete()

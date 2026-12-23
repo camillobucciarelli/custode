@@ -130,9 +130,11 @@ class AppleAutofillV2Coordinator implements AppleAutofillV2CoordinatorContract {
   Future<bool> _isCleared(AppleAutofillV2ClearResult result) async {
     if (!result.cleared) {
       // Nothing of ours was published: no AutoFill here, or the cache belongs
-      // to another database than the one asked for.
+      // to another database than the one asked for. The latter still has to
+      // drop the pending associations.
       return result.warnings.contains('unsupported_platform') ||
-          result.warnings.contains('database_id_mismatch');
+          (result.warnings.contains('database_id_mismatch') &&
+              !result.warnings.contains('pending_associations_not_cleared'));
     }
     if (!result.keychainKeyCleared) return false;
     // The system refuses identity changes while the user keeps the AutoFill
