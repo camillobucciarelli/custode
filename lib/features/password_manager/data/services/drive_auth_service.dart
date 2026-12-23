@@ -156,6 +156,12 @@ class DriveAuthService {
     _clearCachedAccessToken();
     _clearCachedSession();
     await _googleTokenDataSource.clearDesktopCredentialsJson();
+    // The stored credentials are the whole desktop connection, and the Google
+    // Sign-In plugin has no Windows or Linux implementation to call.
+    if (_isDesktop) {
+      return;
+    }
+
     await _ensureGoogleSignInInitialized();
     await _gateway.disconnect();
     // Again, and deliberately: a reader that began its probe while the lines
