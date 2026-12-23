@@ -9,6 +9,7 @@ import 'package:password_manager/features/password_manager/data/datasources/goog
 import 'package:password_manager/features/password_manager/data/services/desktop_oauth_pkce_service.dart';
 import 'package:password_manager/features/password_manager/data/services/drive_auth_service.dart';
 import 'package:password_manager/features/password_manager/data/services/google_oauth_config.dart';
+import 'package:password_manager/features/password_manager/data/services/google_sign_in_gateway.dart';
 import 'package:password_manager/features/password_manager/domain/errors/google_authorization_required_exception.dart';
 import 'package:password_manager/features/password_manager/domain/models/cloud_storage_error.dart';
 
@@ -268,6 +269,28 @@ void main() {
     });
   });
 
+  test('desktop disconnect clears the credentials without Google Sign-In, '
+      'which has no Windows or Linux implementation', () async {
+    final tokens = _StoredGoogleTokenDataSource();
+    final service = DriveAuthService(
+      config: const GoogleOAuthConfig(
+        mobileClientId: null,
+        androidServerClientId: null,
+        desktopClientId: 'synthetic-client-id',
+        desktopClientSecret: 'synthetic-client-secret',
+      ),
+      googleTokenDataSource: tokens,
+      desktopOAuthPkceService: _ControlledPkceService(),
+      googleSignInGateway: _UnimplementedGateway(),
+      isDesktopOverride: true,
+    );
+
+    await service.disconnect();
+
+    expect(tokens.value, isNull);
+    expect(await service.isConnected(), isFalse);
+  });
+
   group('mobile silent-first connect', () {
     DriveAuthService mobileService(FakeGoogleSignInGateway gateway) {
       return DriveAuthService(
@@ -474,6 +497,9 @@ DriveAuthService _desktopService({
     isDesktopOverride: true,
   );
 }
+
+/// Every call throws [UnimplementedError], like the plugin's placeholder.
+class _UnimplementedGateway extends Fake implements GoogleSignInGateway {}
 
 class _NoopGoogleTokenDataSource implements GoogleTokenDataSource {
   @override
