@@ -45,6 +45,10 @@ class GoogleDriveStorageProvider implements CloudStorageProvider {
   @override
   Future<void> connect() => _guard(_auth.connect);
 
+  /// Google's own sheet, or its timeout on desktop, ends the sign-in.
+  @override
+  Future<void> cancelConnect() async {}
+
   @override
   Future<void> disconnect() => _guard(_auth.disconnect);
 

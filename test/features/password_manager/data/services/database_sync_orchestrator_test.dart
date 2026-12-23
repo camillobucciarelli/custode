@@ -2031,6 +2031,9 @@ class _FakeCloudStorageProvider implements CloudStorageProvider {
   }
 
   @override
+  Future<void> cancelConnect() async {}
+
+  @override
   Future<void> disconnect() async {
     disconnectCalls += 1;
   }

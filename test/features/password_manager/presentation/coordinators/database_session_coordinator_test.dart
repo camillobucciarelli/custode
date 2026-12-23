@@ -813,7 +813,9 @@ void main() {
         ),
       ];
 
-      final picker = await coordinator.getRemoteFileSelectionData();
+      final picker = await coordinator.getRemoteFileSelectionData(
+        providerId: 'google_drive',
+      );
 
       expect(syncRepository.connectCalls, 1);
       expect(picker.files.single.name, 'remote.kdbx');
@@ -836,7 +838,9 @@ void main() {
         remoteFileName: 'r.kdbx',
       );
 
-      final data = await coordinator.switchRemoteAccount();
+      final data = await coordinator.switchRemoteAccount(
+        providerId: 'google_drive',
+      );
 
       expect(syncRepository.connectionCalls, ['disconnect', 'connect']);
       expect(syncRepository.connected, isTrue);
@@ -849,16 +853,25 @@ void main() {
       syncRepository.connected = true;
       syncRepository.connectError = Exception('Google sign-in cancelled.');
 
-      await expectLater(coordinator.switchRemoteAccount(), throwsException);
+      await expectLater(
+        coordinator.switchRemoteAccount(providerId: 'google_drive'),
+        throwsException,
+      );
 
       expect(syncRepository.connectionCalls, ['disconnect', 'connect']);
       expect(syncRepository.connected, isFalse);
     });
 
     test('connectedAccountOrNull never connects', () async {
-      expect(await coordinator.connectedAccountOrNull(), isNull);
+      expect(
+        await coordinator.connectedAccountOrNull(providerId: 'google_drive'),
+        isNull,
+      );
       syncRepository.connected = true;
-      expect(await coordinator.connectedAccountOrNull(), isNotNull);
+      expect(
+        await coordinator.connectedAccountOrNull(providerId: 'google_drive'),
+        isNotNull,
+      );
       expect(syncRepository.connectCalls, 0);
     });
 
@@ -875,10 +888,12 @@ void main() {
         ),
       ];
 
-      await coordinator.getRemoteFileSelectionData();
+      await coordinator.getRemoteFileSelectionData(providerId: 'google_drive');
       expect(syncRepository.connectCalls, 0);
 
-      final picker = await coordinator.reconnectRemoteFileSelectionData();
+      final picker = await coordinator.reconnectRemoteFileSelectionData(
+        providerId: 'google_drive',
+      );
 
       expect(syncRepository.connectCalls, 1);
       expect(picker.files.single.name, 'remote.kdbx');
@@ -2282,7 +2297,7 @@ void main() {
             password: 'fresh-secret',
             biometricProtectionEnabled: false,
             generateKeyFile: false,
-            createOnRemote: true,
+            createOnProviderId: 'google_drive',
           );
 
           expect(result.status, DatabaseSessionStatus.success);
@@ -2317,7 +2332,7 @@ void main() {
               password: 'fresh-secret',
               biometricProtectionEnabled: false,
               generateKeyFile: false,
-              createOnRemote: true,
+              createOnProviderId: 'google_drive',
             );
 
             expect(result.status, DatabaseSessionStatus.success);
@@ -2352,12 +2367,22 @@ void main() {
 
       test('connectRemoteAccount signs in and reads the account; a refused '
           'sign-in yields null', () async {
-        expect(await realCoordinator.connectRemoteAccount(), isNotNull);
+        expect(
+          await realCoordinator.connectRemoteAccount(
+            providerId: 'google_drive',
+          ),
+          isNotNull,
+        );
         expect(syncRepository.connectCalls, 1);
 
         syncRepository.connected = false;
         syncRepository.connectError = Exception('cancelled');
-        expect(await realCoordinator.connectRemoteAccount(), isNull);
+        expect(
+          await realCoordinator.connectRemoteAccount(
+            providerId: 'google_drive',
+          ),
+          isNull,
+        );
       });
     });
   });
@@ -2670,6 +2695,12 @@ class _FakeAppleAutofillV2Coordinator
 }
 
 class _FakeSyncRepository implements DatabaseSyncRepository {
+  @override
+  Set<String> get availableProviderIds => const {'google_drive'};
+
+  @override
+  Future<void> cancelConnect({required String providerId}) async {}
+
   Uint8List downloadBytes = Uint8List(0);
   final Map<String, DatabaseSyncMapping> mappings = {};
   List<RemoteFile> remoteFiles = const [];

@@ -19,6 +19,14 @@ class DatabaseSyncRepositoryImpl implements DatabaseSyncRepository {
   final DatabaseSyncOrchestrator _databaseSyncOrchestrator;
 
   @override
+  Set<String> get availableProviderIds => _cloudStorageProviders.providerIds;
+
+  @override
+  Future<void> cancelConnect({required String providerId}) async {
+    return _cloudStorageProviders.byId(providerId).cancelConnect();
+  }
+
+  @override
   Future<void> connect({required String providerId}) async {
     return _cloudStorageProviders.byId(providerId).connect();
   }

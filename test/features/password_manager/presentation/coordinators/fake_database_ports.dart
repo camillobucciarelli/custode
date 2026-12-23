@@ -335,8 +335,19 @@ class FakeDatabaseSecurityRepository implements DatabaseSecurityRepository {
 }
 
 class FakeDatabaseSyncRepository implements DatabaseSyncRepository {
-  bool connected = false;
+  @override
+  Set<String> availableProviderIds = {googleDriveProviderId};
+
+  final Set<String> connectedProviderIds = {};
+
+  /// Google's connection.
+  bool get connected => connectedProviderIds.contains(googleDriveProviderId);
+  set connected(bool value) => value
+      ? connectedProviderIds.add(googleDriveProviderId)
+      : connectedProviderIds.remove(googleDriveProviderId);
+
   int connectCalls = 0;
+  final List<String> cancelledProviderIds = [];
   List<RemoteFile> remoteFiles = const [];
   Uint8List downloadBytes = Uint8List(0);
   final Map<String, DatabaseSyncMapping> mappings = {};
@@ -347,12 +358,17 @@ class FakeDatabaseSyncRepository implements DatabaseSyncRepository {
   @override
   Future<void> connect({required String providerId}) async {
     connectCalls += 1;
-    connected = true;
+    connectedProviderIds.add(providerId);
+  }
+
+  @override
+  Future<void> cancelConnect({required String providerId}) async {
+    cancelledProviderIds.add(providerId);
   }
 
   @override
   Future<void> disconnect({required String providerId}) async {
-    connected = false;
+    connectedProviderIds.remove(providerId);
   }
 
   @override
@@ -383,7 +399,8 @@ class FakeDatabaseSyncRepository implements DatabaseSyncRepository {
   }
 
   @override
-  Future<bool> isConnected({required String providerId}) async => connected;
+  Future<bool> isConnected({required String providerId}) async =>
+      connectedProviderIds.contains(providerId);
 
   @override
   Future<DatabaseSyncMapping> linkDatabaseToRemote({
@@ -468,13 +485,16 @@ class FakeDatabaseSyncRepository implements DatabaseSyncRepository {
 
   Object? accountError;
 
+  /// Per provider answers, instead of [account].
+  final Map<String, Future<StorageAccountSummary>> accountAnswers = {};
+
   @override
   Future<StorageAccountSummary> getConnectedAccount({
     required String providerId,
   }) async {
     final error = accountError;
     if (error != null) throw error;
-    return account;
+    return accountAnswers[providerId] ?? account;
   }
 }
 

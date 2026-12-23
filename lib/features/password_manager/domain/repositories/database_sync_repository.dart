@@ -24,8 +24,15 @@ class SyncNowConflict extends SyncNowResult {
 /// build does not support fails with `CloudStorageErrorCode.unsupportedProvider`
 /// before any sign-in, remote call or write.
 abstract class DatabaseSyncRepository {
+  /// The providers this build supports.
+  Set<String> get availableProviderIds;
+
   Future<bool> isConnected({required String providerId});
   Future<void> connect({required String providerId});
+
+  /// Ends a pending [connect] with `CloudStorageErrorCode.cancelled`. Google's
+  /// cannot be ended from here: this does nothing for it.
+  Future<void> cancelConnect({required String providerId});
   Future<void> disconnect({required String providerId});
   Future<void> removeMapping(String databasePath);
   Future<DatabaseSyncMappingPathMove> moveMappingPath({

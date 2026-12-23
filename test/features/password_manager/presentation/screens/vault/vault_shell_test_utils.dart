@@ -33,7 +33,7 @@ import 'package:password_manager/features/password_manager/presentation/bloc/vau
 import 'package:password_manager/features/password_manager/presentation/coordinators/apple_autofill_v2_coordinator.dart';
 import 'package:password_manager/features/password_manager/presentation/coordinators/duplicate_merge_coordinator.dart';
 import 'package:password_manager/features/password_manager/presentation/coordinators/entry_history_coordinator.dart';
-import 'package:password_manager/features/password_manager/presentation/coordinators/google_drive_reconnect_coordinator.dart';
+import 'package:password_manager/features/password_manager/presentation/coordinators/cloud_reconnect_coordinator.dart';
 import 'package:password_manager/features/password_manager/data/datasources/menu_bar_data_source.dart';
 import 'package:password_manager/features/password_manager/domain/repositories/menu_bar_port.dart';
 import 'package:password_manager/features/password_manager/presentation/coordinators/otpauth_deep_link_coordinator.dart';
@@ -140,8 +140,8 @@ Future<Widget> pumpableVaultShell({
   di.sl.registerLazySingleton<PasswordGeneratorService>(
     () => PasswordGeneratorService(random: math.Random(42)),
   );
-  di.sl.registerLazySingleton<GoogleDriveReconnectCoordinator>(
-    () => GoogleDriveReconnectCoordinator(
+  di.sl.registerLazySingleton<CloudReconnectCoordinator>(
+    () => CloudReconnectCoordinator(
       databaseSyncRepository: resolvedSyncRepository,
     ),
   );

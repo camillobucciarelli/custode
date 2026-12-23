@@ -4,6 +4,7 @@ import '../../../../../core/theme/app_text_styles.dart';
 import '../../../../../core/theme/custode_colors.dart';
 import '../../../../../core/widgets/kv_bottom_sheet.dart';
 import '../../../../../injection_container.dart' as di;
+import '../../../domain/models/database_sync_mapping.dart';
 import '../../../domain/models/storage_account_summary.dart';
 import '../../coordinators/database_session_coordinator.dart';
 import 'source_chip.dart';
@@ -19,7 +20,8 @@ Future<DatabaseSource?> showDatabaseSourceSheet(BuildContext context) {
     context: context,
     builder: (_) => _DatabaseSourceSheet(
       // Never opens a sign-in: only reads an account that is already connected.
-      loadAccount: coordinator.connectedAccountOrNull,
+      loadAccount: () =>
+          coordinator.connectedAccountOrNull(providerId: googleDriveProviderId),
     ),
   );
 }

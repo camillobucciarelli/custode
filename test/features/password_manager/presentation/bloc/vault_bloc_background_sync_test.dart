@@ -30,6 +30,7 @@ import 'package:password_manager/features/password_manager/domain/repositories/d
 import 'package:password_manager/features/password_manager/presentation/bloc/vault/vault_bloc.dart';
 import 'package:password_manager/features/password_manager/presentation/bloc/vault/vault_event.dart';
 import 'package:password_manager/features/password_manager/presentation/bloc/vault/vault_state.dart';
+import 'package:password_manager/features/password_manager/presentation/coordinators/cloud_reconnect_coordinator.dart';
 import 'package:password_manager/features/password_manager/presentation/coordinators/apple_autofill_v2_coordinator.dart';
 import 'package:password_manager/features/password_manager/domain/usecases/link_database_to_remote_usecase.dart';
 import 'package:password_manager/features/password_manager/domain/usecases/sync_database_now_usecase.dart';
@@ -101,7 +102,8 @@ void main() {
     'reconnect failure event preserves stack without exposing diagnostics',
     () {
       final stackTrace = StackTrace.current;
-      final event = GoogleDriveReconnectFailed(
+      final event = CloudReconnectFailed(
+        providerId: 'google_drive',
         error: Exception('raw-provider-detail'),
         stackTrace: stackTrace,
         remoteFiles: false,
@@ -112,7 +114,7 @@ void main() {
     },
   );
 
-  group('ConnectGoogleDrive error copy', () {
+  group('first connect error copy', () {
     test('an unrecognized Google failure keeps its platform code and '
         'description instead of collapsing to the generic sentence', () async {
       final repo = _FakeSyncRepo()
@@ -122,7 +124,7 @@ void main() {
       final bloc = _makeBloc(repo, _FakeVaultKdbxService());
       addTearDown(bloc.close);
 
-      bloc.add(const ConnectGoogleDrive());
+      unawaited(_connect(repo, bloc));
       await _waitUntil(() => bloc.state.syncStatus == DatabaseSyncStatus.error);
 
       final error = bloc.state.syncError!;
@@ -137,7 +139,7 @@ void main() {
       final bloc = _makeBloc(repo, _FakeVaultKdbxService());
       addTearDown(bloc.close);
 
-      bloc.add(const ConnectGoogleDrive());
+      unawaited(_connect(repo, bloc));
       await _waitUntil(() => bloc.state.syncStatus == DatabaseSyncStatus.error);
 
       expect(bloc.state.syncError, 'Google sign-in cancelled.');
@@ -533,7 +535,7 @@ void main() {
     await _waitUntil(
       () => bloc.state.isDriveConnected && bloc.state.isDriveLinked,
     );
-    bloc.add(const LoadRemoteFiles());
+    bloc.add(const LoadRemoteFiles(providerId: 'google_drive'));
     await _waitUntil(() => bloc.state.remoteFilesError != null);
 
     final request = refreshRequest;
@@ -898,7 +900,7 @@ void main() {
         final bloc = _makeBloc(repo, _FakeVaultKdbxService());
         addTearDown(bloc.close);
 
-        bloc.add(const ConnectGoogleDrive());
+        unawaited(_connect(repo, bloc));
         await _waitUntil(
           () => bloc.state.syncStatus == DatabaseSyncStatus.error,
         );
@@ -1000,7 +1002,7 @@ void main() {
         final bloc = _makeBloc(repo, _FakeVaultKdbxService());
         addTearDown(bloc.close);
 
-        bloc.add(const ConnectGoogleDrive());
+        unawaited(_connect(repo, bloc));
         await _waitUntil(
           () => bloc.state.syncStatus == DatabaseSyncStatus.error,
         );
@@ -1019,7 +1021,12 @@ void main() {
         ..linkError = authRequired;
       final bloc = await connectedBloc(repo);
 
-      bloc.add(const LinkCurrentDatabaseToDrive(remoteFileId: 'remote-1'));
+      bloc.add(
+        const LinkCurrentDatabaseToDrive(
+          providerId: 'google_drive',
+          remoteFileId: 'remote-1',
+        ),
+      );
       await _waitUntil(() => bloc.state.driveReconnectRequired);
 
       expect(bloc.state.syncError, authMessage);
@@ -1034,7 +1041,7 @@ void main() {
           ..listRemoteFilesOverride = (_) async => throw authRequired;
         final bloc = await connectedBloc(repo);
 
-        bloc.add(const LoadRemoteFiles());
+        bloc.add(const LoadRemoteFiles(providerId: 'google_drive'));
         await _waitUntil(() => bloc.state.remoteFilesError != null);
 
         expect(bloc.state.remoteFilesReconnectRequired, isTrue);
@@ -1062,8 +1069,18 @@ void main() {
       bloc.add(const InitializeVault());
       await _waitUntil(() => bloc.state.isDriveConnected);
 
-      bloc.add(const LinkCurrentDatabaseToDrive(remoteFileId: 'remote-1'));
-      bloc.add(const LinkCurrentDatabaseToDrive(remoteFileId: 'remote-2'));
+      bloc.add(
+        const LinkCurrentDatabaseToDrive(
+          providerId: 'google_drive',
+          remoteFileId: 'remote-1',
+        ),
+      );
+      bloc.add(
+        const LinkCurrentDatabaseToDrive(
+          providerId: 'google_drive',
+          remoteFileId: 'remote-2',
+        ),
+      );
 
       await _waitUntil(
         () => bloc.state.syncStatus == DatabaseSyncStatus.syncing,
@@ -1477,6 +1494,12 @@ class _FakeVaultKdbxService implements VaultKdbxService {
 }
 
 class _FakeSyncRepo implements DatabaseSyncRepository {
+  @override
+  Set<String> get availableProviderIds => const {'google_drive'};
+
+  @override
+  Future<void> cancelConnect({required String providerId}) async {}
+
   DatabaseSyncMapping? mapping;
   bool isConnectedResult = false;
   Object? isConnectedError;
@@ -1631,6 +1654,10 @@ class _StoredGoogleTokenDataSource implements GoogleTokenDataSource {
   @override
   Future<void> saveDesktopCredentialsJson(String json) async => value = json;
 }
+
+Future<void> _connect(_FakeSyncRepo repo, VaultBloc bloc) =>
+    CloudReconnectCoordinator(databaseSyncRepository: repo)
+        .connect(bloc: bloc, providerId: 'google_drive');
 
 VaultBloc _makeBloc(
   _FakeSyncRepo repo,

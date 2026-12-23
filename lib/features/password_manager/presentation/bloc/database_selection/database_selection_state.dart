@@ -7,7 +7,10 @@ import '../../../domain/models/storage_account_summary.dart';
 import '../../coordinators/database_session_coordinator.dart';
 
 abstract class DatabaseSelectionState extends Equatable {
-  const DatabaseSelectionState({this.items = const [], this.remoteAccount});
+  const DatabaseSelectionState({
+    this.items = const [],
+    this.remoteAccounts = const {},
+  });
 
   /// C-1 selection metadata. Replaces the former
   /// `List<String> recentDatabasePaths`.
@@ -15,32 +18,32 @@ abstract class DatabaseSelectionState extends Equatable {
 
   /// Spec 025 FR-L2: the connected account heading the remote group, loaded
   /// best-effort with the list. Null means the bare provider label.
-  final StorageAccountSummary? remoteAccount;
+  final Map<String, StorageAccountSummary> remoteAccounts;
 
   @override
-  List<Object?> get props => [items, remoteAccount];
+  List<Object?> get props => [items, remoteAccounts];
 }
 
 class DatabaseSelectionInitial extends DatabaseSelectionState {
-  const DatabaseSelectionInitial({super.items, super.remoteAccount});
+  const DatabaseSelectionInitial({super.items, super.remoteAccounts});
 }
 
 class DatabaseSelectionLoading extends DatabaseSelectionState {
   const DatabaseSelectionLoading({
     this.label,
     super.items,
-    super.remoteAccount,
+    super.remoteAccounts,
   });
 
   /// What is happening, shown next to the spinner (`Opening <name>…`).
   final String? label;
 
   @override
-  List<Object?> get props => [label, items, remoteAccount];
+  List<Object?> get props => [label, items, remoteAccounts];
 }
 
 class DatabaseSelectionUnselected extends DatabaseSelectionState {
-  const DatabaseSelectionUnselected({super.items, super.remoteAccount});
+  const DatabaseSelectionUnselected({super.items, super.remoteAccounts});
 }
 
 class DatabaseSelectionSuccess extends DatabaseSelectionState {
@@ -56,7 +59,7 @@ class DatabaseSelectionSuccess extends DatabaseSelectionState {
     this.userMessage,
     this.openVault = false,
     super.items,
-    super.remoteAccount,
+    super.remoteAccounts,
   });
 
   @override
@@ -65,7 +68,7 @@ class DatabaseSelectionSuccess extends DatabaseSelectionState {
     userMessage,
     openVault,
     items,
-    remoteAccount,
+    remoteAccounts,
   ];
 }
 
@@ -81,20 +84,24 @@ class DatabaseSelectionError extends DatabaseSelectionState {
     this.message, {
     this.failure,
     super.items,
-    super.remoteAccount,
+    super.remoteAccounts,
   });
 
   @override
-  List<Object?> get props => [message, failure, items, remoteAccount];
+  List<Object?> get props => [message, failure, items, remoteAccounts];
 }
 
 class DatabaseSelectionInfo extends DatabaseSelectionState {
   final String message;
 
-  const DatabaseSelectionInfo(this.message, {super.items, super.remoteAccount});
+  const DatabaseSelectionInfo(
+    this.message, {
+    super.items,
+    super.remoteAccounts,
+  });
 
   @override
-  List<Object?> get props => [message, items, remoteAccount];
+  List<Object?> get props => [message, items, remoteAccounts];
 }
 
 class DatabaseSelectionDuplicateDecisionRequired
@@ -103,14 +110,14 @@ class DatabaseSelectionDuplicateDecisionRequired
     required this.duplicatePrompt,
     required this.message,
     super.items,
-    super.remoteAccount,
+    super.remoteAccounts,
   });
 
   final DatabaseDuplicatePrompt duplicatePrompt;
   final String message;
 
   @override
-  List<Object?> get props => [duplicatePrompt, message, items, remoteAccount];
+  List<Object?> get props => [duplicatePrompt, message, items, remoteAccounts];
 }
 
 /// C-5: non-secret create-database wizard position. The password itself
@@ -121,7 +128,7 @@ class DatabaseSelectionCreateStep extends DatabaseSelectionState {
     this.submitting = false,
     this.errorMessage,
     super.items,
-    super.remoteAccount,
+    super.remoteAccounts,
   });
 
   final CreateDatabaseStep step;
@@ -141,6 +148,6 @@ class DatabaseSelectionCreateStep extends DatabaseSelectionState {
     submitting,
     errorMessage,
     items,
-    remoteAccount,
+    remoteAccounts,
   ];
 }

@@ -926,16 +926,14 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
                               onPressed: () {
                                 final bloc = context.read<VaultBloc>();
                                 unawaited(
-                                  di
-                                      .sl<GoogleDriveReconnectCoordinator>()
-                                      .reconnect(
-                                        owner: this,
-                                        bloc: bloc,
-                                        continuation:
-                                            GoogleDriveReconnectContinuation
-                                                .resumeSync,
-                                        isOwnerActive: () => context.mounted,
-                                      ),
+                                  di.sl<CloudReconnectCoordinator>().reconnect(
+                                    owner: this,
+                                    bloc: bloc,
+                                    providerId: bloc.state.activeProviderId,
+                                    continuation:
+                                        CloudReconnectContinuation.resumeSync,
+                                    isOwnerActive: () => context.mounted,
+                                  ),
                                 );
                               },
                             )
@@ -1138,6 +1136,7 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
 
 bool _syncStatusStripBuildWhen(VaultState previous, VaultState current) {
   return previous.databasePath != current.databasePath ||
+      previous.activeProviderId != current.activeProviderId ||
       previous.isDriveConnected != current.isDriveConnected ||
       previous.isDriveLinked != current.isDriveLinked ||
       previous.linkedRemoteFileName != current.linkedRemoteFileName ||

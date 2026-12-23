@@ -2,6 +2,7 @@ import 'package:equatable/equatable.dart';
 import 'package:path/path.dart' as p;
 
 import '../../../domain/models/apple_autofill_v2_models.dart';
+import '../../../domain/models/database_sync_mapping.dart';
 import '../../../domain/models/database_sync_status.dart';
 import '../../../domain/models/remote_file.dart';
 import '../../../domain/models/duplicate_group.dart';
@@ -43,6 +44,7 @@ class VaultState extends Equatable {
     this.sortBy = VaultEntrySort.usernameAsc,
     this.errorMessage,
     this.infoMessage,
+    this.syncProviderId,
     this.isDriveConnected = false,
     this.isDriveLinked = false,
     this.autoSyncEnabled = true,
@@ -127,6 +129,15 @@ class VaultState extends Equatable {
   final VaultEntrySort sortBy;
   final String? errorMessage;
   final String? infoMessage;
+
+  /// The provider of this vault's mapping, else the one the user chose. The
+  /// connection, link and remote file fields below speak of it alone, whatever
+  /// "Drive" in their names suggests.
+  final String? syncProviderId;
+
+  /// [syncProviderId], or Google Drive while there is none.
+  String get activeProviderId => syncProviderId ?? googleDriveProviderId;
+
   final bool isDriveConnected;
   final bool isDriveLinked;
   final bool autoSyncEnabled;
@@ -242,6 +253,7 @@ class VaultState extends Equatable {
     VaultEntrySort? sortBy,
     String? errorMessage,
     String? infoMessage,
+    String? syncProviderId,
     bool? isDriveConnected,
     bool? isDriveLinked,
     bool? autoSyncEnabled,
@@ -279,6 +291,7 @@ class VaultState extends Equatable {
     bool clearEntryHistoryError = false,
     bool clearError = false,
     bool clearInfo = false,
+    bool clearSyncProviderId = false,
     bool clearSyncError = false,
     bool clearRemoteFilesError = false,
     bool clearSyncConflict = false,
@@ -311,6 +324,9 @@ class VaultState extends Equatable {
       sortBy: sortBy ?? this.sortBy,
       errorMessage: clearError ? null : errorMessage ?? this.errorMessage,
       infoMessage: clearInfo ? null : infoMessage ?? this.infoMessage,
+      syncProviderId: clearSyncProviderId
+          ? null
+          : syncProviderId ?? this.syncProviderId,
       isDriveConnected: isDriveConnected ?? this.isDriveConnected,
       isDriveLinked: isDriveLinked ?? this.isDriveLinked,
       autoSyncEnabled: autoSyncEnabled ?? this.autoSyncEnabled,
@@ -438,6 +454,7 @@ class VaultState extends Equatable {
     sortBy,
     errorMessage,
     infoMessage,
+    syncProviderId,
     isDriveConnected,
     isDriveLinked,
     autoSyncEnabled,
@@ -505,6 +522,7 @@ class VaultState extends Equatable {
         'sortBy: $sortBy, '
         'errorMessage: $errorMessage, '
         'infoMessage: $infoMessage, '
+        'syncProviderId: $syncProviderId, '
         'isDriveConnected: $isDriveConnected, '
         'isDriveLinked: $isDriveLinked, '
         'autoSyncEnabled: $autoSyncEnabled, '

@@ -96,7 +96,10 @@ void main() {
 
       expect(states, hasLength(3));
       expect(states[1], isA<DatabaseSelectionLoading>());
-      expect(states.map((s) => s.remoteAccount), everyElement(account));
+      expect(
+        states.map((s) => s.remoteAccounts['google_drive']),
+        everyElement(account),
+      );
       expect(
         states.first.items.map((item) => item.remoteProviderId),
         unorderedEquals(['google_drive', null]),

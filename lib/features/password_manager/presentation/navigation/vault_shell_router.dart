@@ -110,19 +110,25 @@ final class MoveTargetResult extends VaultRouteResult {
 sealed class DriveLinkResult extends VaultRouteResult {
   const DriveLinkResult();
 
-  const factory DriveLinkResult.existing(String remoteFileId) =
-      ExistingDriveLinkResult;
+  const factory DriveLinkResult.existing({
+    required String providerId,
+    required String remoteFileId,
+  }) = ExistingDriveLinkResult;
   const factory DriveLinkResult.newFile(String remoteFileName) =
       NewDriveLinkResult;
 }
 
 final class ExistingDriveLinkResult extends DriveLinkResult {
-  const ExistingDriveLinkResult(this.remoteFileId);
+  const ExistingDriveLinkResult({
+    required this.providerId,
+    required this.remoteFileId,
+  });
 
+  final String providerId;
   final String remoteFileId;
 
   @override
-  List<Object?> get props => [remoteFileId];
+  List<Object?> get props => [providerId, remoteFileId];
 }
 
 final class NewDriveLinkResult extends DriveLinkResult {

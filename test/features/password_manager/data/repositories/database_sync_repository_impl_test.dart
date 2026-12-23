@@ -49,6 +49,7 @@ void main() {
           : (provider, dropbox);
 
       await repository.connect(providerId: id);
+      await repository.cancelConnect(providerId: id);
       await repository.disconnect(providerId: id);
       expect(await repository.isConnected(providerId: id), isTrue);
       expect(
@@ -65,6 +66,7 @@ void main() {
 
       expect(chosen.calls, [
         'connect',
+        'cancelConnect',
         'disconnect',
         'isConnected',
         'account',
@@ -75,6 +77,13 @@ void main() {
     });
   }
 
+  test('the available providers are the ones of the build', () {
+    expect(repository.availableProviderIds, {'google_drive', 'dropbox'});
+    expect(CloudStorageProviderLookup(googleDrive: provider).providerIds, {
+      'google_drive',
+    });
+  });
+
   test('an unknown provider id is refused before any provider is asked or '
       'anything is written', () async {
     final dir = await Directory.systemTemp.createTemp('sync_repo_impl_');
@@ -84,6 +93,7 @@ void main() {
 
     for (final call in <Future<void> Function()>[
       () => repository.connect(providerId: id),
+      () => repository.cancelConnect(providerId: id),
       () => repository.disconnect(providerId: id),
       () => repository.isConnected(providerId: id),
       () => repository.getConnectedAccount(providerId: id),
@@ -165,6 +175,9 @@ class _CountingProvider implements CloudStorageProvider {
 
   @override
   Future<void> connect() async => calls.add('connect');
+
+  @override
+  Future<void> cancelConnect() async => calls.add('cancelConnect');
 
   @override
   Future<void> disconnect() async => calls.add('disconnect');

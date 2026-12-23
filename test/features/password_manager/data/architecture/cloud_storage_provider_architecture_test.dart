@@ -55,21 +55,15 @@ const _legacyKeyAllowlist = [
 /// an intentional Google product action/label. Names, never globs.
 const _presentationDriveAllowlist = <String>{
   // VaultEvent product actions.
-  'ConnectGoogleDrive',
-  'DisconnectGoogleDrive',
   'LinkCurrentDatabaseToDrive',
   'UnlinkCurrentDatabaseFromDrive',
   'BackgroundDriveSync',
   'SelectDriveDatabase',
-  'GoogleDriveReconnectSucceeded',
-  'GoogleDriveReconnectFailed',
   // VaultState flags naming the Google Drive product connection/link.
   'isDriveConnected',
   'isDriveLinked',
   'driveReconnectRequired',
   // Coordinators / router results / widgets that are Google Drive UI.
-  'GoogleDriveReconnectCoordinator',
-  'GoogleDriveReconnectContinuation',
   'selectDriveDatabase',
   'stageDriveDownload',
   'DriveLinkResult',
@@ -77,14 +71,10 @@ const _presentationDriveAllowlist = <String>{
   'NewDriveLinkResult',
   'driveOpenErrorMessage',
   // Private handlers/helpers inside the above surfaces.
-  '_onConnectGoogleDrive',
-  '_onDisconnectGoogleDrive',
   '_onLinkCurrentDatabaseToDrive',
   '_onUnlinkCurrentDatabaseFromDrive',
   '_onBackgroundDriveSync',
   '_onSelectDriveDatabase',
-  '_onGoogleDriveReconnectSucceeded',
-  '_onGoogleDriveReconnectFailed',
   '_emitDriveAuthorizationRequired',
   '_requiresDrivePermissionReauth',
   '_buildDriveConnectErrorMessage',

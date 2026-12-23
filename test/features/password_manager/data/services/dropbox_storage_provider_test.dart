@@ -452,6 +452,8 @@ void main() {
     final p = provider([]);
     await p.connect();
     expect(await p.isConnected(), isTrue);
+    await p.cancelConnect();
+    expect(auth.cancels, 1);
     await p.disconnect();
     expect(await p.isConnected(), isFalse);
 
@@ -473,6 +475,7 @@ void main() {
 class _FakeAuth implements DropboxAuthService {
   final refreshes = <bool>[];
   bool connected = false;
+  int cancels = 0;
   Object? error;
 
   void _maybeThrow() {
@@ -486,7 +489,7 @@ class _FakeAuth implements DropboxAuthService {
   }
 
   @override
-  Future<void> cancelSignIn() async {}
+  Future<void> cancelSignIn() async => cancels += 1;
 
   @override
   Future<void> disconnect() async {

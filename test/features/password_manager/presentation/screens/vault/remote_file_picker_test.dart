@@ -18,7 +18,7 @@ import 'package:password_manager/features/password_manager/domain/models/storage
 import 'package:password_manager/features/password_manager/domain/models/remote_file.dart';
 import 'package:password_manager/features/password_manager/domain/models/sync_conflict.dart';
 import 'package:password_manager/features/password_manager/domain/repositories/database_sync_repository.dart';
-import 'package:password_manager/features/password_manager/presentation/coordinators/google_drive_reconnect_coordinator.dart';
+import 'package:password_manager/features/password_manager/presentation/coordinators/cloud_reconnect_coordinator.dart';
 import 'package:password_manager/features/password_manager/presentation/bloc/vault/vault_bloc.dart';
 import 'package:password_manager/features/password_manager/presentation/bloc/vault/vault_event.dart';
 import 'package:password_manager/features/password_manager/presentation/widgets/sync/remote_file_row.dart';
@@ -585,14 +585,13 @@ void main() {
       await tester.pumpAndSettle();
 
       final bloc = tester.element(find.text('Sync').last).read<VaultBloc>();
-      final heroContinuation = di
-          .sl<GoogleDriveReconnectCoordinator>()
-          .reconnect(
-            owner: Object(),
-            bloc: bloc,
-            continuation: GoogleDriveReconnectContinuation.resumeSync,
-            isOwnerActive: () => true,
-          );
+      final heroContinuation = di.sl<CloudReconnectCoordinator>().reconnect(
+        owner: Object(),
+        bloc: bloc,
+        providerId: 'google_drive',
+        continuation: CloudReconnectContinuation.resumeSync,
+        isOwnerActive: () => true,
+      );
       expect(repository.connectCalls, 1);
 
       repository.connectGate!.complete();

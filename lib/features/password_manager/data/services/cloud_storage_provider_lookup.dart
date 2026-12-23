@@ -12,6 +12,11 @@ class CloudStorageProviderLookup {
   /// Null, so unsupported, in a build without `DROPBOX_APP_KEY`.
   final CloudStorageProvider? _dropbox;
 
+  /// The ids [byId] accepts.
+  Set<String> get providerIds => {
+    for (final provider in [_googleDrive, ?_dropbox]) provider.providerId,
+  };
+
   /// Throws `unsupportedProvider` for any other id. Callers look the provider
   /// up before any sign-in, remote call, backup or local write. The raw id is
   /// never interpolated.

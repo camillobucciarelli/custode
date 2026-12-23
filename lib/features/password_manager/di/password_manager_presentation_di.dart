@@ -14,7 +14,7 @@ import '../presentation/coordinators/duplicate_merge_coordinator.dart';
 import '../presentation/coordinators/entry_history_coordinator.dart';
 import '../presentation/coordinators/passkey_coordinator.dart';
 import '../presentation/coordinators/pending_passkey_adoption_coordinator.dart';
-import '../presentation/coordinators/google_drive_reconnect_coordinator.dart';
+import '../presentation/coordinators/cloud_reconnect_coordinator.dart';
 import '../presentation/coordinators/otpauth_deep_link_coordinator.dart';
 import '../presentation/coordinators/session_secret_holder.dart';
 import '../domain/repositories/database_registry_repository.dart';
@@ -120,8 +120,8 @@ void registerPasswordManagerPresentationDependencies(GetIt sl) {
     ),
   );
 
-  sl.registerLazySingleton<GoogleDriveReconnectCoordinator>(
-    () => GoogleDriveReconnectCoordinator(databaseSyncRepository: sl()),
+  sl.registerLazySingleton<CloudReconnectCoordinator>(
+    () => CloudReconnectCoordinator(databaseSyncRepository: sl()),
   );
 
   sl.registerLazySingleton<OtpAuthDeepLinkCoordinator>(

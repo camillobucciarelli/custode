@@ -52,8 +52,8 @@ class CreateNewDatabase extends DatabaseSelectionEvent {
   final bool generateKeyFile;
   final String? generatedKeyFilePath;
 
-  /// Spec 025 FR-C5: also create the file on Google Drive. Non-secret.
-  final bool createOnRemote;
+  /// Spec 025 FR-C5: the provider to create the file on as well. Non-secret.
+  final String? createOnProviderId;
 
   /// Null means [VaultEncryption.defaults]. Non-secret.
   final VaultEncryption? encryption;
@@ -65,7 +65,7 @@ class CreateNewDatabase extends DatabaseSelectionEvent {
     this.biometricProtectionEnabled = false,
     this.generateKeyFile = false,
     this.generatedKeyFilePath,
-    this.createOnRemote = false,
+    this.createOnProviderId,
     this.encryption,
   });
 
@@ -83,7 +83,7 @@ class CreateNewDatabase extends DatabaseSelectionEvent {
       generatedKeyFilePath ?? '',
       redaction: '<redacted generatedKeyFilePath>',
     ),
-    createOnRemote,
+    ?createOnProviderId,
     ?encryption,
   ];
 }

@@ -374,27 +374,63 @@ class ClearVaultInfo extends VaultEvent {
   const ClearVaultInfo();
 }
 
-class ConnectGoogleDrive extends VaultEvent {
-  const ConnectGoogleDrive();
+/// The user chose [providerId] and its sign-in starts. Only
+/// `CloudReconnectCoordinator` sends this and the four events after it: the
+/// sign-in itself never runs in the bloc, whose handlers a lock waits for.
+class CloudConnectStarted extends VaultEvent {
+  const CloudConnectStarted({required this.providerId});
+
+  final String providerId;
+
+  @override
+  List<Object?> get props => [providerId];
 }
 
-class GoogleDriveReconnectSucceeded extends VaultEvent {
-  const GoogleDriveReconnectSucceeded({this.remoteFiles});
+class CloudConnectSucceeded extends VaultEvent {
+  const CloudConnectSucceeded({required this.providerId});
 
+  final String providerId;
+
+  @override
+  List<Object?> get props => [providerId];
+}
+
+class CloudConnectFailed extends VaultEvent {
+  const CloudConnectFailed({
+    required this.providerId,
+    required this.error,
+    required this.stackTrace,
+  });
+
+  final String providerId;
+  final Object error;
+  final StackTrace stackTrace;
+
+  // Do not expose provider exception text through Equatable/toString.
+  @override
+  List<Object?> get props => [providerId];
+}
+
+class CloudReconnectSucceeded extends VaultEvent {
+  const CloudReconnectSucceeded({required this.providerId, this.remoteFiles});
+
+  final String providerId;
   final List<RemoteFile>? remoteFiles;
 
   @override
-  List<Object?> get props => [remoteFiles];
+  List<Object?> get props => [providerId, remoteFiles];
 }
 
-class GoogleDriveReconnectFailed extends VaultEvent {
-  const GoogleDriveReconnectFailed({
+class CloudReconnectFailed extends VaultEvent {
+  const CloudReconnectFailed({
+    required this.providerId,
     required this.error,
     required this.stackTrace,
     required this.remoteFiles,
     this.duringRemoteLoad = false,
   });
 
+  final String providerId;
   final Object error;
   final StackTrace stackTrace;
   final bool remoteFiles;
@@ -402,21 +438,31 @@ class GoogleDriveReconnectFailed extends VaultEvent {
 
   // Do not expose provider exception text through Equatable/toString.
   @override
-  List<Object?> get props => [remoteFiles, duringRemoteLoad];
+  List<Object?> get props => [providerId, remoteFiles, duringRemoteLoad];
 }
 
-class DisconnectGoogleDrive extends VaultEvent {
-  const DisconnectGoogleDrive();
+class DisconnectCloudAccount extends VaultEvent {
+  const DisconnectCloudAccount({required this.providerId});
+
+  final String providerId;
+
+  @override
+  List<Object?> get props => [providerId];
 }
 
 class LinkCurrentDatabaseToDrive extends VaultEvent {
-  const LinkCurrentDatabaseToDrive({this.remoteFileId, this.remoteFileName});
+  const LinkCurrentDatabaseToDrive({
+    required this.providerId,
+    this.remoteFileId,
+    this.remoteFileName,
+  });
 
+  final String providerId;
   final String? remoteFileId;
   final String? remoteFileName;
 
   @override
-  List<Object?> get props => [remoteFileId, remoteFileName];
+  List<Object?> get props => [providerId, remoteFileId, remoteFileName];
 }
 
 class SyncCurrentDatabaseNow extends VaultEvent {
@@ -450,12 +496,13 @@ class ClearVaultSyncFeedback extends VaultEvent {
 }
 
 class LoadRemoteFiles extends VaultEvent {
-  const LoadRemoteFiles({this.query});
+  const LoadRemoteFiles({required this.providerId, this.query});
 
+  final String providerId;
   final String? query;
 
   @override
-  List<Object?> get props => [query];
+  List<Object?> get props => [providerId, query];
 }
 
 class BackgroundDriveSync extends VaultEvent {
@@ -518,7 +565,7 @@ class ClearCsvImportOutcome extends VaultEvent {
 
 /// spec-005 T5 ("success" hero, Unlink pill): removes the current
 /// database's `DatabaseSyncMapping` without disconnecting the Google
-/// account. Distinct from `DisconnectGoogleDrive`, which also revokes the
+/// account. Distinct from `DisconnectCloudAccount`, which also revokes the
 /// account connection.
 class UnlinkCurrentDatabaseFromDrive extends VaultEvent {
   const UnlinkCurrentDatabaseFromDrive();
