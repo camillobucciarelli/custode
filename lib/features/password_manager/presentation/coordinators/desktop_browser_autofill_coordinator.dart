@@ -241,25 +241,40 @@ class DesktopBrowserAutofillCoordinator
 
 class CompositeAutofillV2Coordinator
     implements AppleAutofillV2CoordinatorContract {
-  const CompositeAutofillV2Coordinator(this.coordinators);
+  CompositeAutofillV2Coordinator(this.coordinators);
 
   final List<AppleAutofillV2CoordinatorContract> coordinators;
+
+  /// Bumped by every clear, so a publish it overtook can tell.
+  int _clears = 0;
 
   @override
   Future<void> publishVault({
     required String databasePath,
     required List<VaultEntry> entries,
   }) async {
+    final clears = _clears;
     for (final coordinator in coordinators) {
       await coordinator.publishVault(
         databasePath: databasePath,
         entries: entries,
       );
+      // A lock does not wait for a publish (it could be stuck): the publish
+      // undoes whatever it wrote after the clear instead.
+      if (clears != _clears) {
+        await _clearAll(null);
+        return;
+      }
     }
   }
 
   @override
-  Future<void> clearCredentials({String? databasePath}) async {
+  Future<void> clearCredentials({String? databasePath}) {
+    _clears++;
+    return _clearAll(databasePath);
+  }
+
+  Future<void> _clearAll(String? databasePath) async {
     for (final coordinator in coordinators) {
       await coordinator.clearCredentials(databasePath: databasePath);
     }

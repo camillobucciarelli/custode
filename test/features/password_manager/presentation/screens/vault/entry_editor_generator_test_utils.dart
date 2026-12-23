@@ -29,7 +29,8 @@ import 'package:password_manager/features/password_manager/domain/models/vault_s
 import 'package:password_manager/features/password_manager/domain/repositories/database_sync_repository.dart';
 import 'package:password_manager/features/password_manager/domain/services/password_generator_service.dart';
 import 'package:password_manager/features/password_manager/presentation/bloc/vault/vault_bloc.dart';
-import 'package:password_manager/features/password_manager/presentation/coordinators/menu_bar_coordinator.dart';
+import 'package:password_manager/features/password_manager/data/datasources/menu_bar_data_source.dart';
+import 'package:password_manager/features/password_manager/domain/repositories/menu_bar_port.dart';
 import 'package:password_manager/features/password_manager/presentation/coordinators/otpauth_deep_link_coordinator.dart';
 import 'package:password_manager/features/password_manager/presentation/coordinators/vault_session_coordinator.dart';
 import 'package:password_manager/features/password_manager/presentation/screens/vault_screen.dart';
@@ -150,7 +151,7 @@ Future<Widget> pumpableEntryScreen({
   SharedPreferences.setMockInitialValues({});
   final sharedPreferences = await SharedPreferences.getInstance();
 
-  di.sl.registerLazySingleton<MenuBarCoordinator>(() => MenuBarCoordinator());
+  di.sl.registerLazySingleton<MenuBarPort>(() => MenuBarDataSource());
   di.sl.registerLazySingleton<OtpAuthDeepLinkCoordinator>(
     () => OtpAuthDeepLinkCoordinator(),
   );

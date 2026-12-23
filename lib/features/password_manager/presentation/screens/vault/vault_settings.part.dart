@@ -895,16 +895,7 @@ Future<void> _lockVaultNow(BuildContext context, String databasePath) async {
   if (databasePath.trim().isEmpty) {
     return;
   }
-  await di.sl<VaultSessionCoordinator>().lockVault(
-    currentDatabasePath: databasePath,
-  );
-  if (!context.mounted) {
-    return;
-  }
-  await AppNavigation.pushFadeReplacement(
-    context,
-    DatabaseUnlockScreen(databasePath: databasePath),
-  );
+  await VaultShellSessionScope.of(context).lockAndReauthenticate(databasePath);
 }
 
 String _inactivityTimeoutLabel(int? seconds) {

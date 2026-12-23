@@ -15,7 +15,7 @@ import 'features/password_manager/presentation/bloc/database_selection/database_
 import 'features/password_manager/presentation/bloc/database_selection/database_selection_event.dart';
 import 'features/password_manager/presentation/screens/database_selection_screen.dart';
 import 'features/password_manager/presentation/coordinators/android_autofill_save_coordinator.dart';
-import 'features/password_manager/presentation/coordinators/menu_bar_coordinator.dart';
+import 'features/password_manager/domain/repositories/menu_bar_port.dart';
 import 'features/password_manager/presentation/coordinators/otpauth_deep_link_coordinator.dart';
 
 Future<void> main() async {
@@ -27,7 +27,7 @@ Future<void> _bootstrapApp() async {
   _configureLogging();
   await di.init();
   await di.sl<OtpAuthDeepLinkCoordinator>().initialize();
-  di.sl<MenuBarCoordinator>().initialize();
+  di.sl<MenuBarPort>().initialize();
   // spec-016: claim a pending autofill save capture now, so the unlock screen
   // and the biometric prompt can both say why they are asking without waiting
   // on a channel round-trip. Inert wherever save capture is unsupported.

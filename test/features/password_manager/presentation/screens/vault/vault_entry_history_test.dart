@@ -6,7 +6,10 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:password_manager/features/password_manager/presentation/screens/database_unlock_screen.dart';
 import 'package:flutter/services.dart';
-import 'package:password_manager/features/password_manager/presentation/coordinators/menu_bar_coordinator.dart';
+import 'package:password_manager/features/password_manager/domain/repositories/menu_bar_port.dart';
+import 'package:password_manager/features/password_manager/presentation/coordinators/otpauth_deep_link_coordinator.dart';
+import 'package:password_manager/features/password_manager/presentation/bloc/vault/vault_bloc.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:password_manager/core/widgets/kv_letter_avatar.dart';
 import 'package:password_manager/features/password_manager/domain/models/vault_entry_revision.dart';
@@ -712,7 +715,7 @@ void main() {
         databaseSessionCoordinator: _StubDatabaseSessionCoordinator(),
       ),
     );
-    di.sl<MenuBarCoordinator>().initialize();
+    di.sl<MenuBarPort>().initialize();
 
     await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .handlePlatformMessage(
@@ -761,9 +764,17 @@ void main() {
     tester,
   ) async {
     final session = await pumpThenHide(tester);
+    final bloc = tester.element(find.byType(Scaffold).first).read<VaultBloc>();
+    expect(bloc.state.allEntries, isNotEmpty);
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
     await tester.pump(const Duration(seconds: 61));
     expect(session.lockVaultCalls, 1);
+    // The shell is still mounted (no frames), but its session is over.
+    expect(bloc.state.allEntries, isEmpty);
+    // A link reaching the dead shell waits for the next unlocked one.
+    final otpAuth = di.sl<OtpAuthDeepLinkCoordinator>();
+    otpAuth.receiveUrl('otpauth://totp/Example:user?secret=JBSWY3DPEHPK3PXP');
+    expect(otpAuth.pendingCount, 1);
 
     await resume(tester);
     expect(session.lockVaultCalls, 1);

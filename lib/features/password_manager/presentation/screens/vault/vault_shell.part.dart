@@ -182,7 +182,7 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
     _otpAuthSubscription = _otpAuthCoordinator.events.listen(
       _handleOtpAuthEvent,
     );
-    _menuBarLockSubscription = di.sl<MenuBarCoordinator>().lockRequests.listen(
+    _menuBarLockSubscription = di.sl<MenuBarPort>().lockRequests.listen(
       (_) => _lockFromMenuBar(),
     );
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -424,20 +424,28 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
     // been replaced: a second request must not navigate again.
     if (_fullLockStarted) return;
     _fullLockStarted = true;
+    final coordinator = di.sl<VaultSessionCoordinator>();
+    // First, so nothing can publish AutoFill credentials after the clear.
+    if (mounted) context.read<VaultBloc>().endSession();
+    // This shell stays subscribed until a frame disposes it: links arriving
+    // meanwhile wait for the next one. The flag keeps it from marking the
+    // vault available again.
+    _otpAuthVaultMarkedAvailable = true;
+    _otpAuthCoordinator.markVaultUnavailable();
     try {
-      await di.sl<VaultSessionCoordinator>().lockVault(
-        currentDatabasePath: databasePath,
-      );
-    } catch (_) {
-      _fullLockStarted = false;
-      rethrow;
+      await coordinator.lockVault(currentDatabasePath: databasePath);
+    } finally {
+      // The session is over either way: fail towards the unlock screen.
+      _leaveForUnlockScreen(databasePath);
     }
+  }
+
+  void _leaveForUnlockScreen(String databasePath) {
     if (!mounted) return;
     final shellRoute = ModalRoute.of(context);
     if (shellRoute != null) {
       Navigator.of(context).popUntil((route) => route == shellRoute);
     }
-    if (!mounted) return;
     AppNavigation.pushFadeReplacement(
       context,
       DatabaseUnlockScreen(databasePath: databasePath),
