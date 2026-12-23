@@ -130,7 +130,12 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
   // for <duration>" (FR-3). Cleared on unlock.
   DateTime? _lockedAt;
   Timer? _inactivityTimer;
+  // macOS: closing the window only hides it, so the full lock cannot wait for
+  // a resume that may never come.
+  Timer? _hiddenLockTimer;
+  bool _fullLockStarted = false;
   StreamSubscription<OtpAuthDeepLinkEvent>? _otpAuthSubscription;
+  StreamSubscription<void>? _menuBarLockSubscription;
   final List<OtpAuthDeepLinkEvent> _otpAuthEventQueue = [];
   int? _inactivityTimeoutSeconds;
   bool _otpAuthVaultMarkedAvailable = false;
@@ -177,6 +182,9 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
     _otpAuthSubscription = _otpAuthCoordinator.events.listen(
       _handleOtpAuthEvent,
     );
+    _menuBarLockSubscription = di.sl<MenuBarPort>().lockRequests.listen(
+      (_) => _lockFromMenuBar(),
+    );
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _maybeShowAutofillOnboardingDialog();
       _loadInactivityTimeout();
@@ -204,7 +212,9 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
     _router.generatorColumnOpen.removeListener(_onGeneratorColumnChanged);
     _router.dispose();
     _inactivityTimer?.cancel();
+    _hiddenLockTimer?.cancel();
     _otpAuthSubscription?.cancel();
+    _menuBarLockSubscription?.cancel();
     _otpAuthCoordinator.markVaultUnavailable();
     _session.dispose();
     WidgetsBinding.instance.removeObserver(this);
@@ -410,19 +420,42 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
   /// caller's Navigator replaced whichever of those happened to be on top and
   /// left the unlocked shell alive underneath it.
   Future<void> _lockAndReauthenticate(String databasePath) async {
-    await di.sl<VaultSessionCoordinator>().lockVault(
-      currentDatabasePath: databasePath,
-    );
+    // While hidden no frames run, so this shell stays mounted after it has
+    // been replaced: a second request must not navigate again.
+    if (_fullLockStarted) return;
+    _fullLockStarted = true;
+    final coordinator = di.sl<VaultSessionCoordinator>();
+    // First, so nothing can publish AutoFill credentials after the clear.
+    if (mounted) context.read<VaultBloc>().endSession();
+    // This shell stays subscribed until a frame disposes it: links arriving
+    // meanwhile wait for the next one. The flag keeps it from marking the
+    // vault available again.
+    _otpAuthVaultMarkedAvailable = true;
+    _otpAuthCoordinator.markVaultUnavailable();
+    try {
+      await coordinator.lockVault(currentDatabasePath: databasePath);
+    } finally {
+      // The session is over either way: fail towards the unlock screen.
+      _leaveForUnlockScreen(databasePath);
+    }
+  }
+
+  void _leaveForUnlockScreen(String databasePath) {
     if (!mounted) return;
     final shellRoute = ModalRoute.of(context);
     if (shellRoute != null) {
       Navigator.of(context).popUntil((route) => route == shellRoute);
     }
-    if (!mounted) return;
     AppNavigation.pushFadeReplacement(
       context,
       DatabaseUnlockScreen(databasePath: databasePath),
     );
+  }
+
+  /// Full lock requested from outside the shell: menu bar or hidden window.
+  void _lockFromMenuBar() {
+    if (!mounted) return;
+    _lockAndReauthenticate(context.read<VaultBloc>().state.databasePath);
   }
 
   void _triggerInactivityLock() {
@@ -459,6 +492,14 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
         if (!_isLocked && mounted) {
           setState(() => _isBackground = true);
         }
+        if (!kIsWeb && defaultTargetPlatform == TargetPlatform.macOS) {
+          // `??=`: hidden -> paused must not restart the countdown.
+          _hiddenLockTimer ??= Timer(
+            _backgroundLockCeiling -
+                DateTime.now().difference(_backgroundedAt!),
+            _lockFromMenuBar,
+          );
+        }
         break;
       case AppLifecycleState.resumed:
         _onAppResumed();
@@ -476,8 +517,18 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
   /// vault eventually locks.
   static const _kUnsetBackgroundLockCeiling = Duration(minutes: 15);
 
+  Duration get _backgroundLockCeiling {
+    final seconds = _inactivityTimeoutSeconds;
+    return seconds != null
+        ? Duration(seconds: seconds)
+        : _kUnsetBackgroundLockCeiling;
+  }
+
   void _onAppResumed() {
-    if (!mounted) return;
+    _hiddenLockTimer?.cancel();
+    _hiddenLockTimer = null;
+    // Already leaving for the unlock screen: keep the privacy cover up.
+    if (!mounted || _fullLockStarted) return;
 
     final backgroundedAt = _backgroundedAt;
     _backgroundedAt = null;
@@ -491,11 +542,7 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
     // conservative ceiling (PR #180 review): a password manager left in the
     // background must not stay unlocked forever, so `Never` governs the
     // foreground timer while a long backstop covers the background.
-    final timeoutSeconds = _inactivityTimeoutSeconds;
-    final backgroundCeiling = timeoutSeconds != null
-        ? Duration(seconds: timeoutSeconds)
-        : _kUnsetBackgroundLockCeiling;
-    final shouldLock = elapsed >= backgroundCeiling;
+    final shouldLock = elapsed >= _backgroundLockCeiling;
 
     setState(() {
       _isBackground = false;

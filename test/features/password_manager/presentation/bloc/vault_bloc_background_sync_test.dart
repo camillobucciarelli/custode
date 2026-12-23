@@ -38,6 +38,7 @@ import '../../../../support/fake_google_sign_in_gateway.dart';
 
 void main() {
   _autoSyncAfterMutationTests();
+  _endSessionTests();
 
   group('VaultState background sync fields', () {
     test('isSyncing defaults to false', () {
@@ -1017,39 +1018,36 @@ void main() {
   // concurrent, not sequential — see package:bloc's `Bloc.transformer` doc)
   // each call `createFile` and leave one of the two remote files orphaned.
   group('LinkCurrentDatabaseToDrive re-entrancy guard', () {
-    test(
-      'two events dispatched back-to-back trigger only one '
-      'linkDatabaseToRemote call',
-      () async {
-        final gate = Completer<void>();
-        final repo = _FakeSyncRepo()
-          ..isConnectedResult = true
-          ..mapping = _testMapping
-          ..linkGate = gate;
-        final bloc = _makeBloc(repo, _FakeVaultKdbxService());
-        addTearDown(bloc.close);
-        bloc.add(const InitializeVault());
-        await _waitUntil(() => bloc.state.isDriveConnected);
+    test('two events dispatched back-to-back trigger only one '
+        'linkDatabaseToRemote call', () async {
+      final gate = Completer<void>();
+      final repo = _FakeSyncRepo()
+        ..isConnectedResult = true
+        ..mapping = _testMapping
+        ..linkGate = gate;
+      final bloc = _makeBloc(repo, _FakeVaultKdbxService());
+      addTearDown(bloc.close);
+      bloc.add(const InitializeVault());
+      await _waitUntil(() => bloc.state.isDriveConnected);
 
-        bloc.add(const LinkCurrentDatabaseToDrive(remoteFileId: 'remote-1'));
-        bloc.add(const LinkCurrentDatabaseToDrive(remoteFileId: 'remote-2'));
+      bloc.add(const LinkCurrentDatabaseToDrive(remoteFileId: 'remote-1'));
+      bloc.add(const LinkCurrentDatabaseToDrive(remoteFileId: 'remote-2'));
 
-        await _waitUntil(
-          () => bloc.state.syncStatus == DatabaseSyncStatus.syncing,
-        );
-        // Give any (buggy) second concurrent handler a chance to run its
-        // synchronous prefix — including a second `linkDatabaseToRemote`
-        // call — before the first call's gate is released.
-        await Future<void>.delayed(Duration.zero);
-        gate.complete();
+      await _waitUntil(
+        () => bloc.state.syncStatus == DatabaseSyncStatus.syncing,
+      );
+      // Give any (buggy) second concurrent handler a chance to run its
+      // synchronous prefix — including a second `linkDatabaseToRemote`
+      // call — before the first call's gate is released.
+      await Future<void>.delayed(Duration.zero);
+      gate.complete();
 
-        await _waitUntil(
-          () => bloc.state.syncStatus == DatabaseSyncStatus.success,
-        );
+      await _waitUntil(
+        () => bloc.state.syncStatus == DatabaseSyncStatus.success,
+      );
 
-        expect(repo.linkCallCount, 1);
-      },
-    );
+      expect(repo.linkCallCount, 1);
+    });
   });
 }
 
@@ -1144,6 +1142,90 @@ void _autoSyncAfterMutationTests() {
       );
       await Future<void>.delayed(const Duration(seconds: 3));
       expect(repo.syncNowCallCount, syncsBefore);
+    });
+  });
+}
+
+void _endSessionTests() {
+  group('VaultBloc.endSession (lock)', () {
+    late _FakeSyncRepo repo;
+    late _FakeVaultKdbxService kdbx;
+    late _FakeAppleAutofillV2Coordinator autofill;
+    late VaultBloc bloc;
+
+    setUp(() async {
+      repo = _FakeSyncRepo()
+        ..mapping = _testMapping
+        ..isConnectedResult = true;
+      kdbx = _FakeVaultKdbxService()..snapshot = _snapshotWithEntry(_entry());
+      autofill = _FakeAppleAutofillV2Coordinator();
+      bloc = _makeBloc(repo, kdbx, appleAutofillV2Coordinator: autofill);
+      bloc.add(const InitializeVault());
+      bloc.add(const BackgroundDriveSync());
+      await _waitUntil(
+        () => bloc.state.isDriveLinked && autofill.publishCallCount > 0,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    });
+
+    tearDown(() async => bloc.close());
+
+    const update = UpdateVaultEntry(
+      entryId: 'entry-1',
+      title: 'Renamed',
+      username: 'user',
+      password: 'pw',
+      url: '',
+      notes: '',
+    );
+
+    test('a sync waiting in the debounce never publishes', () async {
+      final updates = kdbx.updateCallCount;
+      final published = autofill.publishCallCount;
+      bloc.add(update);
+      await _waitUntil(() => autofill.publishCallCount > published);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      final atLock = autofill.publishCallCount;
+      final syncs = repo.syncNowCallCount;
+
+      bloc.endSession();
+      await Future<void>.delayed(const Duration(seconds: 3));
+
+      expect(kdbx.updateCallCount, updates + 1);
+      expect(repo.syncNowCallCount, syncs);
+      expect(autofill.publishCallCount, atLock);
+    });
+
+    test('a reload in flight never publishes', () async {
+      final published = autofill.publishCallCount;
+      final loads = kdbx.loadCallCount;
+      kdbx.loadCompleter = Completer<void>();
+      bloc.add(const RefreshVault());
+      await _waitUntil(() => kdbx.loadCallCount > loads);
+
+      bloc.endSession();
+      kdbx.loadCompleter!.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+
+      expect(autofill.publishCallCount, published);
+    });
+
+    test('later events neither throw nor emit', () async {
+      bloc.endSession();
+      expect(bloc.state, VaultState.initial(databasePath: _kDbPath));
+      final states = <VaultState>[];
+      final sub = bloc.stream.listen(states.add);
+      final updates = kdbx.updateCallCount;
+
+      bloc
+        ..add(update)
+        ..add(const RefreshVault())
+        ..add(const UpdateVaultSearchQuery('x'));
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+
+      expect(states, isEmpty);
+      expect(kdbx.updateCallCount, updates);
+      await sub.cancel();
     });
   });
 }
@@ -1274,6 +1356,7 @@ class _FakeVaultKdbxService implements VaultKdbxService {
   int loadCallCount = 0;
   int updateCallCount = 0;
   Completer<String>? createEntryCompleter;
+  Completer<void>? loadCompleter;
   String? lastUpdatedEntryId;
   String? lastUpdatedTitle;
   String? lastUpdatedUsername;
@@ -1290,6 +1373,7 @@ class _FakeVaultKdbxService implements VaultKdbxService {
   }) async {
     operations.add('loadVault');
     loadCallCount++;
+    await loadCompleter?.future;
     return snapshot;
   }
 

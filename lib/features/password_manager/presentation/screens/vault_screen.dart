@@ -84,6 +84,7 @@ import '../coordinators/pending_passkey_adoption_coordinator.dart';
 import '../coordinators/vault_session_coordinator.dart';
 import '../coordinators/google_drive_reconnect_coordinator.dart';
 import '../coordinators/otpauth_deep_link_coordinator.dart';
+import '../../domain/repositories/menu_bar_port.dart';
 import '../navigation/vault_shell_router.dart';
 import '../navigation/vault_shell_session_scope.dart';
 import '../../domain/utils/password_strength.dart';

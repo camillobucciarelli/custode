@@ -237,6 +237,50 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
   String? _lastRegularGroupId;
   Timer? _autoSyncDebounce;
 
+  bool _sessionEnded = false;
+  int _runningHandlers = 0;
+
+  /// Lock: no event is handled and nothing is published from here on.
+  ///
+  /// `close` cannot do this: the shell stays mounted while the macOS window is
+  /// hidden, and `add` on a closed bloc throws. A handler already running
+  /// finishes (a save must not be cut in half, nor see a blank password), and
+  /// the secrets and the decrypted state are dropped when the last one does.
+  void endSession() {
+    _sessionEnded = true;
+    _autoSyncDebounce?.cancel();
+    _dropSessionIfIdle();
+  }
+
+  void _dropSessionIfIdle() {
+    if (!_sessionEnded || _runningHandlers > 0) return;
+    _password = '';
+    _keyFilePath = null;
+    if (isClosed) return;
+    // Outside a handler there is no `Emitter`; `initial` carries no vault data.
+    // ignore: invalid_use_of_visible_for_testing_member
+    emit(VaultState.initial(databasePath: state.databasePath));
+  }
+
+  /// Every handler is counted here, so [endSession] has one gate for all of
+  /// them.
+  @override
+  void on<E extends VaultEvent>(
+    EventHandler<E, VaultState> handler, {
+    EventTransformer<E>? transformer,
+  }) {
+    super.on<E>((event, emit) async {
+      if (_sessionEnded) return;
+      _runningHandlers++;
+      try {
+        await handler(event, emit);
+      } finally {
+        _runningHandlers--;
+        _dropSessionIfIdle();
+      }
+    }, transformer: transformer);
+  }
+
   Future<void> _preloadDriveStateFromLocalMapping(
     Emitter<VaultState> emit,
   ) async {
@@ -1086,6 +1130,7 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
     String? currentGroupId,
     bool keepLoadingFlag = true,
   }) async {
+    if (_sessionEnded) return;
     try {
       final VaultSnapshot snapshot = await vaultKdbxService.loadVault(
         databasePath: state.databasePath,
@@ -1093,6 +1138,8 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
         keyFilePath: _keyFilePath,
         currentGroupId: currentGroupId ?? state.currentGroupId,
       );
+      // Locked while reading: publishing now would undo the lock's clear.
+      if (_sessionEnded) return;
 
       final normalizedExpanded = _normalizeExpandedGroupIds(
         groups: snapshot.groups,
@@ -2906,7 +2953,8 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
   /// silent no-op). It enqueues a sync event instead, which runs with a
   /// live emitter and shows the non-blocking syncing indicator.
   void _scheduleAutoSync() {
-    if (!state.isDriveConnected ||
+    if (_sessionEnded ||
+        !state.isDriveConnected ||
         !state.isDriveLinked ||
         !state.autoSyncEnabled) {
       return;

@@ -1,7 +1,9 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:password_manager/features/password_manager/presentation/coordinators/apple_autofill_v2_coordinator.dart';
 import 'package:password_manager/features/password_manager/data/services/desktop_passkey_approval_service.dart';
 import 'package:password_manager/features/password_manager/data/services/vault_kdbx_service.dart';
 import 'package:password_manager/features/password_manager/domain/models/vault_passkey.dart';
@@ -17,6 +19,22 @@ import 'package:password_manager/features/password_manager/domain/models/vault_e
 import 'package:password_manager/features/password_manager/presentation/coordinators/desktop_browser_autofill_coordinator.dart';
 
 void main() {
+  test('a publish overtaken by a clear ends cleared', () async {
+    final slow = _SlowPublisher();
+    final composite = CompositeAutofillV2Coordinator([slow]);
+    final publish = composite.publishVault(
+      databasePath: '/vault.kdbx',
+      entries: const [],
+    );
+
+    // The lock does not wait for it.
+    await composite.clearCredentials();
+    slow.gate.complete();
+    await publish;
+
+    expect(slow.published, isFalse);
+  });
+
   _passkeyWriteTests();
 
   group('DesktopBrowserAutofillCoordinator', () {
@@ -206,6 +224,27 @@ void main() {
 
 /// Observes the exact moment the durable descriptor is removed and records
 /// what is still alive at that point.
+class _SlowPublisher implements AppleAutofillV2CoordinatorContract {
+  final gate = Completer<void>();
+  bool published = false;
+
+  @override
+  Future<void> publishVault({
+    required String databasePath,
+    required List<VaultEntry> entries,
+  }) async {
+    await gate.future;
+    published = true;
+  }
+
+  @override
+  Future<void> clearCredentials({String? databasePath}) async =>
+      published = false;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 class _OrderPinningStore extends DesktopBrowserAutofillCacheStore {
   _OrderPinningStore({required Directory directory})
     : super(directory: directory);

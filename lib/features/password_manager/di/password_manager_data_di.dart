@@ -6,6 +6,7 @@ import '../data/datasources/database_security_local_data_source.dart';
 import '../data/datasources/google_token_data_source.dart';
 import '../data/datasources/key_file_names_data_source.dart';
 import '../data/datasources/local_data_source.dart';
+import '../data/datasources/menu_bar_data_source.dart';
 import '../data/datasources/qr_code_decoder_data_source.dart';
 import '../data/datasources/secure_data_source.dart';
 import '../data/datasources/sync_metadata_data_source.dart';
@@ -36,6 +37,7 @@ import '../data/services/vault_csv_import_service.dart';
 import '../data/services/vault_duplicate_service.dart';
 import '../data/services/vault_kdbx_service.dart';
 import '../data/services/metadata_recovery_service.dart';
+import '../domain/repositories/menu_bar_port.dart';
 import '../domain/repositories/passkey_adoption_vault_port.dart';
 import '../domain/repositories/database_file_repository.dart';
 import '../domain/repositories/database_registry_repository.dart';
@@ -121,6 +123,8 @@ void registerPasswordManagerDataDependencies(
   sl.registerLazySingleton<BiometricDataSource>(
     () => BiometricDataSourceImpl(localAuthentication: sl()),
   );
+  sl.registerLazySingleton<MenuBarPort>(() => MenuBarDataSource());
+
   sl.registerLazySingleton<QrCodeDecoder>(
     () => const QrCodeDecoderDataSource(),
   );

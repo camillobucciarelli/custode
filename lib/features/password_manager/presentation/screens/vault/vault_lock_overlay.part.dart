@@ -122,16 +122,9 @@ class _LockOverlayState extends State<_LockOverlay> {
     });
   }
 
-  Future<void> _usePassword() async {
-    await di.sl<VaultSessionCoordinator>().lockVault(
-      currentDatabasePath: widget.databasePath,
-    );
-    if (!mounted) return;
-    AppNavigation.pushFadeReplacement(
-      context,
-      DatabaseUnlockScreen(databasePath: widget.databasePath),
-    );
-  }
+  Future<void> _usePassword() =>
+      VaultShellSessionScope.of(context)
+          .lockAndReauthenticate(widget.databasePath);
 
   @override
   Widget build(BuildContext context) {

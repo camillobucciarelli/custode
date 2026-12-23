@@ -56,7 +56,14 @@ final class OtpAuthDeepLinkForwarder {
   }
 }
 
-class MainFlutterWindow: NSWindow {
+class MainFlutterWindow: NSWindow, NSWindowDelegate {
+  // Close hides the window; the status item or Dock icon brings it back and
+  // the Flutter engine (and unlocked state) survives. Cmd+Q still terminates.
+  func windowShouldClose(_ sender: NSWindow) -> Bool {
+    orderOut(nil)
+    return false
+  }
+
   override func awakeFromNib() {
     if XCTestHost.isActive {
       autofillLog.info("XCTest host: Flutter not started")
@@ -68,6 +75,7 @@ class MainFlutterWindow: NSWindow {
     self.contentViewController = flutterViewController
     self.setFrame(windowFrame, display: true)
     self.minSize = NSSize(width: 420, height: 640)
+    self.delegate = self
 
     RegisterGeneratedPlugins(registry: flutterViewController)
     OtpAuthDeepLinkForwarder.shared.configure(

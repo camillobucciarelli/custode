@@ -4,7 +4,12 @@
 // Omitted axes (VR-002): behavioural, one width, light theme. The visual
 // treatment is the goldens' subject (T501).
 import 'package:material_ui/material_ui.dart';
+import 'package:password_manager/features/password_manager/presentation/screens/database_unlock_screen.dart';
 import 'package:flutter/services.dart';
+import 'package:password_manager/features/password_manager/domain/repositories/menu_bar_port.dart';
+import 'package:password_manager/features/password_manager/presentation/coordinators/otpauth_deep_link_coordinator.dart';
+import 'package:password_manager/features/password_manager/presentation/bloc/vault/vault_bloc.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:password_manager/core/widgets/kv_letter_avatar.dart';
 import 'package:password_manager/features/password_manager/domain/models/vault_entry_revision.dart';
@@ -697,6 +702,108 @@ void main() {
       expect(rendered.data ?? '', isNot(contains('Fixture-Old')));
     }
   });
+
+  // macOS menu bar "Lock vault": the same full lock as Settings (session
+  // secret dropped, shell replaced by the unlock screen), not the overlay.
+  testWidgets('a menu bar lock request runs the full lock', (tester) async {
+    final session = _FixtureVaultSessionCoordinator();
+    await pumpVault(tester, sessionCoordinator: session);
+    di.sl.registerFactoryParam<DatabaseUnlockBloc, String, void>(
+      (path, _) => DatabaseUnlockBloc(
+        databasePath: path,
+        biometricDataSource: di.sl<BiometricDataSource>(),
+        databaseSessionCoordinator: _StubDatabaseSessionCoordinator(),
+      ),
+    );
+    di.sl<MenuBarPort>().initialize();
+
+    await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .handlePlatformMessage(
+          'dev.camillobucciarelli.custode/menu_bar',
+          const StandardMethodCodec().encodeMethodCall(
+            const MethodCall('lockVault'),
+          ),
+          (_) {},
+        );
+    await tester.pumpAndSettle();
+
+    expect(session.lockVaultCalls, 1);
+    final navigator = tester.state<NavigatorState>(
+      find.byType(Navigator).first,
+    );
+    expect(navigator.canPop(), isFalse);
+  });
+
+  // macOS: a hidden window locks fully when the timeout expires.
+  Future<_FixtureVaultSessionCoordinator> pumpThenHide(
+    WidgetTester tester,
+  ) async {
+    final session = _FixtureVaultSessionCoordinator(inactivitySeconds: 60);
+    await pumpVault(tester, sessionCoordinator: session);
+    di.sl.registerFactoryParam<DatabaseUnlockBloc, String, void>(
+      (path, _) => DatabaseUnlockBloc(
+        databasePath: path,
+        biometricDataSource: di.sl<BiometricDataSource>(),
+        databaseSessionCoordinator: _StubDatabaseSessionCoordinator(),
+      ),
+    );
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    return session;
+  }
+
+  Future<void> resume(WidgetTester tester) async {
+    // `paused` may only step back to `hidden`.
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('a window hidden past the timeout runs the full lock once', (
+    tester,
+  ) async {
+    final session = await pumpThenHide(tester);
+    final bloc = tester.element(find.byType(Scaffold).first).read<VaultBloc>();
+    expect(bloc.state.allEntries, isNotEmpty);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    await tester.pump(const Duration(seconds: 61));
+    expect(session.lockVaultCalls, 1);
+    // The shell is still mounted (no frames), but its session is over.
+    expect(bloc.state.allEntries, isEmpty);
+    // A link reaching the dead shell waits for the next unlocked one.
+    final otpAuth = di.sl<OtpAuthDeepLinkCoordinator>();
+    otpAuth.receiveUrl('otpauth://totp/Example:user?secret=JBSWY3DPEHPK3PXP');
+    expect(otpAuth.pendingCount, 1);
+
+    await resume(tester);
+    expect(session.lockVaultCalls, 1);
+    final navigator = tester.state<NavigatorState>(
+      find.byType(Navigator).first,
+    );
+    expect(navigator.canPop(), isFalse);
+    expect(find.byType(DatabaseUnlockScreen), findsOneWidget);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+
+  testWidgets('a window shown again before the timeout does not lock', (
+    tester,
+  ) async {
+    final session = await pumpThenHide(tester);
+    await tester.pump(const Duration(seconds: 30));
+    await resume(tester);
+    // Short of the foreground timer that resume re-arms.
+    await tester.pump(const Duration(seconds: 45));
+    expect(session.lockVaultCalls, 0);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+
+  testWidgets('other platforms do not run the full lock while hidden', (
+    tester,
+  ) async {
+    final session = await pumpThenHide(tester);
+    await tester.pump(const Duration(seconds: 61));
+    expect(session.lockVaultCalls, 0);
+    await resume(tester);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
   // N3: "Use password" pops the gate and then replaces a route. Called from
   // the history's gate, the route on top after the pop is the dialog, so the
