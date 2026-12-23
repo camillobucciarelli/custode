@@ -442,6 +442,17 @@ class FakeDatabaseSyncRepository implements DatabaseSyncRepository {
     mappings.remove(databasePath);
   }
 
+  Object? baselineError;
+
+  @override
+  Future<void> setDownloadedBaseline(
+    String databasePath,
+    Uint8List bytes,
+  ) async {
+    final error = baselineError;
+    if (error != null) throw error;
+  }
+
   @override
   Future<void> setAutoSync(String databasePath, bool enabled) async {}
 

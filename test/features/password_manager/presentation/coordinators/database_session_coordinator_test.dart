@@ -2763,6 +2763,12 @@ class _FakeSyncRepository implements DatabaseSyncRepository {
   }
 
   @override
+  Future<void> setDownloadedBaseline(
+    String databasePath,
+    Uint8List bytes,
+  ) async {}
+
+  @override
   Future<void> removeMapping(String databasePath) async {
     mappings.remove(databasePath);
   }

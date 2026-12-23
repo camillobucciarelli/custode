@@ -101,7 +101,12 @@ class _SyncMergeScreenState extends State<SyncMergeScreen> {
             }
             if (review == null) {
               return _EmptyPane(
-                code: state.mergeFailureCode,
+                text: outcome is MergeRejected
+                    ? _nothingWrittenCopy(outcome.code)
+                    : switch (state.mergeFailureCode) {
+                        null => 'No merge review is open.',
+                        final code => _failureCopy(code),
+                      },
                 busy: state.isMergeBusy,
                 onClose: widget.onClose,
               );
@@ -1278,12 +1283,12 @@ class _ScalePane extends StatelessWidget {
 
 class _EmptyPane extends StatelessWidget {
   const _EmptyPane({
-    required this.code,
+    required this.text,
     required this.busy,
     required this.onClose,
   });
 
-  final MergeFailureCode? code;
+  final String text;
   final bool busy;
   final VoidCallback onClose;
 
@@ -1300,9 +1305,7 @@ class _EmptyPane extends StatelessWidget {
                 ? const Center(child: CircularProgressIndicator())
                 : _Status(
                     glyph: AppGlyph.warning,
-                    text: code == null
-                        ? 'No merge review is open.'
-                        : _failureCopy(code!),
+                    text: text,
                     semanticLabel: 'Merge problem',
                   ),
           ),
@@ -1311,6 +1314,16 @@ class _EmptyPane extends StatelessWidget {
     );
   }
 }
+
+/// A commit rejected before it wrote anything, locally or on Drive.
+String _nothingWrittenCopy(MergeFailureCode code) => switch (code) {
+  MergeFailureCode.uploadOutcomeAmbiguous =>
+    'Drive could not be read, so nothing was written. Try the merge again.',
+  MergeFailureCode.unresolvedConflict =>
+    'Drive kept changing during the merge, so nothing was written. Start the '
+        'review again.',
+  _ => _failureCopy(code),
+};
 
 String _failureCopy(MergeFailureCode code) => switch (code) {
   MergeFailureCode.wrongLineage =>

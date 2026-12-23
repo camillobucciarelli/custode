@@ -45,6 +45,10 @@ abstract class DatabaseSyncRepository {
     required String providerId,
   });
 
+  /// Makes [bytes], just installed at [databasePath] from its linked remote
+  /// file, the version the next sync compares both sides against.
+  Future<void> setDownloadedBaseline(String databasePath, Uint8List bytes);
+
   /// C-2: the connected Google account's display label/email, or the
   /// desktop fallback when identity cannot be determined without expanding
   /// OAuth scopes.

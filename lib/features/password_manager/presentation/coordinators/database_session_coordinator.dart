@@ -400,8 +400,9 @@ class DatabaseSessionCoordinator {
   }
 
   /// FR-U5: fetches the mapped remote file again for a database whose local
-  /// file is gone. Database id, security profile and sync mapping are kept;
-  /// only the bytes and `fileHash` change. Bytes land through the repository's
+  /// file is gone. Database id, security profile and remote link are kept; only
+  /// the bytes, `fileHash` and the sync baselines (which must follow the bytes)
+  /// change. Bytes land through the repository's
   /// stage/commit pair, so the shared mutex, backup and rollback apply.
   /// Download or commit failures mutate nothing and propagate.
   Future<DatabaseSelectionSessionResult> redownloadMissingDatabase(
@@ -441,12 +442,17 @@ class DatabaseSessionCoordinator {
           updatedAt: DateTime.now(),
         ),
       );
+      await databaseSyncRepository.setDownloadedBaseline(
+        record.canonicalPath,
+        bytes,
+      );
     } catch (_) {
       try {
         if (commit == null) {
           await databaseFileRepository.discardStagedDatabase(staged);
         } else {
           await databaseFileRepository.rollbackDatabaseCommit(commit);
+          await databaseRegistryRepository.upsert(record);
         }
       } catch (_) {}
       rethrow;
