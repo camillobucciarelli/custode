@@ -51,17 +51,16 @@ const _uint32Max = 0xFFFFFFFF;
 
 // argon2_error_codes in src/argon2/include/argon2.h.
 const _argon2Ok = 0;
-const _argon2SaltTooShort = -6;
 const _argon2MemoryTooLittle = -14;
 
-/// Whether [rc] is a result. `false` for the arguments the reference
-/// implementation rejects up front but Dart accepts (salt under 8 bytes, less
-/// than 8 KiB per lane). Throws for everything else, notably
-/// ARGON2_MEMORY_ALLOCATION_ERROR (-22) and ARGON2_THREAD_FAIL (-33).
+/// Whether [rc] is a result. `false` for less than 8 KiB per lane, which the
+/// reference implementation rejects up front but Dart rounds up. Throws for
+/// everything else, notably ARGON2_MEMORY_ALLOCATION_ERROR (-22) and
+/// ARGON2_THREAD_FAIL (-33).
 @visibleForTesting
 bool checkArgon2Result(int rc) => switch (rc) {
   _argon2Ok => true,
-  _argon2SaltTooShort || _argon2MemoryTooLittle => false,
+  _argon2MemoryTooLittle => false,
   _ => throw KdbxUnsupportedException('Native Argon2 failed with error $rc'),
 };
 

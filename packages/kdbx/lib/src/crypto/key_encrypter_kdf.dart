@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:argon2_ffi_base/argon2_ffi_base.dart';
@@ -111,9 +112,16 @@ class KeyEncrypterKdf {
   static const maxArgon2MemoryBytes = 2 * 1024 * 1024 * 1024;
   static const maxArgon2Parallelism = 128;
 
+  /// Shortest salt Argon2 allows (RFC 9106, `ARGON2_MIN_SALT_LENGTH`).
+  static const minArgon2SaltLength = 8;
+
   /// Upper bound of memory in KiB times iterations (1024 iterations at 64 MiB).
+  /// Counts the memory Argon2 really uses, at least 8 KiB per lane.
   static const maxArgon2Work = 1 << 26;
   static const maxAesRounds = 0x7FFFFFFF;
+
+  /// The seed is the AES-256 key.
+  static const aesSeedLength = 32;
 
   final Argon2 argon2;
 
@@ -137,18 +145,27 @@ class KeyEncrypterKdf {
     final memoryBytes = KdfField.memory.read(kdfParameters)!;
     final iterations = KdfField.iterations.read(kdfParameters)!;
     final parallelism = KdfField.parallelism.read(kdfParameters)!;
+    final salt = KdfField.salt.read(kdfParameters)!;
+    final version = KdfField.version.read(kdfParameters)!;
     _checkArgon2Limits(memoryBytes, iterations, parallelism);
+    if (salt.length < minArgon2SaltLength ||
+        (version != Argon2Parameters.ARGON2_VERSION_10 &&
+            version != Argon2Parameters.ARGON2_VERSION_13)) {
+      throw KdbxUnsupportedException(
+        'Unsupported Argon2 salt (${salt.length} bytes) or version $version',
+      );
+    }
     return await argon2.argon2Async(
       Argon2Arguments(
         key,
-        KdfField.salt.read(kdfParameters)!,
+        salt,
         memoryBytes ~/ 1024,
         iterations,
         32,
         parallelism,
         // pointycastle Argon2Parameters: 0 = d, 1 = i, 2 = id.
         kdfTypeFor(kdfParameters) == KdfType.Argon2id ? 2 : 0,
-        KdfField.version.read(kdfParameters)!,
+        version,
       ),
     );
   }
@@ -165,7 +182,8 @@ class KeyEncrypterKdf {
         parallelism < 1 ||
         parallelism > maxArgon2Parallelism ||
         iterations < 1 ||
-        iterations > maxArgon2Work ~/ (memoryBytes ~/ 1024)) {
+        iterations >
+            maxArgon2Work ~/ max(memoryBytes ~/ 1024, 8 * parallelism)) {
       throw KdbxUnsupportedException(
         'Argon2 parameters out of range: memory $memoryBytes bytes, '
         'iterations $iterations, parallelism $parallelism',
@@ -186,12 +204,15 @@ class KeyEncrypterKdf {
   ) async {
     final encryptionKey = KdfField.salt.read(kdfParameters)!;
     final rounds = KdfField.rounds.read(kdfParameters);
-    assert(encryptionKey.length == 32);
     return await encryptAesAsync(EncryptAesArgs(encryptionKey, key, rounds));
   }
 
   static Future<Uint8List> encryptAesAsync(EncryptAesArgs args) async {
     checkAesRounds(args.rounds);
+    final seedLength = args.encryptionKey?.length;
+    if (seedLength != aesSeedLength) {
+      throw KdbxUnsupportedException('AES-KDF seed of $seedLength bytes');
+    }
     if (KdbxFormat.dartWebWorkaround) {
       return _encryptAesSync(args);
     }

@@ -52,8 +52,11 @@ offers (AES-256, ChaCha20, Twofish x AES-KDF, Argon2d, Argon2id).
     | --- | --- |
     | Argon2 memory | 8 KiB to 2 GiB |
     | Argon2 parallelism | 1 to 128 |
-    | Argon2 iterations | at least 1, and memory in KiB x iterations at most 2^26 (1024 iterations at 64 MiB) |
+    | Argon2 iterations | at least 1, and memory in KiB x iterations at most 2^26 (1024 iterations at 64 MiB); memory counts as at least 8 KiB per lane, what Argon2 really uses |
+    | Argon2 salt | at least 8 bytes |
+    | Argon2 version | 0x10 or 0x13 |
     | AES-KDF rounds | 1 to 2^31 - 1 |
+    | AES-KDF seed | exactly 32 bytes |
   - `KdfField.rounds` is `UInt64` instead of `Int64`, the type KeePass and
     KeePassXC write; KeePass 2 does not read an `Int64` round count.
 - `lib/src/kdbx_header.dart`:
@@ -91,8 +94,8 @@ offers (AES-256, ChaCha20, Twofish x AES-KDF, Argon2d, Argon2id).
   - `lib/src/internal/native_kdf.dart` (+ `_ffi.dart`, `_stub.dart`):
     `@Native` bindings. `NativeArgon2` extends `PointyCastleArgon2` (same
     `Isolate.run`) and falls back to it only when the library or symbol
-    cannot be loaded, or for arguments the C code does not support (unknown
-    type or version, salt under 8 bytes, less than 8 KiB per lane). Any other
+    cannot be loaded, or for less than 8 KiB per lane, which the C code
+    rejects and pointycastle rounds up (from 2 KiB per lane). Any other
     native error, such as a failed allocation or thread creation, throws
     `KdbxUnsupportedException` and is not retried in Dart. `KdbxFormat()` now
     defaults to it.

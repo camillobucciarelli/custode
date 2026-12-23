@@ -2,6 +2,7 @@
 library;
 
 import 'dart:ffi';
+import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
@@ -12,6 +13,7 @@ import 'package:kdbx/kdbx.dart';
 import 'package:kdbx/src/crypto/key_encrypter_kdf.dart';
 import 'package:kdbx/src/internal/native_kdf.dart';
 import 'package:kdbx/src/internal/native_kdf_ffi.dart' show checkArgon2Result;
+import 'package:kdbx/src/kdbx_header.dart';
 import 'package:kdbx/src/utils/byte_utils.dart';
 import 'package:pointycastle/export.dart' as pc;
 import 'package:test/test.dart';
@@ -279,6 +281,8 @@ void main() {
       int memory = 64 * mib,
       int iterations = 10,
       int parallelism = 4,
+      int saltLength = 32,
+      int version = 0x13,
     }) async {
       final argon2 = _RecordingArgon2();
       final parameters = KdbxArgon2KdfConfig(
@@ -287,6 +291,8 @@ void main() {
         iterations: iterations,
         parallelism: parallelism,
       ).toParameters();
+      KdfField.salt.write(parameters, Uint8List(saltLength));
+      KdfField.version.write(parameters, version);
       // Through the wire format, where a UInt64 can wrap to negative.
       final read = VarDictionary.read(ReaderHelper(parameters.write()));
       try {
@@ -300,7 +306,10 @@ void main() {
 
     test('Argon2 defaults and exact limits pass', () async {
       expect(await run(), hasLength(1));
-      expect(await run(memory: 8 * 1024, iterations: 1 << 23), hasLength(1));
+      expect(
+        await run(memory: 8 * 1024, iterations: 1 << 23, parallelism: 1),
+        hasLength(1),
+      );
       expect(await run(memory: 2048 * mib, iterations: 32), hasLength(1));
       expect(await run(iterations: 1024), hasLength(1));
       expect(await run(iterations: 1, parallelism: 1), hasLength(1));
@@ -328,6 +337,71 @@ void main() {
       }
       await expectLater(
         run(memory: 2048 * mib, iterations: 33),
+        unsupported,
+      );
+    });
+
+    test('Argon2 work counts at least 8 KiB per lane', () async {
+      // 128 lanes use 1 MiB whatever smaller size is declared.
+      for (final memory in [8 * 1024, 256 * 1024, mib]) {
+        expect(
+          await run(memory: memory, parallelism: 128, iterations: 1 << 16),
+          hasLength(1),
+        );
+        await expectLater(
+          run(memory: memory, parallelism: 128, iterations: (1 << 16) + 1),
+          unsupported,
+        );
+      }
+    });
+
+    test('Argon2 salt under 8 bytes or unknown version throws', () async {
+      expect(await run(saltLength: 8), hasLength(1));
+      expect(await run(version: 0x10), hasLength(1));
+      for (final saltLength in [0, 7]) {
+        await expectLater(run(saltLength: saltLength), unsupported);
+      }
+      for (final version in [0, 0x11, 0x12, 0x14]) {
+        await expectLater(run(version: version), unsupported);
+      }
+    });
+
+    test('AES-KDF seed other than 32 bytes throws, kdbx 4', () async {
+      for (final length in [0, 16, 24, 31, 33]) {
+        final parameters = const KdbxAesKdfConfig(rounds: 1).toParameters();
+        KdfField.salt.write(parameters, Uint8List(length));
+        await expectLater(
+          KeyEncrypterKdf(
+            const NativeArgon2(),
+          ).encrypt(Uint8List(32), parameters),
+          unsupported,
+        );
+      }
+    });
+
+    test('AES-KDF seed other than 32 bytes throws, kdbx 3', () async {
+      final bytes = File('test/FooBar.kdbx').readAsBytesSync();
+      // Header field 5 (transform seed), length 32, cut to 16 bytes.
+      final at = Iterable<int>.generate(bytes.length).firstWhere(
+        (i) => bytes[i] == 5 && bytes[i + 1] == 32 && bytes[i + 2] == 0,
+      );
+      final crafted = Uint8List.fromList([
+        ...bytes.sublist(0, at),
+        5, 16, 0, //
+        ...bytes.sublist(at + 3, at + 19),
+        ...bytes.sublist(at + 35),
+      ]);
+      expect(
+        KdbxHeader.readFromBytes(
+          crafted,
+        ).fields[HeaderFields.TransformSeed]!.bytes,
+        hasLength(16),
+      );
+      await expectLater(
+        KdbxFormat().read(
+          crafted,
+          Credentials(ProtectedValue.fromString('FooBar')),
+        ),
         unsupported,
       );
     });
@@ -377,8 +451,7 @@ void main() {
       }
     });
 
-    test('native declines a short salt and too little memory per lane', () {
-      expect(nativeArgon2(_args('password', 'salt', type: 2)), isNull);
+    test('native declines too little memory per lane', () {
       final lanes = _args(
         'password',
         'somesalt',
@@ -393,6 +466,21 @@ void main() {
     test('native declines a version it does not know', () {
       final odd = Argon2Arguments(args.key, args.salt, 256, 2, 32, 1, 2, 0x11);
       expect(nativeArgon2(odd), isNull);
+    });
+
+    test('a vault with too little memory per lane opens in Dart', () async {
+      final credentials = Credentials(ProtectedValue.fromString('pw'));
+      final header = KdbxHeader.createV4(
+        kdf: const KdbxArgon2KdfConfig(
+          type: KdfType.Argon2id,
+          memoryBytes: 16 * 1024,
+          iterations: 2,
+          parallelism: 4,
+        ),
+      );
+      final file = KdbxFormat().create(credentials, 'lanes', header: header);
+      final reopened = await KdbxFormat().read(await file.save(), credentials);
+      expect(reopened.body.rootGroup.name.get(), 'lanes');
     });
 
     test('a vault opens without the native Argon2 library', () async {
