@@ -93,7 +93,7 @@ BEGIN
             VALUE "FileDescription", "Custode" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
             VALUE "InternalName", "password_manager" "\0"
-            VALUE "LegalCopyright", "Copyright (C) 2026 dev.camillobucciarelli. All rights reserved." "\0"
+            VALUE "LegalCopyright", "Copyright (C) 2026 Camillo Bucciarelli. Licensed under AGPL-3.0-or-later." "\0"
             VALUE "OriginalFilename", "password_manager.exe" "\0"
             // Keep "KeyVault": path_provider_windows builds the app data
             // directory from CompanyName\ProductName, so renaming it would
