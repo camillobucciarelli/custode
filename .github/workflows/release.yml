@@ -628,7 +628,7 @@ jobs:
   # behind a custom domain. This job copies the sideloadable builds from the
   # GitHub release into the bucket (a versioned key plus a "latest" key each)
   # and publishes the website built from site/ (site/build.py), every file at
-  # its relative key: index.html, download.html, guides/, it/, assets/.
+  # its relative key: the pages, guides/, it/, assets/.
   #
   # iOS and macOS are not here: those builds are App Store packages, which
   # install only through TestFlight or the App Store. That also keeps this
