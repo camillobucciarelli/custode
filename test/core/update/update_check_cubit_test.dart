@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:password_manager/core/update/update_check_cubit.dart';
@@ -13,6 +14,26 @@ void main() {
     for (final bad in ['', '1.0', '1.0.0.1', 'v1.0.0', '1.0.0-beta', '1.a.0']) {
       expect(isNewerVersion(bad, '0.7.0'), isFalse, reason: bad);
     }
+  });
+
+  test('isNewerVersion: the build decides between equal X.Y.Z only', () {
+    expect(isNewerVersion('1.2.0+121', '1.2.0+120'), isTrue);
+    expect(isNewerVersion('1.2.0+120', '1.2.0+120'), isFalse);
+    expect(isNewerVersion('1.2.0+119', '1.2.0+120'), isFalse);
+    expect(isNewerVersion('1.3.0+1', '1.2.0+120'), isTrue);
+    expect(isNewerVersion('1.1.9+999', '1.2.0+120'), isFalse);
+    // A build without a number cannot be compared by it.
+    expect(isNewerVersion('1.2.0+121', '1.2.0'), isFalse);
+    expect(isNewerVersion('1.2.0', '1.2.0+120'), isFalse);
+    expect(isNewerVersion('1.2.0+', '1.1.0'), isFalse);
+  });
+
+  test('the default version is the one in pubspec.yaml', () {
+    final pubspec = File('pubspec.yaml').readAsStringSync();
+    expect(
+      RegExp(r'^version: ([\d.]+)', multiLine: true).firstMatch(pubspec)![1],
+      kApplicationVersion,
+    );
   });
 
   late _FakeGateway gateway;

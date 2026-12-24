@@ -110,14 +110,18 @@ there. A manual tap makes a single request and does not turn the automatic check
 on. If you enable the automatic check:
 
 - The application sends one HTTPS GET request per day (and one when you turn the
-  setting on) to `https://custode.camillobucciarelli.dev/latest.json`, a static
-  file hosted on Cloudflare R2 and operated by the developer.
-- The request carries no identifiers and no vault data. As with any web
-  request, the server sees your IP address and standard HTTP request metadata.
-  The developer does not use these to profile you.
-- The file contains only the latest version number. The application compares it
-  with its own version and, if a newer one exists, shows a link to the download
-  page, which opens in your system browser only when you tap it.
+  setting on) to `https://custode.camillobucciarelli.dev`, for a static file
+  hosted on Cloudflare R2 and operated by the developer. The file is
+  `latest.json`, or `version.json` in the folder of your platform and release
+  channel, for example `android/latest/version.json`.
+- The request carries no identifiers and no vault data; its address tells at
+  most the platform and the channel, release or beta, of your copy. As with any
+  web request, the server sees your IP address and standard HTTP request
+  metadata. The developer does not use these to profile you.
+- The file contains only the latest version, its build number and its download
+  address. The application compares it with its own version and, if a newer one
+  exists, shows a link to the download page, which opens in your system browser
+  only when you tap it.
 
 Turning the setting off stops all such requests. The web build never performs
 this check.
