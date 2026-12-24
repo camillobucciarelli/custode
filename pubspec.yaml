@@ -25,7 +25,7 @@ dependencies:
   get_it: ^9.3.0
   google_fonts: ^9.0.0
   crypto: ^3.0.8
-  http: ^1.6.0
+  http: ^1.7.0
   # Vendored kdbx 2.6.0 plus Twofish and Argon2id; see
   # packages/kdbx/CUSTODE_CHANGES.md.
   kdbx:
