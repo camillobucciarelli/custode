@@ -3,7 +3,8 @@ name: Site
 on:
   push:
     branches: [main]
-    paths: ['site/**', 'tool/ci/site.sh', '.github/workflows/site.yml']
+    # site/build.py takes the policy, the logo and the fonts from outside site/.
+    paths: ['site/**', 'PRIVACY.md', 'assets/logo/custode-mark-color.svg', 'assets/fonts/**', 'tool/ci/site.sh', '.github/workflows/site.yml']
   workflow_dispatch:
 
 permissions:

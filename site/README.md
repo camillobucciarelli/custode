@@ -9,7 +9,7 @@ bash tool/release/download_check.sh   # builds, then checks links, languages, th
 python3 -m http.server 4173 --directory build/site
 ```
 
-Published by `.github/workflows/site.yml` when `site/` changes on `main`, and by every release: both run
+Published by `.github/workflows/site.yml` when the website or `PRIVACY.md` changes on `main`, by hand, and by every release: all run
 `tool/ci/site.sh`, then officina ([`camillobucciarelli/officina`](https://github.com/camillobucciarelli/officina))
 replaces `__VERSION__`, `__SHORT_VERSION__` and `__BUILD__` and uploads every file to the R2 bucket at its relative
 key. A page with one of them goes online only when its channel has a version: `beta/` pages with a beta, the others
@@ -21,12 +21,15 @@ with a release. No page links `beta/download.html` while there is no beta.
 - **All links are relative**, so the site also works from a local static server. In a fragment write
   `"@/download.html"` (relative to the language root), `"~/assets/img/x.png"` (relative to the site root) and
   `"@guide:<slug>"`; `build.py` turns them into the right relative path for each page.
-- **No third-party requests**: no web fonts, scripts, images or analytics from another host. Fonts are the app's
+- **Downloads come from this site only.** Buttons go to `download.html`, whose files are in the same bucket. A link to
+  GitHub releases, anywhere, fails the check.
+- **No third-party requests in the source**: no web fonts, scripts, images or analytics from another host. (Cloudflare
+  adds its own analytics script and security cookie when it serves the pages: `PRIVACY.md`, "Website", declares them.) Fonts are the app's
   own files in `assets/fonts/`, copied at build time (do not duplicate them here). Outbound `<a href>` is fine.
 - **No inline styles.** One stylesheet, `assets/site.css`, with the colours as custom properties for light and
   dark. No emoji, no exclamation marks, sentence case, verbs on buttons.
 - English is the root (`index.html`, x-default), Italian lives under `it/`. Paths and guide slugs are identical
-  in both languages, so the language selector maps page to page. Labels of the app's interface stay in English
+  in both languages, so the language menu maps page to page. Labels of the app's interface stay in English
   in both languages.
 
 ## Layout
@@ -35,22 +38,32 @@ with a release. No page links `beta/download.html` while there is no beta.
 build.py                  layout, interface strings (T), guide manifest (GUIDES)
 assets/site.css site.js   the only stylesheet and script
 assets/img/               screenshots, already downscaled
-content/<lang>/home.html download.html guides/<slug>.html
+content/<lang>/home.html download.html support.html privacy.html guides/<slug>.html
 ```
+
+The header, the footer and the side index (last group: Support and Privacy policy) are in `build.py`, with the same
+order as the sites of Copista and Postino. The language menu is a native popover with plain links: it opens without
+JavaScript. `site.js` only remembers the choice and, on the first visit to the root home, opens the browser's language.
+
+`privacy.html` holds the marker `@policy`, which `build.py` replaces with the repository's `PRIVACY.md`. The converter
+knows only the Markdown that file uses and stops the build on anything else. The Italian page adds a short summary
+before the English text: when `PRIVACY.md` changes, check that the summary is still true. `@contact` is the address
+published in `PRIVACY.md`.
 
 ## Adding a guide
 
-The manifest `GUIDES` in `build.py` already lists every planned guide (group, order, title and one-line summary
-per language). A guide goes live when its fragment exists:
+The manifest `GUIDES` in `build.py` lists the guides (group, order, title and one-line summary per language). A guide
+goes live when its fragment exists:
 
-1. Write `content/en/guides/<slug>.html` and `content/it/guides/<slug>.html`. Both, or the build stops.
-2. Run `bash tool/release/download_check.sh`.
+1. Add the guide to `GUIDES`, if it is not there.
+2. Write `content/en/guides/<slug>.html` and `content/it/guides/<slug>.html`. Both, or the build stops.
+3. Run `bash tool/release/download_check.sh`.
 
 Nothing else: the side index, the guides index, previous/next, and every `@guide:<slug>` link on the home and
 download pages pick it up. Until then `@guide:<slug>` points at the guides index.
 
 `build.py` adds around the fragment: the breadcrumb, the `<h1>` (the manifest title), previous/next and the
-closing "open an issue" line. The `<title>` and meta description come from the manifest too. A fragment is
+closing link to the support page. The `<title>` and meta description come from the manifest too. A fragment is
 therefore only the body of the article, and never contains an `<h1>`:
 
 ```html
@@ -90,12 +103,13 @@ therefore only the body of the article, and never contains an `<h1>`:
 | `steps` | `<ol>` | Numbered steps (numbers come from CSS). In each `<li>` the first `<p>` is the step title, the following ones the detail. |
 | `chip` | `<span>` | A label exactly as the app shows it: button, tab, section title. |
 | `facts` | `<dl>` of `<div><dt><dd>` | Term on the left, explanation on the right: options, settings. |
-| `shot` | `<figure>` | Screenshot on a green panel, with `<figcaption>`. Image class `phone` (660 px wide sources) or `desktop`. |
+| `faq` | `<dl>` of `<div><dt><dd>` | Question, then answer below it: the support page. |
+| `shot` | `<figure>` | Screenshot on a green panel, with `<figcaption>`. Image class `phone` or `desktop`. |
 | (none) | `<h2>`, `<h3>`, `<p>`, `<ul>`, `<code>` | Plain prose. `<code>` for file names and extensions. |
 
 Images: always `width`, `height`, `loading="lazy"` and an `alt` that says what is on the screen. Look at the
 image before describing it. Screenshots available: `iphone-vault`, `iphone-sync`, `iphone-health`,
 `iphone-generator`, `iphone-unlock`, `mac-vault` (all `.png`). Add new ones downscaled (phone 660 px wide,
-desktop 1600 px).
+desktop 1600 px). `iphone-unlock` is a copy of `test/goldens/unlock_password_390x844_light.png`.
 
 Check every step against the app's code before writing it: the guide describes what the app does today.

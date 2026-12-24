@@ -76,8 +76,8 @@ approved behavior, security boundaries or architecture.
 
 ## Licensing of contributions
 
-This project is distributed under the GNU Affero General Public License v3.0
-with the additional permissions stated in `LICENSE-EXCEPTIONS.txt`.
+This project is distributed under the GNU Affero General Public License version 3
+or later (`AGPL-3.0-or-later`), with the additional permissions stated in `LICENSE-EXCEPTIONS.txt`.
 
 By submitting a contribution (pull request, patch, or any other form) you
 certify the [Developer Certificate of Origin](https://developercertificate.org/)
