@@ -4,7 +4,9 @@
 # directory and the hreflang alternates point at pages that exist; every internal href/src resolves to a file in
 # the output (never to a directory: R2 serves no directory index), anchors included; nothing but <a href> points
 # at another host (no web fonts, scripts or images from third parties); each download link the workflow uploads
-# a file for is there once per language, with the __VERSION__ placeholder the workflow replaces still in; and no
+# a file for is there once per language, with the __VERSION__ placeholder the workflow replaces still in; no page
+# links to GitHub releases (downloads come from the bucket only); every page has the language menu, with a link to
+# the same page in each language; and no
 # HTML parser errors (xmllint's HTML4 parser, so HTML5 and SVG tags it does not know are not errors).
 # Usage: download_check.sh [output dir]   (default: build/site)
 #        download_check.sh --release      the site officina's release pipeline publishes: tool/ci/site.sh
@@ -44,12 +46,14 @@ errors = []
 class Page(HTMLParser):
     def __init__(self):
         super().__init__()
-        self.tags, self.ids = [], set()
+        self.tags, self.ids, self.repeated = [], set(), set()
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
         self.tags.append((tag, attrs))
         if "id" in attrs:
+            if attrs["id"] in self.ids:
+                self.repeated.add(attrs["id"])
             self.ids.add(attrs["id"])
 
 
@@ -61,7 +65,7 @@ for file in sorted(out.rglob("*.html")):
 
 english = {name for name in pages if not name.startswith("it/")}
 italian = {name[3:] for name in pages if name.startswith("it/")}
-for name in ["index.html", "download.html", "guides/index.html", "guides/google-drive-sync.html"]:
+for name in ["index.html", "download.html", "support.html", "privacy.html", "guides/index.html", "guides/features.html"]:
     if name not in english:
         errors.append(f"{name}: page missing")
 for name in sorted(english ^ italian):
@@ -78,6 +82,21 @@ for name, page in pages.items():
                         if tag == "link" and attrs.get("rel") == "alternate")
     if alternates != ["en", "it", "x-default"]:
         error(f"hreflang alternates are {alternates}, expected en, it, x-default")
+    for repeated in page.repeated:
+        error(f'id="{repeated}" is there more than once')
+    if any(tag == "img" and "alt" not in attrs for tag, attrs in page.tags):
+        error("an image has no alt")
+    # The language menu: one link per language to this same page, the current language marked.
+    menu = {attrs["hreflang"]: attrs for tag, attrs in page.tags if tag == "a" and "hreflang" in attrs}
+    if ("ul", "lang-menu") not in [(tag, attrs.get("id")) for tag, attrs in page.tags] or sorted(menu) != ["en", "it"]:
+        error("no language menu with English and Italian")
+    else:
+        plain = name[3:] if lang == "it" else name
+        for code, prefix in (("en", ""), ("it", "it/")):
+            if (out / name).parent.joinpath(menu[code]["href"]).resolve() != out / (prefix + plain):
+                error(f"the {code} link of the language menu goes to {menu[code]['href']}")
+            if ("aria-current" in menu[code]) != (code == lang):
+                error("the language menu does not mark the page's language")
     for tag, attrs in page.tags:
         if tag == "link" and attrs.get("rel") in ("alternate", "canonical"):
             target = attrs.get("href", "")
@@ -133,9 +152,11 @@ for file in sorted(out.rglob("*")):
         continue
     text = file.read_text(encoding="utf-8")
     name = file.relative_to(out).as_posix()
-    for marker in ('"@/', '"~/', "@guide:", "@test:"):
+    for marker in ('"@/', '"~/', "@guide:", "@test:", "@contact", "@policy"):
         if marker in text:
             errors.append(f"{name}: unresolved {marker} left by the build")
+    for link in re.findall(r"github\.com/[^\s\"'<>]*/releases[^\s\"'<>]*", text, re.I):
+        errors.append(f"{name}: links to {link}: downloads come from this site only, never from GitHub")
     if file.suffix != ".html" and re.search(r"https?://(?!www\.w3\.org/)|@import", text):  # w3.org: the SVG namespace
         errors.append(f"{name}: refers to another host")
     if re.search(r"fonts\.googleapis\.com|gstatic", text):
