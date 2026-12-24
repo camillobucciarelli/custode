@@ -186,11 +186,24 @@ jobs:
         shell: bash
         run: node tool/mutation_runner.mjs --dry-run
 
+  # Both builds of the website: today's release.yml and officina's pipeline.
+  site:
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - run: command -v xmllint || { sudo apt-get update && sudo apt-get install -y libxml2-utils; }
+
+      - run: tool/release/download_check.sh
+
+      - run: tool/release/download_check.sh --release
+
   # The only check of this workflow that branch protection has to require. A
   # skipped job passes; a failed or cancelled one does not.
   pr-ok:
     if: always()
-    needs: [gate, t111-platform-artifact, extension-tests]
+    needs: [gate, t111-platform-artifact, extension-tests, site]
     timeout-minutes: 5
     runs-on: ubuntu-latest
     steps:
