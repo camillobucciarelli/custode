@@ -1,5 +1,5 @@
 // The release scripts must build with the Flutter pinned in `.fvmrc`, even when
-// another one comes first in PATH, as on the self-hosted runner.
+// another one comes first in PATH.
 @TestOn('!windows')
 library;
 

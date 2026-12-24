@@ -42,6 +42,20 @@ EOF
           ."com.apple.security.application-groups" == ["A8QUU5F9G3.dev.camillobucciarelli.kdbxKeyVault.browser"]' \
           > /dev/null || fail "Wrong entitlements in the ${arch} host"
     done
+    # The Dropbox scheme of the iOS app: added for a good key, none without a
+    # key, and the build stops on a malformed one.
+    scheme() { # <key>
+      echo '{}' | plutil -convert xml1 -o "${tmp}/Info.plist" -
+      TARGET_BUILD_DIR="${tmp}" INFOPLIST_PATH=Info.plist \
+        DART_DEFINES="$(printf 'OTHER=x' | base64),$(printf 'DROPBOX_APP_KEY=%s' "$1" | base64)" \
+        sh ios/Runner/register_dropbox_url_scheme.sh 2> /dev/null || return
+      plutil -extract CFBundleURLTypes.0.CFBundleURLSchemes.0 raw "${tmp}/Info.plist" 2> /dev/null || echo none
+    }
+    [[ "$(scheme abc-123)" == db-abc-123 ]] || fail "No Dropbox scheme for a good key"
+    [[ "$(scheme '')" == none ]] || fail "A Dropbox scheme without a key"
+    for bad in 'abc 123' your-dropbox-app-key; do
+      ! scheme "${bad}" > /dev/null || fail "The Dropbox key ${bad} was accepted"
+    done
     ;;
   Linux)
     tool/ci/release_extra.sh linux "${tmp}"
@@ -78,7 +92,7 @@ zips=(build/chrome/*)
 unzip -tq "${zips[0]}"
 unzip -p "${zips[0]}" manifest.json | jq -e '.version == "9.8.7.654" and .manifest_version == 3' > /dev/null ||
   fail "Wrong manifest in ${zips[0]}"
-# Same content as the package of today's release, manifest version aside.
+# Same content as package_extension.sh's own package, manifest version aside.
 diff <(unzip -Z1 "${zips[0]}" | LC_ALL=C sort) \
   <(unzip -Z1 desktop/browser_extension/dist/keyvault-browser-extension.zip | LC_ALL=C sort) ||
   fail "The zip does not have the files of package_extension.sh"

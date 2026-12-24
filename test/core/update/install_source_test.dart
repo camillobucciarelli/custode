@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show TargetPlatform;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:password_manager/core/update/install_source.dart';
 
@@ -21,5 +22,18 @@ void main() {
       ),
       isFalse,
     );
+  });
+  test('the app checks for updates only where nothing else does', () async {
+    Future<bool> supported(TargetPlatform platform, [String? pkg]) =>
+        isUpdateCheckSupported(platform: platform, installer: () async => pkg);
+    expect(await supported(TargetPlatform.iOS), isFalse);
+    expect(await supported(TargetPlatform.macOS), isFalse);
+    expect(
+      await supported(TargetPlatform.android, 'com.android.vending'),
+      isFalse,
+    );
+    expect(await supported(TargetPlatform.android), isTrue);
+    expect(await supported(TargetPlatform.windows), isTrue);
+    expect(await supported(TargetPlatform.linux), isTrue);
   });
 }

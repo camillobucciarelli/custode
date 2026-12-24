@@ -242,9 +242,10 @@ terminal commands.
   snapshot mapping, so signing with `--options runtime` requires the
   `com.apple.security.cs.allow-unsigned-executable-memory` entitlement — a
   hardened-runtime-signed host without it dies on launch (SIGKILL) and the
-  extension only sees "host unavailable". The packaging script
-  (`tool/package_native_host_macos.sh`) keeps the hardened runtime (required
-  for notarization) and signs with `tool/native_host_macos.entitlements`.
+  extension only sees "host unavailable". `tool/package_native_host_macos.sh`
+  signs it ad hoc with the hardened runtime (required for notarization) and
+  `tool/native_host_macos.entitlements`; officina's release pipeline signs it
+  again with the Developer ID and the same entitlements.
 - On macOS Sequoia, group containers are covered by "App Data protection": a
   process reading one without being a member of the group triggers the
   "would like to access data from other apps" TCC prompt — and because the

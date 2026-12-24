@@ -101,8 +101,10 @@ developer has no access.
 ## Optional update check
 
 The update check is not available, and is never shown, in builds installed from
-Google Play; updates there are delivered by Google Play only. It exists only in
-builds installed outside Google Play.
+Google Play or on iPhone, iPad and Mac. Updates there are delivered by the
+store or, for the Mac app downloaded from the site, as described in "Updates of
+the Mac app from the site". It exists only on Android outside Google Play,
+Windows and Linux.
 
 The update check is off by default, and the application makes no request for it
 until you turn on "Check automatically" in Settings or tap "Check for updates"
@@ -125,6 +127,17 @@ on. If you enable the automatic check:
 
 Turning the setting off stops all such requests. The web build never performs
 this check.
+
+### Updates of the Mac app from the site
+
+The Mac app downloaded from the site updates itself with Sparkle, an open source
+component that is not in the Mac App Store app. It asks for your permission
+before it checks for updates automatically, and until you agree it connects only
+when you choose "Check for Updates…" in the application menu. It then downloads
+the list of versions and, if you accept an update, the new version, both from
+`https://custode.camillobucciarelli.dev`. The request carries no identifiers and
+no vault data; the server sees your IP address and standard HTTP request
+metadata, which include the version of the application.
 
 ## Autofill
 
@@ -160,7 +173,8 @@ The application connects only to:
 - `content.dropboxapi.com`: Dropbox upload and download, only when you connect
   Dropbox
 - `custode.camillobucciarelli.dev` — the update check, only when you enable
-  "Check automatically" or tap "Check for updates"
+  "Check automatically" or tap "Check for updates"; on the Mac app from the
+  site, its updates, only when you allow or ask for them
 - `127.0.0.1` on a local port — detecting the desktop native messaging host for
   browser autofill. This connection never leaves your computer.
 
@@ -172,15 +186,16 @@ page uses links handed to your system browser; the application itself makes no
 request to those sites.
 
 The only connection to a server operated by the developer is the optional
-update check above. It is off unless you turn it on.
+update check above, or the updates of the Mac app from the site. Both are off
+unless you turn them on.
 
 ## Third parties
 
 There are no analytics providers, advertising networks, or data processors. No
 data is sold, shared, or disclosed, because none is collected. The only third
 parties involved are Google and Dropbox, each only for the cloud sync you choose
-to enable under your own account, and Cloudflare, which hosts the static file of
-the optional update check.
+to enable under your own account, and Cloudflare, which hosts the files of the
+optional update check and of the Mac updates.
 
 ## Your rights
 

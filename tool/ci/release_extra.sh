@@ -7,7 +7,6 @@
 #     unsigned content of the Chrome Support installer. officina signs it,
 #     builds the package and notarizes it. That name must not change: installed
 #     apps download it (BrowserSetupService.macOSChromeSupportPackageUrl).
-# tool/build_prod_packages.sh uses it for its Windows and Linux bundles too.
 # Usage: release_extra.sh <windows|linux|macos> <dir, absolute>
 set -euo pipefail
 platform="${1:?usage: release_extra.sh <windows|linux|macos> <dir>}"

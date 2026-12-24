@@ -1,7 +1,7 @@
 <section class="wrap page-head">
-<p class="eyebrow">Version __VERSION__ · free</p>
+<p class="eyebrow">Version __VERSION__ · build __BUILD__ · free</p>
 <h1 class="h-page">Download Custode</h1>
-<p class="lead">Choose your device. The vault is the same file everywhere: you can start on one and continue on the others.</p>
+<p class="lead">The buttons download version __VERSION__. The vault is the same file everywhere: you can start on one device and continue on the others.</p>
 </section>
 
 <section class="wrap cards">
@@ -13,7 +13,7 @@
 <p class="pill pill-green">Coming soon to Google Play</p>
 <p>Download the APK and allow your browser to install apps when Android asks. On Google Play it is in testing: you can ask to take part.</p>
 <div class="btn-row">
-<a class="btn btn-primary" href="~/android/latest/Custode.apk" download>Download the APK</a>
+<a class="btn btn-primary" href="~/android/__VERSION__/Custode-__VERSION__.apk" download>Download the APK</a>
 <a class="btn btn-outline" href="@test:android">Ask for test access</a>
 </div>
 </div>
@@ -30,22 +30,25 @@
 <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="11" rx="2"></rect><path d="M2 20h20"></path></svg>
 <h2 class="h-card">Mac</h2>
 <p class="pill pill-green">Coming soon to the Mac App Store</p>
-<p>For now it is in testing with TestFlight. Ask for access and receive the invitation to install it.</p>
+<p>Open the DMG and drag Custode into the Applications folder. The app is signed by the developer, notarized by Apple and updates itself.</p>
+<div class="btn-row">
+<a class="btn btn-primary" href="~/macos/__VERSION__/Custode-__VERSION__.dmg" download>Download the DMG</a>
 <a class="btn btn-outline" href="@test:mac">Ask for test access</a>
+</div>
 </div>
 
 <div class="card">
 <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"></rect><path d="M8 21h8"></path><path d="M12 17v4"></path></svg>
 <h2 class="h-card">Windows</h2>
-<p>Extract the ZIP and run <code>password_manager.exe</code> from the extracted folder.</p>
-<a class="btn btn-primary" href="~/windows/latest/Custode-windows.zip" download>Download the ZIP</a>
+<p>Extract the ZIP and run <code>password_manager.exe</code> from the folder it contains. The app is not signed yet: Windows may show a SmartScreen warning. To continue choose <strong>More info</strong>, then <strong>Run anyway</strong>.</p>
+<a class="btn btn-primary" href="~/windows/__VERSION__/Custode-__VERSION__.zip" download>Download the ZIP</a>
 </div>
 
 <div class="card">
 <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"></rect><path d="M7 9l3 3-3 3"></path><path d="M12.5 15H17"></path></svg>
 <h2 class="h-card">Linux</h2>
-<p>Extract the ZIP and run <code>password_manager</code> from the extracted folder.</p>
-<a class="btn btn-primary" href="~/linux/latest/Custode-linux.zip" download>Download the ZIP</a>
+<p>Extract the archive and run <code>password_manager</code> from the folder it contains.</p>
+<a class="btn btn-primary" href="~/linux/__VERSION__/Custode-__VERSION__.tar.gz" download>Download the tar.gz</a>
 </div>
 
 <div class="card card-green">
@@ -68,12 +71,13 @@
 </ul>
 </div>
 <div class="stack">
-<h2 class="h-sub">This exact version</h2>
-<p class="muted">The links above always point to the latest version. These stay fixed on __VERSION__.</p>
+<h2 class="h-sub">Links that never change</h2>
+<p class="muted">The buttons above stay fixed on Custode __VERSION__. These links always point to the latest version.</p>
 <ul class="versions">
-<li><a href="~/android/__VERSION__/Custode-__VERSION__.apk" download>Custode __VERSION__ for Android</a></li>
-<li><a href="~/windows/__VERSION__/Custode-__VERSION__-windows.zip" download>Custode __VERSION__ for Windows</a></li>
-<li><a href="~/linux/__VERSION__/Custode-__VERSION__-linux.zip" download>Custode __VERSION__ for Linux</a></li>
+<li><a href="~/macos/latest/Custode.dmg" download>Custode for macOS, latest version</a></li>
+<li><a href="~/android/latest/Custode.apk" download>Custode for Android, latest version</a></li>
+<li><a href="~/windows/latest/Custode.zip" download>Custode for Windows, latest version</a></li>
+<li><a href="~/linux/latest/Custode.tar.gz" download>Custode for Linux, latest version</a></li>
 </ul>
 <p class="small">Earlier versions and source code on <a href="https://github.com/camillobucciarelli/custode/releases">GitHub</a>.</p>
 </div>
