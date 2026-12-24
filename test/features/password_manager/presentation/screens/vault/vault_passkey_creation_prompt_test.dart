@@ -69,6 +69,37 @@ void main() {
     return approvals;
   }
 
+  testWidgets('a question from the browser brings the window to the front', (
+    tester,
+  ) async {
+    final calls = <String>[];
+    const channel = MethodChannel('dev.camillobucciarelli.custode/window');
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
+      call,
+    ) async {
+      calls.add(call.method);
+      return null;
+    });
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        channel,
+        null,
+      ),
+    );
+    final approvals = await pumpShell(tester);
+    expect(calls, isEmpty);
+
+    final decision = approvals.requestCreation(
+      _prompt(candidates: [_candidate()]),
+    );
+    await tester.pumpAndSettle();
+    expect(calls, ['bringToFront']);
+
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(await decision, isNull);
+  });
+
   testWidgets('one matching record → one confirmation naming it', (
     tester,
   ) async {

@@ -60,6 +60,7 @@ class _PasskeyApprovalListenerState extends State<_PasskeyApprovalListener> {
   void _onPendingChanged() {
     final prompt = _approvals?.pendingListenable.value;
     if (prompt == null || _isAsking || !mounted) return;
+    unawaited(bringAppWindowToFront());
     unawaited(_ask(prompt));
   }
 
@@ -134,6 +135,7 @@ class _PasskeyApprovalListenerState extends State<_PasskeyApprovalListener> {
   void _onPendingCreation() {
     final prompt = _approvals?.pendingCreationListenable.value;
     if (prompt == null || _isAsking || !mounted) return;
+    unawaited(bringAppWindowToFront());
     unawaited(_askCreation(prompt));
   }
 
