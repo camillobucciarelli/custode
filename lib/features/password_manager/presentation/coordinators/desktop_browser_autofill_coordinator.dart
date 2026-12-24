@@ -149,7 +149,7 @@ class DesktopBrowserAutofillCoordinator
             );
           }
           // The vault on disk now holds a passkey this session's caches do
-          // not. Until they are rebuilt, `_findPasskey` cannot see the new
+          // not. Until they are rebuilt, `_findPasskeys` cannot see the new
           // credential and the bridge may not even advertise
           // `passkeyAssertV1`, so signing in right after registering would
           // fall through to the browser. The app window republishes on the
