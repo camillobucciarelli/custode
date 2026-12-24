@@ -106,6 +106,10 @@ The `ios-app-store-publish` and `macos-app-store-publish` jobs are also
 self-hosted but do not need Flutter: they download an artifact built by an earlier
 job and upload it.
 
+### Two macOS targets
+
+`macos/Runner.xcodeproj` has two app targets with the same sources: `Runner`, and `Store` (scheme `Store`, configuration `Release-store`, `flutter build macos --flavor store`) for the Mac App Store build of officina's release pipeline. Add every Swift file, resource, build phase or build setting of the app to both. `tool/ci/build.sh`, which the gate runs, builds them and fails if their files differ.
+
 ## Coding Style & Naming Conventions
 
 `analysis_options.yaml` includes `package:flutter_lints/flutter.yaml` with no overrides. Default `dart format` (2-space indent). Files are snake_case; test files mirror the `lib/` path under `test/` with a `_test.dart` suffix.
