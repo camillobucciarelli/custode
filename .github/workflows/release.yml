@@ -734,14 +734,21 @@ jobs:
             fi
           }
           if [[ "$ONLY" == site ]]; then
-            # The pages name the version that is online, and only if its files answer.
-            base=https://custode.camillobucciarelli.dev
-            VERSION=$(curl --silent --show-error --fail --retry 3 --max-time 60 "$base/latest.json" |
+            # The pages name the version that is online, and only if its files are there. Read from the
+            # bucket itself: Cloudflare answers 403 to GitHub's runners on the public domain.
+            r2_read() { # <object key> [curl option]; the credentials go through stdin, as in r2_upload.sh
+              printf 'user = "%s:%s"\n' "$R2_ACCESS_KEY_ID" "$R2_SECRET_ACCESS_KEY" |
+                curl --config - --silent --show-error --fail --retry 3 --max-time 60 "${@:2}" \
+                  --aws-sigv4 'aws:amz:auto:s3' \
+                  -H "x-amz-content-sha256: $(printf '' | shasum -a 256 | cut -d ' ' -f 1)" \
+                  "${R2_ENDPOINT:-https://$R2_ACCOUNT_ID.r2.cloudflarestorage.com}/$R2_BUCKET/$1"
+            }
+            VERSION=$(r2_read latest.json |
               jq -er '"\(.version).\(.build)" | select(test("^[0-9]+([.][0-9]+){3}$"))')
             for key in "android/$VERSION/Custode-$VERSION.apk" "windows/$VERSION/Custode-$VERSION-windows.zip" \
               "linux/$VERSION/Custode-$VERSION-linux.zip"; do
-              curl --silent --fail --head --retry 3 --max-time 60 --output /dev/null "$base/$key" ||
-                { echo "::error::$key is not online: the website is left as it is."; exit 1; }
+              r2_read "$key" --head --output /dev/null ||
+                { echo "::error::$key is not in the bucket: the website is left as it is."; exit 1; }
             done
           else
             put password_manager-android-release.apk application/vnd.android.package-archive \
