@@ -1646,7 +1646,7 @@ Future<DesktopBrowserAutofillStoreStatus> _liveStoreStatus(
     body: const {},
     timeout: _statusBridgeTimeout,
   );
-  // Only a refused connection means the app is gone. A slow answer does not.
+  // Only a failed connection means the app is gone. A slow answer does not.
   if (call.errorCode != 'app_bridge_unavailable') return status;
   return DesktopBrowserAutofillStoreStatus(
     directoryPath: status.directoryPath,
@@ -1816,7 +1816,15 @@ Future<({Map<String, Object?>? data, String? errorCode})> _postToAppBridge({
       port: descriptor.port,
       path: path,
     );
-    final request = await client.postUrl(uri).timeout(timeout);
+    // The system accepts a loopback connection even while the app is busy, so
+    // one that does not open means that the app is gone. Windows needs this: it
+    // retries a refused connection for about two seconds before it reports it.
+    final request = await client
+        .postUrl(uri)
+        .timeout(
+          timeout,
+          onTimeout: () => throw const SocketException('connect timed out'),
+        );
     request.headers.contentType = ContentType.json;
     request.headers.set(
       HttpHeaders.authorizationHeader,
