@@ -9,6 +9,10 @@ name: Release
 # channel only changes the tag suffix and the GitHub pre-release flag. Google
 # Play goes to the track and release status set in the GOOGLE_PLAY_TRACK and
 # GOOGLE_PLAY_RELEASE_STATUS repository variables (default: internal, draft).
+#
+# `only: site` publishes the website alone, from the default branch: no build, no
+# version bump, no tag, no store. The pages name the version already online
+# (latest.json). The channel is ignored.
 on:
   workflow_dispatch:
     inputs:
@@ -17,12 +21,19 @@ on:
         type: choice
         options: [ beta, release ]
         default: beta
+      only:
+        description: 'all, or site: the website alone, without a release of the app'
+        type: choice
+        options: [ all, site ]
+        default: all
 
 permissions:
   contents: write
 
 jobs:
+  # Skipped by `only: site`, and with it every job that needs it.
   version:
+    if: inputs.only != 'site'
     runs-on: ubuntu-latest
     outputs:
       version_name: ${{ steps.bump.outputs.version_name }}
@@ -642,9 +653,15 @@ jobs:
   # exactly `/` -> static `/index.html`) set by hand in the dashboard: R2's
   # custom domain serves no directory index, so without it only /index.html
   # works. For the same reason every link inside the site names its .html file.
+  #
+  # With `only: site` the jobs before it are skipped, so it runs without them and
+  # uploads the website alone; "latest", latest.json and the builds stay as they are.
   download:
     needs: [ version, android, linux, windows ]
-    if: inputs.channel == 'release'
+    if: >-
+      !cancelled() && (inputs.only == 'site' || (inputs.channel == 'release'
+      && needs.version.result == 'success' && needs.android.result == 'success'
+      && needs.linux.result == 'success' && needs.windows.result == 'success'))
     runs-on: ubuntu-latest
     env:
       R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
@@ -652,9 +669,15 @@ jobs:
       R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
       R2_BUCKET: ${{ secrets.R2_BUCKET }}
     steps:
+      - name: The website alone goes out from the default branch only
+        if: inputs.only == 'site' && github.ref_name != github.event.repository.default_branch
+        run: |
+          echo "::error::only: site publishes from ${{ github.event.repository.default_branch }}, not from this branch."
+          exit 1
+
       - uses: actions/checkout@v7
         with:
-          ref: ${{ needs.version.outputs.tag }}
+          ref: ${{ needs.version.outputs.tag || github.sha }}
 
       # Until the bucket and its four secrets exist, the site is simply not
       # published: the builds above are already released on GitHub, so a
@@ -680,7 +703,7 @@ jobs:
           tool/release/download_check.sh build/site
 
       - name: Download the builds from the GitHub release
-        if: steps.r2.outputs.ready == 'true'
+        if: steps.r2.outputs.ready == 'true' && inputs.only != 'site'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.version.outputs.tag }}
@@ -696,6 +719,7 @@ jobs:
           # X.Y.Z.N: the "+" of X.Y.Z+N needs escaping in a URL.
           VERSION: ${{ needs.version.outputs.version_name }}.${{ needs.version.outputs.build_number }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          ONLY: ${{ inputs.only }}
         run: |
           forever='public, max-age=31536000, immutable'
           short='public, max-age=300'
@@ -709,12 +733,24 @@ jobs:
               tool/release/r2_upload.sh "build/release/$1" "$4" "$2" "$short"
             fi
           }
-          put password_manager-android-release.apk application/vnd.android.package-archive \
-            "android/$VERSION/Custode-$VERSION.apk" android/latest/Custode.apk
-          put password_manager-windows-release.zip application/zip \
-            "windows/$VERSION/Custode-$VERSION-windows.zip" windows/latest/Custode-windows.zip
-          put password_manager-linux-release.zip application/zip \
-            "linux/$VERSION/Custode-$VERSION-linux.zip" linux/latest/Custode-linux.zip
+          if [[ "$ONLY" == site ]]; then
+            # The pages name the version that is online, and only if its files answer.
+            base=https://custode.camillobucciarelli.dev
+            VERSION=$(curl --silent --show-error --fail --retry 3 --max-time 60 "$base/latest.json" |
+              jq -er '"\(.version).\(.build)" | select(test("^[0-9]+([.][0-9]+){3}$"))')
+            for key in "android/$VERSION/Custode-$VERSION.apk" "windows/$VERSION/Custode-$VERSION-windows.zip" \
+              "linux/$VERSION/Custode-$VERSION-linux.zip"; do
+              curl --silent --fail --head --retry 3 --max-time 60 --output /dev/null "$base/$key" ||
+                { echo "::error::$key is not online: the website is left as it is."; exit 1; }
+            done
+          else
+            put password_manager-android-release.apk application/vnd.android.package-archive \
+              "android/$VERSION/Custode-$VERSION.apk" android/latest/Custode.apk
+            put password_manager-windows-release.zip application/zip \
+              "windows/$VERSION/Custode-$VERSION-windows.zip" windows/latest/Custode-windows.zip
+            put password_manager-linux-release.zip application/zip \
+              "linux/$VERSION/Custode-$VERSION-linux.zip" linux/latest/Custode-linux.zip
+          fi
 
           if [[ "$latest" != true ]]; then
             echo "Dispatched from $GITHUB_REF_NAME, not $DEFAULT_BRANCH: \"latest\" and the website are left as they are."
@@ -748,6 +784,8 @@ jobs:
           # latest.json is what the app's opt-in update check reads: marketing version and build of
           # this release. It goes after the page, so it never names a build that is not uploaded yet.
           # VERSION is X.Y.Z.N: split at the last dot.
-          printf '{"version":"%s","build":%s}\n' "${VERSION%.*}" "${VERSION##*.}" > build/release/latest.json
-          tool/release/r2_upload.sh build/release/latest.json latest.json application/json "$short"
+          if [[ "$ONLY" != site ]]; then
+            printf '{"version":"%s","build":%s}\n' "${VERSION%.*}" "${VERSION##*.}" > build/release/latest.json
+            tool/release/r2_upload.sh build/release/latest.json latest.json application/json "$short"
+          fi
           echo "- Download site: https://custode.camillobucciarelli.dev/ ($VERSION)" >> "$GITHUB_STEP_SUMMARY"

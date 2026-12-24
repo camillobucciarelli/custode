@@ -10,7 +10,8 @@ python3 -m http.server 4173 --directory build/site
 ```
 
 Published by the `download` job of `.github/workflows/release.yml`, which replaces `__VERSION__` in the built
-HTML and uploads every file to the R2 bucket at its relative key.
+HTML and uploads every file to the R2 bucket at its relative key. To publish the website alone, without a release
+of the app: `gh workflow run release.yml --ref main -f only=site`.
 
 ## Rules
 
