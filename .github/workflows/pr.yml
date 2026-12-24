@@ -186,11 +186,35 @@ jobs:
         shell: bash
         run: node tool/mutation_runner.mjs --dry-run
 
+  # The files officina's release pipeline adds to the packages, and the extension
+  # zip: built here on the systems the release uses, without any secret.
+  release-hooks:
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-latest, windows-2022, macos-26 ]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version-file: .fvmrc
+          cache: true
+          pub-cache: true
+
+      - run: flutter pub get
+
+      - run: tool/ci/release_hooks_test.sh
+        shell: bash
+
   # The only check of this workflow that branch protection has to require. A
   # skipped job passes; a failed or cancelled one does not.
   pr-ok:
     if: always()
-    needs: [gate, t111-platform-artifact, extension-tests]
+    needs: [gate, t111-platform-artifact, extension-tests, release-hooks]
     timeout-minutes: 5
     runs-on: ubuntu-latest
     steps:
