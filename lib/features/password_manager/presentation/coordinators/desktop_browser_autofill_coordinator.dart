@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -22,6 +23,7 @@ class DesktopBrowserAutofillCoordinator
     this.passkeyCoordinator,
     this.passkeyApprovals,
     this.currentKeyFilePath,
+    this.refreshNativeHost,
   });
 
   final DesktopBrowserAutofillCacheStore store;
@@ -52,6 +54,11 @@ class DesktopBrowserAutofillCoordinator
   /// user has already confirmed.
   final Future<String?> Function()? currentKeyFilePath;
 
+  /// Brings the installed native host up to this app's version. It never
+  /// throws, and it runs once per app start, at the first publish.
+  final Future<bool> Function()? refreshNativeHost;
+  bool _nativeHostRefreshed = false;
+
   @override
   Future<void> publishVault({
     required String databasePath,
@@ -60,6 +67,10 @@ class DesktopBrowserAutofillCoordinator
     pendingGeneration?.clearAll();
     if (store.directory == null) {
       return;
+    }
+    if (!_nativeHostRefreshed) {
+      _nativeHostRefreshed = true;
+      if (refreshNativeHost case final refresh?) unawaited(refresh());
     }
     var metadataPublished = false;
     try {

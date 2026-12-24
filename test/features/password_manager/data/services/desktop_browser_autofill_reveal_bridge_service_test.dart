@@ -96,7 +96,7 @@ void main() {
       expect(response.statusCode, HttpStatus.ok);
       expect(response.json, {
         'ok': true,
-        'data': {'databaseId': descriptor.databaseId},
+        'data': {'databaseId': descriptor.databaseId, 'browserSeen': true},
       });
       expect(jsonEncode(response.json), isNot(contains('alice')));
       expect(jsonEncode(response.json), isNot(contains('super-secret')));

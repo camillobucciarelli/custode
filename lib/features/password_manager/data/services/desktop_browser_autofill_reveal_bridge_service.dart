@@ -211,6 +211,10 @@ class DesktopBrowserAutofillRevealBridgeService {
   int _generateWindowStartMs = 0;
   int _generateWindowCount = 0;
 
+  /// Whether a native host has reached this app since it started. Not cleared
+  /// by [stop]: it says the browser is set up, and a lock does not change that.
+  bool _browserSeen = false;
+
   Future<void> start({
     required String databasePath,
     required List<VaultEntry> entries,
@@ -367,10 +371,14 @@ class DesktopBrowserAutofillRevealBridgeService {
         return;
       }
 
+      if (request.headers.value(desktopBrowserAppProbeHeader) == null) {
+        _browserSeen = true;
+      }
+
       if (request.uri.path == '/status') {
         await _writeJson(request, HttpStatus.ok, {
           'ok': true,
-          'data': {'databaseId': _databaseId},
+          'data': {'databaseId': _databaseId, 'browserSeen': _browserSeen},
         });
         return;
       }

@@ -35,6 +35,36 @@ void main() {
     expect(slow.published, isFalse);
   });
 
+  test('the native host is refreshed once, at the first unlock', () async {
+    final directory = await Directory.systemTemp.createTemp('kv-refresh-');
+    addTearDown(() => directory.delete(recursive: true));
+    final store = DesktopBrowserAutofillCacheStore(directory: directory);
+    const mapper = DesktopBrowserAutofillMetadataMapper();
+    var refreshes = 0;
+    final coordinator = DesktopBrowserAutofillCoordinator(
+      store: store,
+      mapper: mapper,
+      revealBridge: DesktopBrowserAutofillRevealBridgeService(
+        store: store,
+        mapper: mapper,
+      ),
+      refreshNativeHost: () async {
+        refreshes++;
+        return true;
+      },
+    );
+    addTearDown(coordinator.clearCredentials);
+
+    for (var i = 0; i < 2; i++) {
+      await coordinator.publishVault(
+        databasePath: '/vault.kdbx',
+        entries: const [],
+      );
+    }
+
+    expect(refreshes, 1);
+  });
+
   test('a failing child does not keep the others from being cleared, and '
       'the failure surfaces', () async {
     final failing = _SlowPublisher()..clearFails = true;

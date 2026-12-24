@@ -7,7 +7,7 @@ PUBLISHED_EXTENSION_ID="ogjmlkogmogijgpflnjifiobdmnmommh"
 
 usage() {
   cat <<'USAGE'
-Usage: install_host_linux.sh [--browser chrome|chromium|edge] [extension-id]
+Usage: install_host_linux.sh [--browser chrome|chromium|edge|brave|vivaldi] [extension-id]
 
 Installs the Custode native messaging host manifest for the current Linux user.
 No sudo is required. Defaults: Google Chrome and the published extension ID.
@@ -34,7 +34,7 @@ EXTENSION_ID=""
 while [[ "$#" -gt 0 ]]; do
   case "$1" in
     --browser)
-      [[ "$#" -ge 2 ]] || die "--browser requires chrome, chromium or edge"
+      [[ "$#" -ge 2 ]] || die "--browser requires chrome, chromium, edge, brave or vivaldi"
       BROWSER="$2"
       shift 2
       ;;
@@ -76,8 +76,14 @@ case "${BROWSER}" in
   edge)
     DEST_DIR="${HOME}/.config/microsoft-edge/NativeMessagingHosts"
     ;;
+  brave)
+    DEST_DIR="${HOME}/.config/BraveSoftware/Brave-Browser/NativeMessagingHosts"
+    ;;
+  vivaldi)
+    DEST_DIR="${HOME}/.config/vivaldi/NativeMessagingHosts"
+    ;;
   *)
-    die "Unsupported browser '${BROWSER}'. Use chrome, chromium or edge."
+    die "Unsupported browser '${BROWSER}'. Use chrome, chromium, edge, brave or vivaldi."
     ;;
 esac
 
