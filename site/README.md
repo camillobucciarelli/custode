@@ -21,7 +21,8 @@ of the app: `gh workflow run release.yml --ref main -f only=site`.
   `"@guide:<slug>"`; `build.py` turns them into the right relative path for each page.
 - **Downloads come from this site only.** Buttons go to `download.html`, whose files are in the same bucket. A link to
   GitHub releases, anywhere, fails the check.
-- **No third-party requests**: no web fonts, scripts, images or analytics from another host. Fonts are the app's
+- **No third-party requests in the source**: no web fonts, scripts, images or analytics from another host. (Cloudflare
+  adds its own analytics script and security cookie when it serves the pages: `PRIVACY.md`, "Website", declares them.) Fonts are the app's
   own files in `assets/fonts/`, copied at build time (do not duplicate them here). Outbound `<a href>` is fine.
 - **No inline styles.** One stylesheet, `assets/site.css`, with the colours as custom properties for light and
   dark. No emoji, no exclamation marks, sentence case, verbs on buttons.
