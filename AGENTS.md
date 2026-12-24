@@ -16,6 +16,8 @@ Domain repository/port contracts define application-required behavior; data impl
 
 DI uses `get_it`, split across `lib/core/di/core_di.dart` and `lib/features/password_manager/di/*.dart`, assembled by `lib/injection_container.dart`. `data/services/vault_kdbx_service.dart` owns semantic KDBX parsing/edits. Approved raw-byte replacement, import, and sync writers remain in data services/orchestrator paths under shared `DatabasePathMutex`, backup, and safe-writer invariants; never bypass those protections or imply every vault write routes through `VaultKdbxService`.
 
+officina's release pipeline compiles with three more dart-defines, the same in every app: `APP_VERSION` (`X.Y.Z`), `APP_BUILD` (`N`) and `APP_CHANNEL` (`beta` or `release`). `lib/core/update/update_check_cubit.dart` reads them. Without them, as in a local build and in today's `release.yml`, the version is the literal there and the update check reads `latest.json`; with them it reads the `version.json` of the build's platform and channel. `.env.dart.define.example.json` lists every other key a release needs, with placeholders only: officina refuses to release if `ENV_DART_DEFINE` lacks one of them.
+
 Cloud sync supports Google Drive and Dropbox behind one port, `CloudStorageProvider`; Dropbox is specified in issue #296, on top of [Spec 010](specs/010-multi-cloud-storage/spec.md).
 
 - Remote identity is always `(providerId, remoteFileId)`. A database is linked to one provider, and its mapping names it.

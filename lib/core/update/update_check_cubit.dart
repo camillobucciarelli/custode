@@ -4,26 +4,46 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 
 import 'update_check_gateway.dart';
 
-/// Marketing version, mirrored by hand from `pubspec.yaml` `version:`.
-/// `.github/workflows/release.yml` only bumps the build number after the `+`,
-/// so this string changes only on a deliberate release bump. Kept literal so
-/// no runtime dependency (e.g. `package_info_plus`) has to be added.
-const kApplicationVersion = '1.1.0';
+/// Marketing version `X.Y.Z`. officina's release pipeline passes it as a
+/// dart-define, like [_build] and [kBetaChannel]; every other build uses the
+/// default, mirrored by hand from `pubspec.yaml` `version:` (a test compares
+/// them). No runtime dependency (e.g. `package_info_plus`) is needed.
+const kApplicationVersion = String.fromEnvironment(
+  'APP_VERSION',
+  defaultValue: '1.1.0',
+);
 
-const kDownloadPageUrl = 'https://custode.camillobucciarelli.dev/';
+/// Build number `N`; 0 when the build was not given one.
+const _build = int.fromEnvironment('APP_BUILD');
 
-final _versionPattern = RegExp(r'^\d+\.\d+\.\d+$');
+/// Which channel this build was released on: `beta`, `release`, or empty for
+/// a build that did not come from officina's release pipeline.
+const kReleaseChannel = String.fromEnvironment('APP_CHANNEL');
+const kBetaChannel = kReleaseChannel == 'beta';
 
-/// True when [remote] and [local] are both `X.Y.Z` and [remote] is newer,
-/// compared per numeric component. Anything malformed is "not newer".
+/// The running app as `X.Y.Z+N`, or `X.Y.Z` when the build has no number.
+const kRunningVersion = _build == 0
+    ? kApplicationVersion
+    : '$kApplicationVersion+$_build';
+
+const kDownloadPageUrl = kBetaChannel
+    ? 'https://custode.camillobucciarelli.dev/beta/download.html'
+    : 'https://custode.camillobucciarelli.dev/';
+
+final _versionPattern = RegExp(r'^(\d+)\.(\d+)\.(\d+)(?:\+(\d+))?$');
+
+/// True when [remote] is newer than [local], both `X.Y.Z` or `X.Y.Z+N`,
+/// compared per numeric component. `N` decides only between two builds of the
+/// same `X.Y.Z` (two betas, or a beta and its release) and only when both
+/// sides have it. Anything malformed is "not newer".
 bool isNewerVersion(String remote, String local) {
-  if (!_versionPattern.hasMatch(remote) || !_versionPattern.hasMatch(local)) {
-    return false;
-  }
-  final r = remote.split('.').map(int.parse).toList();
-  final l = local.split('.').map(int.parse).toList();
-  for (var i = 0; i < 3; i++) {
-    if (r[i] != l[i]) return r[i] > l[i];
+  final r = _versionPattern.firstMatch(remote);
+  final l = _versionPattern.firstMatch(local);
+  if (r == null || l == null) return false;
+  for (var i = 1; i <= 4; i++) {
+    final a = r.group(i), b = l.group(i);
+    if (a == null || b == null) return false;
+    if (int.parse(a) != int.parse(b)) return int.parse(a) > int.parse(b);
   }
   return false;
 }
@@ -47,14 +67,14 @@ class UpdateCheckState {
 
   final bool enabled;
 
-  /// A validated `X.Y.Z` newer than the running app, or null.
+  /// A validated `X.Y.Z` or `X.Y.Z+N` newer than the running app, or null.
   final String? availableVersion;
 
   /// True only on the emission that should raise the one-time notice.
   final bool announce;
 }
 
-/// Opt-in "new version available" check against a static `latest.json`.
+/// Opt-in "new version available" check against a static version file.
 /// No network request is ever made while the setting is off.
 class UpdateCheckCubit extends Cubit<UpdateCheckState> {
   UpdateCheckCubit(
@@ -76,9 +96,7 @@ class UpdateCheckCubit extends Cubit<UpdateCheckState> {
     return UpdateCheckState(
       enabled: enabled,
       availableVersion:
-          enabled &&
-              latest != null &&
-              isNewerVersion(latest, kApplicationVersion)
+          enabled && latest != null && isNewerVersion(latest, kRunningVersion)
           ? latest
           : null,
     );
@@ -100,8 +118,7 @@ class UpdateCheckCubit extends Cubit<UpdateCheckState> {
     if (!supported) return UpdateCheckOutcome.failed;
     emit(UpdateCheckState(enabled: _gateway.enabled, checking: true));
     final version = await _gateway.fetchLatestVersion();
-    final newer =
-        version != null && isNewerVersion(version, kApplicationVersion);
+    final newer = version != null && isNewerVersion(version, kRunningVersion);
     final outcome = version == null
         ? UpdateCheckOutcome.failed
         : newer
@@ -137,7 +154,7 @@ class UpdateCheckCubit extends Cubit<UpdateCheckState> {
     await _gateway.setLastCheckMs(nowMs);
     await _gateway.setLatestVersion(version);
     if (!_gateway.enabled) return;
-    if (!isNewerVersion(version, kApplicationVersion)) {
+    if (!isNewerVersion(version, kRunningVersion)) {
       emit(UpdateCheckState(enabled: true));
       return;
     }
