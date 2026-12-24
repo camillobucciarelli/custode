@@ -6,14 +6,20 @@ ROOT_DIR="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
 MANIFEST="${ROOT_DIR}/desktop/native_host/production/dev.camillobucciarelli.keyvault_native_host.json"
 OUTPUT_PATH="${ROOT_DIR}/dist/keyvault-chrome-support-macos.pkg"
 PACKAGE_VERSION="${NATIVE_HOST_PACKAGE_VERSION:-1.0.0}"
+PAYLOAD_DIR=""
 PACKAGE_ID="dev.camillobucciarelli.keyvault.native-host"
 
 usage() {
   cat <<'EOF'
 Usage: bash tool/package_native_host_macos.sh [--output <path>] [--version <version>]
+       bash tool/package_native_host_macos.sh --payload <dir>
        bash tool/package_native_host_macos.sh --smoke-host <path-to-keyvault_native_host>
 
 Builds, signs, notarizes, and staples the Custode Chrome native-host pkg (arm64 and x86_64).
+
+--payload leaves in <dir> what the pkg installs from /, with ad hoc signed
+hosts, and stops there: officina's release pipeline signs and packages it
+(tool/ci/release_extra.sh). No signing identity or credentials needed.
 
 --smoke-host runs only the launch smoke check against an already staged host
 (no signing identities or credentials needed).
@@ -96,6 +102,11 @@ while [[ $# -gt 0 ]]; do
       PACKAGE_VERSION="$2"
       shift 2
       ;;
+    --payload)
+      [[ $# -ge 2 ]] || fail "--payload requires a path."
+      PAYLOAD_DIR="$2"
+      shift 2
+      ;;
     --smoke-host)
       [[ $# -ge 2 ]] || fail "--smoke-host requires a path."
       smoke_host "$2"
@@ -125,33 +136,35 @@ xcrun --find stapler >/dev/null 2>&1 || fail "stapler not found; install current
 [[ -f "${MANIFEST}" ]] || fail "Production manifest not found: ${MANIFEST}"
 plutil -convert json -o /dev/null "${MANIFEST}" || fail "Production manifest is invalid JSON: ${MANIFEST}"
 
-APPLICATION_IDENTITY="${DEVELOPER_ID_APPLICATION:-}"
-INSTALLER_IDENTITY="${DEVELOPER_ID_INSTALLER:-}"
-[[ -n "${APPLICATION_IDENTITY}" ]] || fail "DEVELOPER_ID_APPLICATION is required."
-[[ -n "${INSTALLER_IDENTITY}" ]] || fail "DEVELOPER_ID_INSTALLER is required."
-[[ "${APPLICATION_IDENTITY}" == "Developer ID Application: "* ]] || \
-  fail "DEVELOPER_ID_APPLICATION must be a Developer ID Application certificate common name."
-[[ "${INSTALLER_IDENTITY}" == "Developer ID Installer: "* ]] || \
-  fail "DEVELOPER_ID_INSTALLER must be a Developer ID Installer certificate common name."
+if [[ -z "${PAYLOAD_DIR}" ]]; then
+  APPLICATION_IDENTITY="${DEVELOPER_ID_APPLICATION:-}"
+  INSTALLER_IDENTITY="${DEVELOPER_ID_INSTALLER:-}"
+  [[ -n "${APPLICATION_IDENTITY}" ]] || fail "DEVELOPER_ID_APPLICATION is required."
+  [[ -n "${INSTALLER_IDENTITY}" ]] || fail "DEVELOPER_ID_INSTALLER is required."
+  [[ "${APPLICATION_IDENTITY}" == "Developer ID Application: "* ]] || \
+    fail "DEVELOPER_ID_APPLICATION must be a Developer ID Application certificate common name."
+  [[ "${INSTALLER_IDENTITY}" == "Developer ID Installer: "* ]] || \
+    fail "DEVELOPER_ID_INSTALLER must be a Developer ID Installer certificate common name."
 
-ASC_KEY_PATH="${APP_STORE_CONNECT_API_KEY_PATH:-${ASC_API_KEY_PATH:-}}"
-ASC_KEY_ID="${APP_STORE_CONNECT_API_KEY_ID:-${ASC_API_KEY_ID:-}}"
-ASC_ISSUER_ID="${APP_STORE_CONNECT_API_ISSUER_ID:-${ASC_API_ISSUER_ID:-}}"
-[[ -n "${ASC_KEY_PATH}" ]] || fail "APP_STORE_CONNECT_API_KEY_PATH (or ASC_API_KEY_PATH) is required."
-[[ -n "${ASC_KEY_ID}" ]] || fail "APP_STORE_CONNECT_API_KEY_ID (or ASC_API_KEY_ID) is required."
-[[ -n "${ASC_ISSUER_ID}" ]] || fail "APP_STORE_CONNECT_API_ISSUER_ID (or ASC_API_ISSUER_ID) is required."
+  ASC_KEY_PATH="${APP_STORE_CONNECT_API_KEY_PATH:-${ASC_API_KEY_PATH:-}}"
+  ASC_KEY_ID="${APP_STORE_CONNECT_API_KEY_ID:-${ASC_API_KEY_ID:-}}"
+  ASC_ISSUER_ID="${APP_STORE_CONNECT_API_ISSUER_ID:-${ASC_API_ISSUER_ID:-}}"
+  [[ -n "${ASC_KEY_PATH}" ]] || fail "APP_STORE_CONNECT_API_KEY_PATH (or ASC_API_KEY_PATH) is required."
+  [[ -n "${ASC_KEY_ID}" ]] || fail "APP_STORE_CONNECT_API_KEY_ID (or ASC_API_KEY_ID) is required."
+  [[ -n "${ASC_ISSUER_ID}" ]] || fail "APP_STORE_CONNECT_API_ISSUER_ID (or ASC_API_ISSUER_ID) is required."
 
-CODE_SIGNING_IDENTITIES="$(security find-identity -v -p codesigning 2>/dev/null || true)"
-[[ "${CODE_SIGNING_IDENTITIES}" == *\"${APPLICATION_IDENTITY}\"* ]] || \
-  fail "Developer ID Application identity not found in accessible keychains: ${APPLICATION_IDENTITY}"
-INSTALLER_IDENTITIES="$(security find-identity -v -p basic 2>/dev/null || true)"
-[[ "${INSTALLER_IDENTITIES}" == *\"${INSTALLER_IDENTITY}\"* ]] || \
-  fail "Developer ID Installer identity not found in accessible keychains: ${INSTALLER_IDENTITY}"
+  CODE_SIGNING_IDENTITIES="$(security find-identity -v -p codesigning 2>/dev/null || true)"
+  [[ "${CODE_SIGNING_IDENTITIES}" == *\"${APPLICATION_IDENTITY}\"* ]] || \
+    fail "Developer ID Application identity not found in accessible keychains: ${APPLICATION_IDENTITY}"
+  INSTALLER_IDENTITIES="$(security find-identity -v -p basic 2>/dev/null || true)"
+  [[ "${INSTALLER_IDENTITIES}" == *\"${INSTALLER_IDENTITY}\"* ]] || \
+    fail "Developer ID Installer identity not found in accessible keychains: ${INSTALLER_IDENTITY}"
 
-if [[ "${ASC_KEY_PATH}" != /* ]]; then
-  ASC_KEY_PATH="${ROOT_DIR}/${ASC_KEY_PATH}"
+  if [[ "${ASC_KEY_PATH}" != /* ]]; then
+    ASC_KEY_PATH="${ROOT_DIR}/${ASC_KEY_PATH}"
+  fi
+  [[ -f "${ASC_KEY_PATH}" ]] || fail "App Store Connect API key file not found: ${ASC_KEY_PATH}"
 fi
-[[ -f "${ASC_KEY_PATH}" ]] || fail "App Store Connect API key file not found: ${ASC_KEY_PATH}"
 
 if [[ -n "${DART_BIN:-}" ]]; then
   command -v "${DART_BIN}" >/dev/null 2>&1 || fail "DART_BIN is not executable: ${DART_BIN}"
@@ -176,7 +189,7 @@ X64_HOST="${WORK_DIR}/keyvault_native_host-x64"  # compile output; staged as -x8
 X64_SDK_ARCHIVE="${WORK_DIR}/dartsdk-macos-x64-release.zip"
 X64_SDK_CHECKSUM="${X64_SDK_ARCHIVE}.sha256sum"
 X64_SDK_DIR="${WORK_DIR}/x64-sdk"
-PAYLOAD_ROOT="${WORK_DIR}/payload"
+PAYLOAD_ROOT="${PAYLOAD_DIR:-${WORK_DIR}/payload}"
 HOST_DIR="${PAYLOAD_ROOT}/Library/Application Support/KeyVault/NativeMessagingHosts"
 # One manifest per Chromium-family browser: each reads its OWN system-level
 # NativeMessagingHosts directory (Arc reads Chrome's, so it needs no entry
@@ -247,10 +260,12 @@ chmod 0755 "${HOST_PATH}"
 HOST_ENTITLEMENTS="${SCRIPT_DIR}/native_host_macos.entitlements"
 [[ -f "${HOST_ENTITLEMENTS}" ]] || fail "Host entitlements file not found: ${HOST_ENTITLEMENTS}"
 plutil -lint "${HOST_ENTITLEMENTS}" || fail "Host entitlements file is invalid: ${HOST_ENTITLEMENTS}"
+sign_args=(--timestamp --sign "${APPLICATION_IDENTITY:-}")
+[[ -z "${PAYLOAD_DIR}" ]] || sign_args=(--sign -)
 for signed_host in "${ARM64_STAGED}" "${X64_STAGED}"; do
-  codesign --force --options runtime --timestamp \
+  codesign --force --options runtime \
     --entitlements "${HOST_ENTITLEMENTS}" \
-    --sign "${APPLICATION_IDENTITY}" "${signed_host}"
+    "${sign_args[@]}" "${signed_host}"
   codesign --verify --strict --verbose=2 "${signed_host}"
 done
 for manifest_dir in "${MANIFEST_DIRS[@]}"; do
@@ -261,6 +276,11 @@ install -m 0644 "${ROOT_DIR}/LICENSE" "${HOST_DIR}/LICENSE"
 install -m 0644 "${ROOT_DIR}/LICENSE-EXCEPTIONS.txt" "${HOST_DIR}/LICENSE-EXCEPTIONS.txt"
 xattr -cr "${PAYLOAD_ROOT}"
 smoke_host "${HOST_PATH}"
+
+if [[ -n "${PAYLOAD_DIR}" ]]; then
+  printf 'Payload ready: %s\n' "${PAYLOAD_DIR}"
+  exit 0
+fi
 
 COPYFILE_DISABLE=1 pkgbuild \
   --root "${PAYLOAD_ROOT}" \

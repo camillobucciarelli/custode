@@ -460,40 +460,22 @@ for raw_platform in "${selected_platforms[@]}"; do
 
     windows)
       echo "Building Windows app..."
-      native_host_out="${ROOT_DIR}/build/native_host/windows/keyvault_native_host.exe"
-      (cd "${ROOT_DIR}" && NATIVE_HOST_OUT_PATH="${native_host_out}" ./tool/build_native_host.sh)
       (cd "${ROOT_DIR}" && flutter build windows "${build_args[@]}")
 
       windows_dir="${ROOT_DIR}/build/windows/x64/runner/Release"
       windows_bundle="${OUTPUT_DIR}/password_manager-windows-release"
       copy_if_exists "${windows_dir}" "${windows_bundle}"
-      native_host_bundle="${windows_bundle}/desktop/native_host"
-      mkdir -p "${native_host_bundle}/manifests/chrome"
-      copy_if_exists "${native_host_out}" "${native_host_bundle}/keyvault_native_host.exe"
-      copy_if_exists "${ROOT_DIR}/desktop/native_host/install_host_windows.ps1" "${native_host_bundle}/install_host_windows.ps1"
-      copy_if_exists "${ROOT_DIR}/desktop/native_host/manifests/chrome/dev.camillobucciarelli.keyvault_native_host.json" "${native_host_bundle}/manifests/chrome/dev.camillobucciarelli.keyvault_native_host.json"
+      "${ROOT_DIR}/tool/ci/release_extra.sh" windows "${windows_bundle}"
       ;;
 
     linux)
       echo "Building Linux app..."
-      native_host_out="${ROOT_DIR}/build/native_host/linux/keyvault_native_host"
-      (cd "${ROOT_DIR}" && NATIVE_HOST_OUT_PATH="${native_host_out}" ./tool/build_native_host.sh)
       (cd "${ROOT_DIR}" && flutter build linux "${build_args[@]}")
 
       linux_dir="${ROOT_DIR}/build/linux/x64/release/bundle"
       linux_bundle="${OUTPUT_DIR}/password_manager-linux-release"
       copy_if_exists "${linux_dir}" "${linux_bundle}"
-      icon_bundle="${linux_bundle}/share/icons/hicolor/512x512/apps"
-      mkdir -p "${icon_bundle}"
-      copy_if_exists \
-        "${ROOT_DIR}/linux/packaging/dev.camillobucciarelli.kdbxKeyVault.png" \
-        "${icon_bundle}/dev.camillobucciarelli.kdbxKeyVault.png"
-      native_host_bundle="${linux_bundle}/desktop/native_host"
-      mkdir -p "${native_host_bundle}/manifests/chrome"
-      copy_if_exists "${native_host_out}" "${native_host_bundle}/keyvault_native_host"
-      copy_if_exists "${ROOT_DIR}/desktop/native_host/install_host_linux.sh" "${native_host_bundle}/install_host_linux.sh"
-      copy_if_exists "${ROOT_DIR}/desktop/native_host/keyvault_native_host.sh" "${native_host_bundle}/keyvault_native_host.sh"
-      copy_if_exists "${ROOT_DIR}/desktop/native_host/manifests/chrome/dev.camillobucciarelli.keyvault_native_host.json" "${native_host_bundle}/manifests/chrome/dev.camillobucciarelli.keyvault_native_host.json"
+      "${ROOT_DIR}/tool/ci/release_extra.sh" linux "${linux_bundle}"
       zip_dir "${linux_bundle}" "${OUTPUT_DIR}/password_manager-linux-release.zip"
       ;;
 

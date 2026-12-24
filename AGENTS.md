@@ -110,7 +110,7 @@ job and upload it.
 
 ## Testing Guidelines
 
-`flutter_test`; tests live in `test/` mirroring `lib/`, plus `test/tool/native_host_test.dart` for the native host protocol. CI (`.github/workflows/pr.yml`) runs on every PR into `main` and `release/**`, and on every push to `main`. Its `gate` job calls the Gate PR shared by the Flutter apps, [`camillobucciarelli/officina`](https://github.com/camillobucciarelli/officina), pinned to a commit SHA: `dart format`, `flutter analyze --fatal-infos`, the tests on Linux and Windows, the goldens on macOS, osv-scanner, gitleaks and an unsigned build for each platform (on a PR only when native code, dependencies or CI files change; on `main` always). `t111-platform-artifact` and `extension-tests` are Custode's own jobs. `pr-ok` sums up all of them and is the one to require in branch protection. Still run `dart format .`, `flutter analyze` and `flutter test` before pushing, so a failure shows up locally first.
+`flutter_test`; tests live in `test/` mirroring `lib/`, plus `test/tool/native_host_test.dart` for the native host protocol. CI (`.github/workflows/pr.yml`) runs on every PR into `main` and `release/**`, and on every push to `main`. Its `gate` job calls the Gate PR shared by the Flutter apps, [`camillobucciarelli/officina`](https://github.com/camillobucciarelli/officina), pinned to a commit SHA: `dart format`, `flutter analyze --fatal-infos`, the tests on Linux and Windows, the goldens on macOS, osv-scanner, gitleaks and an unsigned build for each platform (on a PR only when native code, dependencies or CI files change; on `main` always). `t111-platform-artifact`, `extension-tests` and `release-hooks` are Custode's own jobs. `pr-ok` sums up all of them and is the one to require in branch protection. Still run `dart format .`, `flutter analyze` and `flutter test` before pushing, so a failure shows up locally first.
 
 The shared jobs run the tests through `tool/ci/test.sh`, which also runs the `packages/kdbx` suite, except for goldens. Every test file in `test/goldens` starts with `@Tags(['golden'])` followed by `library;`: without the tag a golden runs on Linux and Windows too, and fails there.
 
@@ -142,6 +142,10 @@ Conventional Commits (`feat:`, `fix:`, `chore:`, `docs:`, `refactor:`, `ci:`), s
 Both channels run the App Store Connect (TestFlight) and Chrome Web Store publish jobs — there is no separate staged/beta track on those stores, so a beta dispatch reaches their users too. Only the GitHub release's pre-release flag and the tag suffix differ.
 
 The `-beta` suffix lives in the tag only; `pubspec.yaml` stays numeric because `CFBundleShortVersionString` rejects pre-release suffixes. Run it with `gh workflow run release.yml -f channel=beta` (or `release`) from `main` — or from `release/X.Y.x` for a maintenance release, since the workflow bumps and tags whichever branch it is dispatched on (see **Branch model** below).
+
+### Hooks for officina's release pipeline
+
+The release will move to the pipeline shared with the other apps ([`camillobucciarelli/officina`](https://github.com/camillobucciarelli/officina)). What only Custode ships goes through two hooks, whose contract is in the officina README: `tool/ci/release_extra.sh <windows|linux|macos> <dir>` adds the native host to the Windows and Linux packages and prepares the unsigned content of `keyvault-chrome-support-macos.pkg`; `tool/ci/release_chrome.sh` leaves the extension zip in `build/chrome/`. `tool/build_prod_packages.sh` already uses the first one for Windows and Linux. `tool/ci/release_hooks_test.sh` checks both, in the `release-hooks` job of `pr.yml`. Do not add `tool/ci/release.sh`: when it exists, officina runs it instead of its own Android, iOS and macOS builds.
 
 ### Website and downloads
 
