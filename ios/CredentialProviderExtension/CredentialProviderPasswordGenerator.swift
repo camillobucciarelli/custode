@@ -1,5 +1,4 @@
 import Foundation
-import Security
 
 /// A pure-Swift password generator for the Credential Provider Extension process.
 /// Mirrors PasswordGeneratorService defaults: 16 chars, all character sets.
@@ -19,40 +18,17 @@ struct CredentialProviderPasswordGenerator {
     return generate(length: 16, sets: sets)
   }
 
+  // The standard library's default generator is cryptographically secure on
+  // Apple platforms, has no failure result to check, and picks without modulo bias.
   private func generate(length: Int, sets: [[Character]]) -> String {
     let combined = sets.flatMap { $0 }
-    var chars = [Character]()
 
-    // Guarantee one char from each set
-    for set in sets {
-      chars.append(secureChoice(from: set))
-    }
-
-    // Fill remaining positions
+    // Guarantee one char from each set, then fill the remaining positions
+    var chars = sets.map { $0.randomElement()! }
     for _ in chars.count..<length {
-      chars.append(secureChoice(from: combined))
+      chars.append(combined.randomElement()!)
     }
 
-    // Fisher-Yates shuffle
-    for i in stride(from: chars.count - 1, through: 1, by: -1) {
-      let j = secureInt(lessThan: i + 1)
-      chars.swapAt(i, j)
-    }
-
-    return String(chars)
-  }
-
-  private func secureChoice<T>(from array: [T]) -> T {
-    return array[secureInt(lessThan: array.count)]
-  }
-
-  private func secureInt(lessThan max: Int) -> Int {
-    let limit = 256 - (256 % max)
-    while true {
-      var byte: UInt8 = 0
-      SecRandomCopyBytes(kSecRandomDefault, 1, &byte)
-      let value = Int(byte)
-      if value < limit { return value % max }
-    }
+    return String(chars.shuffled())
   }
 }

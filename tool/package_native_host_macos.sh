@@ -26,7 +26,7 @@ Required environment:
   APP_STORE_CONNECT_API_ISSUER_ID (alias: ASC_API_ISSUER_ID)
 
 Optional environment:
-  DART_BIN
+  DART_BIN (default: the Dart of the Flutter pinned in .fvmrc)
   NATIVE_HOST_PACKAGE_VERSION (default: 1.0.0)
 EOF
 }
@@ -155,11 +155,12 @@ fi
 
 if [[ -n "${DART_BIN:-}" ]]; then
   command -v "${DART_BIN}" >/dev/null 2>&1 || fail "DART_BIN is not executable: ${DART_BIN}"
-elif [[ -x "${ROOT_DIR}/.fvm/flutter_sdk/bin/dart" ]]; then
-  DART_BIN="${ROOT_DIR}/.fvm/flutter_sdk/bin/dart"
 else
-  DART_BIN="$(command -v dart 2>/dev/null || true)"
-  [[ -n "${DART_BIN}" ]] || fail "dart not found; install Dart/Flutter or set DART_BIN."
+  # shellcheck source=tool/pinned_flutter.sh
+  source "${SCRIPT_DIR}/pinned_flutter.sh"
+  # The Dart next to the verified Flutter, not whichever `dart` PATH finds.
+  DART_BIN="$(dirname -- "$(command -v flutter)")/dart"
+  [[ -x "${DART_BIN}" ]] || fail "dart not found next to the pinned Flutter: ${DART_BIN}"
 fi
 
 if [[ "${OUTPUT_PATH}" != /* ]]; then

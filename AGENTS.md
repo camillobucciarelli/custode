@@ -54,7 +54,8 @@ nothing else restates the version:
   `flutter-version-file: .fvmrc` (the action parses that file's `flutter` key
   directly). Do **not** add a `flutter-version:` next to it — the action refuses
   both at once, and a second copy of the version is how local and CI drift apart.
-- `tool/build_prod_packages.sh` reads it too, prepends a matching fvm SDK to
+- `tool/pinned_flutter.sh`, sourced by `tool/build_prod_packages.sh` and
+  `tool/package_native_host_macos.sh`, reads it too, prepends a matching fvm SDK to
   `PATH` when it finds one, and then **fails the build** if the resolved
   `flutter --version` is not the pinned one.
 
