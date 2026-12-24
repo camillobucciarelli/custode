@@ -125,6 +125,13 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # Both builds of the website: today's release.yml and officina's pipeline.
+      - name: Website checks
+        run: |
+          command -v xmllint || { sudo apt-get update && sudo apt-get install -y libxml2-utils; }
+          tool/release/download_check.sh
+          tool/release/download_check.sh --release
+
       # Pinned, not `latest`: Node 24 is the current Active LTS (maintained to
       # 2026-04) and matches the local dev version, so CI and local runs of the
       # built-in runner agree. Node 20 is already EOL. `node --test` needs >= 18.
@@ -186,24 +193,11 @@ jobs:
         shell: bash
         run: node tool/mutation_runner.mjs --dry-run
 
-  # Both builds of the website: today's release.yml and officina's pipeline.
-  site:
-    timeout-minutes: 5
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-
-      - run: command -v xmllint || { sudo apt-get update && sudo apt-get install -y libxml2-utils; }
-
-      - run: tool/release/download_check.sh
-
-      - run: tool/release/download_check.sh --release
-
   # The only check of this workflow that branch protection has to require. A
   # skipped job passes; a failed or cancelled one does not.
   pr-ok:
     if: always()
-    needs: [gate, t111-platform-artifact, extension-tests, site]
+    needs: [gate, t111-platform-artifact, extension-tests]
     timeout-minutes: 5
     runs-on: ubuntu-latest
     steps:
