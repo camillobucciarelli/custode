@@ -100,13 +100,28 @@ End-user setup:
 
 1. Install the extension from Chrome Web Store.
 2. Open **Desktop browser extension** in Custode.
-3. On Windows/Linux click **Configure Chrome**. Custode installs the bundled
-   standalone native host for the current user; no terminal, repository, Dart,
+3. On Windows/Linux click **Collega i browser**. Custode installs the bundled
+   standalone native host for the current user and registers it for every
+   supported browser: Chrome and Edge on Windows (Brave and Vivaldi read Chrome's
+   registry key), Chrome plus each of Chromium, Edge, Brave and Vivaldi whose
+   config directory exists on Linux; no terminal, repository, Dart,
    or administrator access is required.
 4. On macOS download and run the signed **Custode Chrome Support** companion
    package. A companion is required because the Mac App Store app sandbox cannot
    write Chrome's system Native Messaging directory.
-5. Restart Chrome, unlock the vault, and open the extension popup.
+5. Restart the browser, unlock the vault, and open any site. The setup screen
+   completes by itself.
+
+How the setup screen knows: `hello` and `status` ping the app's `/status` over
+the loopback bridge, and the app remembers for the rest of its run that a browser
+called. The app's own probe sends `x-custode-app-probe`, so it does not count. A
+refused ping also means the app is gone, so the host stops reporting a crashed app
+as open. A host from before this change does not ping: with an old macOS package
+the step completes at the first fill instead.
+
+The installers copy the host out of the app folder. On Windows/Linux, the app
+replaces an existing copy with the bundled one after an update; it never installs
+one the user did not ask for.
 
 Store permission justifications:
 
@@ -173,10 +188,12 @@ Chromium:
 ./desktop/native_host/install_host_linux.sh --browser chromium <EXTENSION_ID>
 ```
 
-Edge:
+Edge, Brave or Vivaldi:
 
 ```bash
 ./desktop/native_host/install_host_linux.sh --browser edge <EXTENSION_ID>
+./desktop/native_host/install_host_linux.sh --browser brave <EXTENSION_ID>
+./desktop/native_host/install_host_linux.sh --browser vivaldi <EXTENSION_ID>
 ```
 
 ### Windows

@@ -96,7 +96,7 @@ void main() {
       expect(response.statusCode, HttpStatus.ok);
       expect(response.json, {
         'ok': true,
-        'data': {'databaseId': descriptor.databaseId},
+        'data': {'databaseId': descriptor.databaseId, 'browserSeen': true},
       });
       expect(jsonEncode(response.json), isNot(contains('alice')));
       expect(jsonEncode(response.json), isNot(contains('super-secret')));
@@ -1145,6 +1145,7 @@ void main() {
     startWithPasskey({
       bool approve = true,
       bool withConfirm = true,
+      int choice = 0,
       List<VaultEntry>? entries,
     }) async {
       final directory = await Directory.systemTemp.createTemp('kv-passkey-');
@@ -1156,7 +1157,7 @@ void main() {
         confirmPasskeyAssertion: withConfirm
             ? (prompt) async {
                 prompts.add(prompt);
-                return approve;
+                return approve ? choice : null;
               }
             : null,
       );
@@ -1228,7 +1229,75 @@ void main() {
       expect(prompts, hasLength(1));
       expect(prompts.single.relyingPartyId, 'example.com');
       expect(prompts.single.origin, 'https://example.com');
-      expect(prompts.single.username, 'ada');
+      expect(prompts.single.accounts.single.username, 'ada');
+    });
+
+    List<VaultEntry> twoAccounts() => [
+      _entry(
+        id: 'entry-1',
+        username: 'alice',
+        password: '',
+        url: 'https://example.com/login',
+        passkeys: [_passkey()],
+      ),
+      _entry(
+        id: 'entry-2',
+        username: 'bob',
+        password: '',
+        url: 'https://example.com/login',
+        passkeys: [
+          _passkey(username: '', credentialId: const [6, 7, 8]),
+          _passkey(relyingPartyId: 'other.example', username: 'elsewhere'),
+        ],
+      ),
+    ];
+
+    test('several passkeys → the one the user chose signs', () async {
+      final (:descriptor, :prompts) = await startWithPasskey(
+        entries: twoAccounts(),
+        choice: 1,
+      );
+
+      final response = await _postBridge(
+        descriptor: descriptor,
+        path: '/passkey-assert',
+        body: body(descriptor),
+      );
+
+      // Another site's passkey is not among the choices, and an account with
+      // no name of its own borrows the record's.
+      expect(
+        [for (final account in prompts.single.accounts) account.username],
+        ['ada', 'bob'],
+      );
+      expect((response.json['data']! as Map)['credentialId'], 'BgcI');
+    });
+
+    test('allowCredentials narrows the choice', () async {
+      final (:descriptor, :prompts) = await startWithPasskey(
+        entries: twoAccounts(),
+      );
+
+      final response = await _postBridge(
+        descriptor: descriptor,
+        path: '/passkey-assert',
+        body: body(descriptor, allowCredentials: ['BgcI']),
+      );
+
+      expect(prompts.single.accounts.single.username, 'bob');
+      expect((response.json['data']! as Map)['credentialId'], 'BgcI');
+    });
+
+    test('a choice outside the list signs nothing', () async {
+      final (:descriptor, prompts: _) = await startWithPasskey(choice: 1);
+
+      final response = await _postBridge(
+        descriptor: descriptor,
+        path: '/passkey-assert',
+        body: body(descriptor),
+      );
+
+      expect((response.json['data']! as Map)['reason'], 'declined');
     });
 
     test('a declined prompt signs nothing', () async {

@@ -158,7 +158,8 @@ class _VaultSettingsDestinationState extends State<_VaultSettingsDestination>
       } else if (BrowserSetupScreen.shouldShow) {
         final bridge = await BrowserSetupService().checkBridgeConnection();
         label = switch (bridge) {
-          BridgeCheckResult.connected => 'Browser extension connected',
+          BridgeCheckResult.browserConnected => 'Browser extension connected',
+          BridgeCheckResult.connected => 'Ready, no browser connected yet',
           BridgeCheckResult.noConfig => 'Browser extension not set up',
           BridgeCheckResult.notRunning ||
           BridgeCheckResult.v2AppBridgeUnavailable =>

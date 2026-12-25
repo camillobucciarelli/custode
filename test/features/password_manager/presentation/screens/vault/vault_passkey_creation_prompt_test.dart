@@ -1,5 +1,5 @@
-// spec 023 T707 — the in-app confirmation for `navigator.credentials.create`,
-// driven through the real approval service and the vault shell.
+// spec 023 T707 — the in-app confirmations for `navigator.credentials.create`
+// and, at the end, for a sign-in with more than one passkey, driven through the real approval service and the vault shell.
 //
 // The flow's contract is that nothing is written until the user says yes, and
 // that the yes is specific: which record, and whether an existing passkey may
@@ -68,6 +68,37 @@ void main() {
     await tester.pumpAndSettle();
     return approvals;
   }
+
+  testWidgets('a question from the browser brings the window to the front', (
+    tester,
+  ) async {
+    final calls = <String>[];
+    const channel = MethodChannel('dev.camillobucciarelli.custode/window');
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
+      call,
+    ) async {
+      calls.add(call.method);
+      return null;
+    });
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        channel,
+        null,
+      ),
+    );
+    final approvals = await pumpShell(tester);
+    expect(calls, isEmpty);
+
+    final decision = approvals.requestCreation(
+      _prompt(candidates: [_candidate()]),
+    );
+    await tester.pumpAndSettle();
+    expect(calls, ['bringToFront']);
+
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(await decision, isNull);
+  });
 
   testWidgets('one matching record → one confirmation naming it', (
     tester,
@@ -216,5 +247,65 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(await decision, isNull);
+  });
+
+  group('a sign-in when the site has several passkeys', () {
+    const prompt = PasskeyAssertionPrompt(
+      relyingPartyId: 'webauthn.io',
+      origin: 'https://webauthn.io',
+      accounts: [
+        PasskeyAssertionAccount(entryTitle: 'Work', username: 'ada@work'),
+        PasskeyAssertionAccount(entryTitle: 'Personal', username: 'ada@home'),
+      ],
+    );
+
+    testWidgets('the chosen account is the answer', (tester) async {
+      final approvals = await pumpShell(tester);
+      final answer = approvals.request(prompt);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Sign in to webauthn.io?'), findsOneWidget);
+      expect(find.text('ada@work'), findsOneWidget);
+      await tester.tap(find.text('ada@home'));
+      await tester.pumpAndSettle();
+
+      expect(await answer, 1);
+    });
+
+    testWidgets('cancelling declines', (tester) async {
+      final approvals = await pumpShell(tester);
+      final answer = approvals.request(prompt);
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+
+      expect(await answer, isNull);
+    });
+
+    testWidgets('a request that ended takes its chooser away', (tester) async {
+      final approvals = await pumpShell(tester);
+      final signIn = approvals.request(prompt);
+      await tester.pumpAndSettle();
+      approvals.declineAll();
+      await tester.pumpAndSettle();
+      expect(await signIn, isNull);
+      expect(find.text('Sign in to webauthn.io?'), findsNothing);
+
+      final creation = approvals.requestCreation(
+        _prompt(
+          candidates: [
+            _candidate(),
+            _candidate(entryId: 'e-2'),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Create a passkey for webauthn.io?'), findsOneWidget);
+      approvals.declineAll();
+      await tester.pumpAndSettle();
+      expect(await creation, isNull);
+      expect(find.text('Create a passkey for webauthn.io?'), findsNothing);
+    });
   });
 }

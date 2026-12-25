@@ -807,9 +807,13 @@ const _baseline = <String, List<String>>{
   // 2026-08-31: removeStaleUserManifest deletes ONE non-database file — a
   // stale per-user Chrome NativeMessagingHosts manifest that shadows the
   // production registration. No vault bytes are ever touched.
+  // 2026-12-24: refreshInstalledNativeHost copies the bundled browser host next
+  // to the installed one and renames it over. Both paths are fixed, not vaults.
   'lib/features/password_manager/data/services/'
       'browser_setup_service.dart': [
+    'copy',
     'delete',
+    'rename',
   ],
   'lib/features/password_manager/data/services/'
       'desktop_browser_autofill_cache.dart': [

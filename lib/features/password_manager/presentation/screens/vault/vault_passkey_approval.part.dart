@@ -60,6 +60,7 @@ class _PasskeyApprovalListenerState extends State<_PasskeyApprovalListener> {
   void _onPendingChanged() {
     final prompt = _approvals?.pendingListenable.value;
     if (prompt == null || _isAsking || !mounted) return;
+    unawaited(bringAppWindowToFront());
     unawaited(_ask(prompt));
   }
 
@@ -91,12 +92,24 @@ class _PasskeyApprovalListenerState extends State<_PasskeyApprovalListener> {
     _isAsking = true;
     final stale = _staleWhenNotPending(_approvals!.pendingListenable, prompt);
     try {
-      final account = prompt.username.trim().isEmpty
+      if (prompt.accounts.length > 1) {
+        // Choosing a row is the approval: it names the account and it is the
+        // only way forward, so a second question would add nothing.
+        final chosen = await _showAssertionAccountSheet(
+          context,
+          prompt,
+          stale: stale,
+        );
+        _approvals?.resolve(chosen);
+        return;
+      }
+      final only = prompt.accounts.single;
+      final account = only.username.trim().isEmpty
           ? 'the account with no username'
-          : '“${prompt.username.trim()}”';
-      final record = prompt.entryTitle.trim().isEmpty
+          : '“${only.username.trim()}”';
+      final record = only.entryTitle.trim().isEmpty
           ? 'a record in this vault'
-          : '“${prompt.entryTitle.trim()}”';
+          : '“${only.entryTitle.trim()}”';
       final approved = await showKvConfirmDialog(
         context,
         title: 'Sign in to ${prompt.relyingPartyId}?',
@@ -109,7 +122,7 @@ class _PasskeyApprovalListenerState extends State<_PasskeyApprovalListener> {
         confirmLabel: 'Sign in',
         closeWhen: stale,
       );
-      _approvals?.resolve(approved: approved == true);
+      _approvals?.resolve(approved == true ? 0 : null);
     } finally {
       _detachStale?.call();
       _detachStale = null;
@@ -134,6 +147,7 @@ class _PasskeyApprovalListenerState extends State<_PasskeyApprovalListener> {
   void _onPendingCreation() {
     final prompt = _approvals?.pendingCreationListenable.value;
     if (prompt == null || _isAsking || !mounted) return;
+    unawaited(bringAppWindowToFront());
     unawaited(_askCreation(prompt));
   }
 
@@ -233,7 +247,7 @@ class _PasskeyApprovalListenerState extends State<_PasskeyApprovalListener> {
       );
       return confirmed == true ? only : null;
     }
-    return _showCreationTargetSheet(context, prompt);
+    return _showCreationTargetSheet(context, prompt, stale: stale);
   }
 
   @override
@@ -248,49 +262,121 @@ class _PasskeyApprovalListenerState extends State<_PasskeyApprovalListener> {
 /// choice that leads to a replacement.
 Future<PasskeyCreationCandidate?> _showCreationTargetSheet(
   BuildContext context,
-  PasskeyCreationPrompt prompt,
-) {
+  PasskeyCreationPrompt prompt, {
+  required ValueListenable<bool> stale,
+}) {
   return KvBottomSheet.show<PasskeyCreationCandidate>(
     context: context,
     builder: (sheetContext) {
       final colors = Theme.of(sheetContext).extension<CustodeColors>()!;
-      return Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Text(
-            'Create a passkey for ${prompt.relyingPartyId}?',
-            style: AppTextStyles.screenTitle.copyWith(
-              color: colors.textPrimary,
-            ),
+      return KvClosableDialog(
+        closeWhen: stale,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 18, 20, 26),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                'Create a passkey for ${prompt.relyingPartyId}?',
+                style: AppTextStyles.screenTitle.copyWith(
+                  color: colors.textPrimary,
+                ),
+              ),
+              const SizedBox(height: AppSpacing.s1),
+              Text(
+                '${prompt.origin} is asking to create a passkey. Choose the record '
+                'it should be saved on.',
+                style: AppTextStyles.secondary.copyWith(
+                  color: colors.textSecondary,
+                ),
+              ),
+              const SizedBox(height: AppSpacing.s2),
+              for (final candidate in prompt.candidateEntries) ...[
+                KvListRow(
+                  title: candidate.title.isEmpty
+                      ? '(Untitled)'
+                      : candidate.title,
+                  subtitle: [
+                    if (candidate.username.isNotEmpty) candidate.username,
+                    if (candidate.holdsPasskeyForThisSite)
+                      'already has a passkey for this site',
+                  ].join(' · '),
+                  onTap: () => Navigator.of(sheetContext).pop(candidate),
+                ),
+                const SizedBox(height: AppSpacing.s1),
+              ],
+              const SizedBox(height: AppSpacing.s1),
+              Text(
+                _kPasskeySecurityNote,
+                style: AppTextStyles.meta.copyWith(color: colors.textSecondary),
+              ),
+            ],
           ),
-          const SizedBox(height: AppSpacing.s1),
-          Text(
-            '${prompt.origin} is asking to create a passkey. Choose the record '
-            'it should be saved on.',
-            style: AppTextStyles.secondary.copyWith(
-              color: colors.textSecondary,
-            ),
+        ),
+      );
+    },
+  );
+}
+
+/// spec 023 FR-015 — which of several passkeys for the site signs in.
+///
+/// Resolves the index of the chosen account, or null when the user cancels or
+/// the request behind the question ends.
+Future<int?> _showAssertionAccountSheet(
+  BuildContext context,
+  PasskeyAssertionPrompt prompt, {
+  required ValueListenable<bool> stale,
+}) {
+  return KvBottomSheet.show<int>(
+    context: context,
+    builder: (sheetContext) {
+      final colors = Theme.of(sheetContext).extension<CustodeColors>()!;
+      return KvClosableDialog(
+        closeWhen: stale,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 18, 20, 26),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                'Sign in to ${prompt.relyingPartyId}?',
+                style: AppTextStyles.screenTitle.copyWith(
+                  color: colors.textPrimary,
+                ),
+              ),
+              const SizedBox(height: AppSpacing.s1),
+              Text(
+                '${prompt.origin} is asking to sign in with a passkey. Choose '
+                'the account: Custode signs in with it straight away.',
+                style: AppTextStyles.secondary.copyWith(
+                  color: colors.textSecondary,
+                ),
+              ),
+              const SizedBox(height: AppSpacing.s2),
+              for (final (index, account) in prompt.accounts.indexed) ...[
+                KvListRow(
+                  title: account.username.trim().isEmpty
+                      ? 'No username'
+                      : account.username.trim(),
+                  subtitle: account.entryTitle.trim().isEmpty
+                      ? '(Untitled)'
+                      : account.entryTitle.trim(),
+                  onTap: () => Navigator.of(sheetContext).pop(index),
+                ),
+                const SizedBox(height: AppSpacing.s1),
+              ],
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton(
+                  onPressed: () => Navigator.of(sheetContext).pop(),
+                  child: const Text('Cancel'),
+                ),
+              ),
+            ],
           ),
-          const SizedBox(height: AppSpacing.s2),
-          for (final candidate in prompt.candidateEntries) ...[
-            KvListRow(
-              title: candidate.title.isEmpty ? '(Untitled)' : candidate.title,
-              subtitle: [
-                if (candidate.username.isNotEmpty) candidate.username,
-                if (candidate.holdsPasskeyForThisSite)
-                  'already has a passkey for this site',
-              ].join(' · '),
-              onTap: () => Navigator.of(sheetContext).pop(candidate),
-            ),
-            const SizedBox(height: AppSpacing.s1),
-          ],
-          const SizedBox(height: AppSpacing.s1),
-          Text(
-            _kPasskeySecurityNote,
-            style: AppTextStyles.meta.copyWith(color: colors.textSecondary),
-          ),
-        ],
+        ),
       );
     },
   );
