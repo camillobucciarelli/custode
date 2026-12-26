@@ -1,6 +1,8 @@
 @Tags(['golden'])
 library;
 
+import 'dart:io';
+
 // spec-006 T16: goldens for screens 6 (iOS autofill enablement), 7 (Link
 // AutoFill credential sheet), 8 (Browser setup, 3 steps) and 9
 // (Host-not-found diagnostic).
@@ -148,6 +150,15 @@ class _FakeBrowserSetupService extends BrowserSetupService {
   Future<BridgeCheckResult> checkBridgeConnection() async {
     return BridgeCheckResult.notRunning;
   }
+
+  // Neither may depend on what the machine that renders the image has.
+  @override
+  Future<bool> isNativeHostRegistered() async => false;
+
+  @override
+  Future<List<File>> staleUserManifests({
+    String extensionId = BrowserSetupService.chromeExtensionId,
+  }) async => const [];
 }
 
 class _OneEntryVaultKdbxService implements VaultKdbxService {

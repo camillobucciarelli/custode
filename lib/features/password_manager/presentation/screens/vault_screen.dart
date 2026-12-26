@@ -20,6 +20,7 @@ import 'package:camera/camera.dart'
 import 'package:path/path.dart' as path;
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../../../../core/utils/desktop_window.dart';
 import '../../../../../core/navigation/app_navigation.dart';
 import '../../../../../core/responsive/breakpoints.dart';
 import '../../../../../core/theme/app_backgrounds.dart';

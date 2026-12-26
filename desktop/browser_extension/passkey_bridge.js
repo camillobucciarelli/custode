@@ -47,6 +47,14 @@
     const requestId = data.requestId;
     if (typeof requestId !== "number") return;
 
+    // A registration always follows something the user did on the page, and it
+    // brings the Custode window to the front. A page nobody has touched yet
+    // does not get to do that.
+    if (isCreate && navigator.userActivation?.hasBeenActive === false) {
+      refuse(requestId, resultKind);
+      return;
+    }
+
     const rpId = boundedString(data.rpId, MAX_RP_ID);
     const challenge = boundedString(data.challenge, MAX_CHALLENGE);
     if (!rpId || !challenge) {

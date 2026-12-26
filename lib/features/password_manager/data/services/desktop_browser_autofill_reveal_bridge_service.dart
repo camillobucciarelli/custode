@@ -24,19 +24,31 @@ class PasskeyAssertionPrompt {
   const PasskeyAssertionPrompt({
     required this.relyingPartyId,
     required this.origin,
-    required this.entryTitle,
-    required this.username,
+    required this.accounts,
   });
 
   final String relyingPartyId;
   final String origin;
-  final String entryTitle;
-  final String username;
+
+  /// Every passkey the page may use, never empty. The answer is an index into
+  /// this list.
+  final List<PasskeyAssertionAccount> accounts;
 
   @override
   String toString() =>
       'PasskeyAssertionPrompt(relyingPartyId: $relyingPartyId, '
-      'origin: $origin, entryTitle: $entryTitle)';
+      'origin: $origin, accounts: ${accounts.length})';
+}
+
+/// One passkey of a [PasskeyAssertionPrompt], as the user tells it apart.
+class PasskeyAssertionAccount {
+  const PasskeyAssertionAccount({
+    required this.entryTitle,
+    required this.username,
+  });
+
+  final String entryTitle;
+  final String username;
 }
 
 /// spec 023 US3 — what the vault write answered: the public half to report to
@@ -150,7 +162,9 @@ class DesktopBrowserAutofillRevealBridgeService {
   /// declines everything and the capability is never advertised: the same
   /// fail-closed shape as `generatePendingEntryV1` (009 / B007). A signature
   /// nobody approved is a signature nobody asked for.
-  Future<bool> Function(PasskeyAssertionPrompt prompt)? confirmPasskeyAssertion;
+  ///
+  /// Answers the index of the chosen account, or null for a decline.
+  Future<int?> Function(PasskeyAssertionPrompt prompt)? confirmPasskeyAssertion;
 
   /// spec 023 US3 — asks the user where a newly created passkey should go, and
   /// whether to replace one that is already there.
@@ -210,6 +224,10 @@ class DesktopBrowserAutofillRevealBridgeService {
 
   int _generateWindowStartMs = 0;
   int _generateWindowCount = 0;
+
+  /// Whether a native host has reached this app since it started. Not cleared
+  /// by [stop]: it says the browser is set up, and a lock does not change that.
+  bool _browserSeen = false;
 
   Future<void> start({
     required String databasePath,
@@ -367,10 +385,14 @@ class DesktopBrowserAutofillRevealBridgeService {
         return;
       }
 
+      if (request.headers.value(desktopBrowserAppProbeHeader) == null) {
+        _browserSeen = true;
+      }
+
       if (request.uri.path == '/status') {
         await _writeJson(request, HttpStatus.ok, {
           'ok': true,
-          'data': {'databaseId': _databaseId},
+          'data': {'databaseId': _databaseId, 'browserSeen': _browserSeen},
         });
         return;
       }
@@ -610,30 +632,37 @@ class DesktopBrowserAutofillRevealBridgeService {
       maxLength: 512,
     );
 
-    final match = _findPasskey(rpId: rpId, allowCredentials: allowCredentials);
-    if (match == null) {
+    final matches = _findPasskeys(
+      rpId: rpId,
+      allowCredentials: allowCredentials,
+    );
+    if (matches.isEmpty) {
       await _writePasskeyRefusal(request, 'no_credential');
       return;
     }
-    final (credential, passkey) = match;
-
     // FR-015: the user authorises this signature, every time, in the app —
     // the page asked, the app asks back. Awaited outside every lookup so a
     // vault switch during the prompt is caught by the binding check below.
-    final approved = await confirm(
+    final chosen = await confirm(
       PasskeyAssertionPrompt(
         relyingPartyId: rpId,
         origin: origin,
-        entryTitle: credential.title,
-        username: passkey.username.trim().isEmpty
-            ? credential.username
-            : passkey.username,
+        accounts: [
+          for (final (credential, passkey) in matches)
+            PasskeyAssertionAccount(
+              entryTitle: credential.title,
+              username: passkey.username.trim().isEmpty
+                  ? credential.username
+                  : passkey.username,
+            ),
+        ],
       ),
     );
-    if (!approved) {
+    if (chosen == null || chosen < 0 || chosen >= matches.length) {
       await _writePasskeyRefusal(request, 'declined');
       return;
     }
+    final (_, passkey) = matches[chosen];
 
     // SR-4, as the overlay reveal does it: a lock, a vault switch or a
     // republish that landed while the prompt was open invalidates this
@@ -813,14 +842,15 @@ class DesktopBrowserAutofillRevealBridgeService {
     return candidates;
   }
 
-  /// The first usable passkey for [rpId] that [allowCredentials] permits.
+  /// Every usable passkey for [rpId] that [allowCredentials] permits.
   ///
   /// An empty `allowCredentials` means "any credential for this site", which
   /// is what a discoverable-credential sign-in sends.
-  (_DesktopBrowserRevealCredential, VaultPasskey)? _findPasskey({
+  List<(_DesktopBrowserRevealCredential, VaultPasskey)> _findPasskeys({
     required String rpId,
     required List<String> allowCredentials,
   }) {
+    final matches = <(_DesktopBrowserRevealCredential, VaultPasskey)>[];
     for (final credential in _credentials.values) {
       for (final passkey in credential.passkeys) {
         if (passkey.relyingPartyId.toLowerCase() != rpId) continue;
@@ -830,10 +860,10 @@ class DesktopBrowserAutofillRevealBridgeService {
             )) {
           continue;
         }
-        return (credential, passkey);
+        matches.add((credential, passkey));
       }
     }
-    return null;
+    return matches;
   }
 
   Future<void> _writePasskeyRefusal(HttpRequest request, String reason) =>

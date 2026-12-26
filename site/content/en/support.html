@@ -1,0 +1,24 @@
+<p class="lead">Answers to frequent questions, and where to ask for help. For step-by-step instructions, read the <a href="@/guides/index.html">guides</a>.</p>
+
+<h2 id="faq">Frequent questions</h2>
+<dl class="faq">
+<div><dt>I forgot the master password. Can I get it back?</dt><dd>No. Custode has no account and nobody else has your password. If biometric unlock is still on, open the vault with it and copy your data by hand into a new vault. <a href="@guide:unlock-biometrics-key-file">How unlocking works</a>.</dd></div>
+<div><dt>Autofill offers nothing.</dt><dd>Open Custode and unlock the vault: a locked vault offers no entries. Then check that autofill is on, on <a href="@guide:autofill-apple">iPhone, iPad and Mac</a> or on <a href="@guide:autofill-android">Android</a>.</dd></div>
+<div><dt>The browser extension does not connect.</dt><dd>The Custode desktop app must be open, with the vault unlocked. If it is, follow the checks in <a href="@guide:autofill-chrome-edge">Autofill in Chrome and Edge</a>.</dd></div>
+<div><dt>Can I open the vault with another app?</dt><dd>Yes. The vault is a normal <code>.kdbx</code> file, which KeePass and compatible apps can open.</dd></div>
+<div><dt>How do I move the vault to a new device?</dt><dd>Turn on <a href="@guide:google-drive-sync">sync</a> on both devices, or <a href="@guide:backup-vault">export a copy</a> of the vault and open it on the new one. If you use a key file, take that too.</dd></div>
+<div><dt>Custode says that both versions changed.</dt><dd>Two devices changed the same vault before a sync. Custode asks you which version to keep. <a href="@guide:resolve-sync-conflict">Resolve a conflict</a>.</dd></div>
+<div><dt>Does Custode send my data to anyone?</dt><dd>No. If you turn on sync, it uploads only the encrypted file, to your own Google Drive or Dropbox. Read the <a href="@/privacy.html">privacy policy</a>.</dd></div>
+</dl>
+
+<h2 id="help">Get help</h2>
+<p>If the guides do not answer your question, or something does not work, open an issue on GitHub. Write which device you use and which version of Custode: you find it in <span class="chip">Settings</span>, under <span class="chip">About</span>.</p>
+<a class="btn btn-outline" href="https://github.com/camillobucciarelli/custode/issues">Open an issue</a>
+<p>If you do not use GitHub, write to <a href="mailto:@contact">@contact</a>.</p>
+<div class="callout callout-warn">
+<p><strong>Issues are public.</strong> Never include passwords, key files or your vault, in an issue or in an email.</p>
+</div>
+<p>If you found a security problem, do not open an issue: <a href="https://github.com/camillobucciarelli/custode/security/advisories/new">report it privately</a>.</p>
+
+<h2 id="donate">Support the project</h2>
+<p>Custode is free and open source: the <a href="https://github.com/camillobucciarelli/custode">source code</a> is on GitHub. If it is useful to you, you can <a href="https://buymeacoffee.com/camillobucciarelli">buy me a coffee</a>.</p>

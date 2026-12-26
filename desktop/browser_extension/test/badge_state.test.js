@@ -79,8 +79,9 @@ function decodeHexRuns(text) {
  * @param {object} options
  * @param {Array<{id:number}>} options.tabs   Open tabs.
  * @param {object} options.status             Native `status` response payload.
+ * @param {number[]} options.timers           Collects every timeout requested.
  */
-function bootWorker({ tabs = [{ id: 1 }], status = null } = {}) {
+function bootWorker({ tabs = [{ id: 1 }], status = null, timers = [] } = {}) {
   const browser = new FakeBrowser({ tabs });
   const noopEvent = () => ({ addListener() {} });
 
@@ -153,7 +154,10 @@ function bootWorker({ tabs = [{ id: 1 }], status = null } = {}) {
     chrome,
     crypto: require("node:crypto").webcrypto,
     console: recordingConsole,
-    setTimeout,
+    setTimeout: (callback, delay) => {
+      timers.push(delay);
+      return setTimeout(callback, delay);
+    },
     clearTimeout,
     URL,
     TextEncoder,
@@ -528,4 +532,24 @@ test("007 SIGNAL-AT-THE-BOUNDARY: a pathological message cannot flood the log", 
   const [reported] = reportedErrors(consoleCalls);
   assert.ok(reported.length < 300, `unbounded report: ${reported.length} chars`);
   assert.match(reported, /overflow/);
+});
+
+// ---------------------------------------------------------------------------
+// Native budgets. The app's prompt stays open for 80 s and the native host
+// waits 90 s, so the worker must outlast both for every call that prompts.
+// ---------------------------------------------------------------------------
+
+test("023: both passkey calls outlast the app's prompt, other calls stay short", async () => {
+  const timers = [];
+  const { worker } = bootWorker({ status: HOST_UNLOCKED, timers });
+
+  for (const [type, expected] of [
+    ["passkeyAssert", 95000],
+    ["passkeyCreate", 95000],
+    ["status", 3000],
+  ]) {
+    timers.length = 0;
+    await worker.sendNativeV2(type);
+    assert.deepEqual(timers, [expected], type);
+  }
 });
