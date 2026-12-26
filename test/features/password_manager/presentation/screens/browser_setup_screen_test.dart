@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -8,26 +9,10 @@ import 'package:password_manager/features/password_manager/presentation/screens/
 
 void main() {
   group('BrowserSetupScreen', () {
-    test('does not complete setup from app bridge alone', () {
-      final status = browserSetupInitialStatusForBridge(
-        BridgeCheckResult.connected,
-      );
-
-      expect(status.appBridgeConnected, isTrue);
-      expect(status.extensionStepCompleted, isFalse);
-      expect(status.nativeHostStepCompleted, isFalse);
-      expect(status.connectionStepCompleted, isFalse);
-      expect(status.allConfigured, isFalse);
-    });
-
-    testWidgets('shows Chrome-only setup and configures without step 1', (
-      tester,
+    Future<void> pumpScreen(
+      WidgetTester tester,
+      _FakeBrowserSetupService service,
     ) async {
-      final installResult = Completer<NativeHostInstallResult>();
-      final service = _FakeBrowserSetupService(
-        installResult: installResult.future,
-      );
-
       await tester.pumpWidget(
         MaterialApp(
           theme: AppTheme.lightTheme,
@@ -35,41 +20,56 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+    }
+
+    testWidgets('one button connects every browser', (tester) async {
+      final installResult = Completer<NativeHostInstallResult>();
+      final service = _FakeBrowserSetupService(
+        installResult: installResult.future,
+      );
+      await pumpScreen(tester, service);
 
       expect(find.text('Apri Chrome Web Store'), findsOneWidget);
-      expect(find.text('Configura Chrome'), findsOneWidget);
-      expect(find.text('Verifica la connessione'), findsOneWidget);
-      expect(find.textContaining('Modalità sviluppatore'), findsNothing);
-      expect(find.textContaining('Edge'), findsNothing);
+      expect(find.text('Verifica automatica'), findsOneWidget);
       expect(find.textContaining('Extension ID'), findsNothing);
 
-      // spec-006 T8: action buttons restyled from `FilledButton.tonal` to
-      // `KvPillButton` (ElevatedButton-backed).
-      final configureButton = tester.widget<ElevatedButton>(
-        find.ancestor(
-          of: find.text('Configura Chrome'),
-          matching: find.byType(ElevatedButton),
-        ),
-      );
-      expect(configureButton.onPressed, isNotNull);
-
-      await tester.ensureVisible(find.text('Configura Chrome'));
-      await tester.tap(find.text('Configura Chrome'));
+      await tester.ensureVisible(find.text('Collega i browser'));
+      await tester.tap(find.text('Collega i browser'));
       await tester.pump();
 
       expect(service.installCalls, 1);
-      expect(find.text('Configurazione in corso…'), findsOneWidget);
+      expect(find.text('Collegamento in corso…'), findsOneWidget);
 
+      service.registered = true;
       installResult.complete(NativeHostInstallResult.success);
       await tester.pumpAndSettle();
 
       expect(
-        find.text(
-          'Chrome configurato. Riavvia Chrome e verifica la connessione.',
-        ),
+        find.text('Browser collegati. Riavvia il browser.'),
         findsOneWidget,
       );
-      expect(find.textContaining('Tutto configurato'), findsNothing);
+      expect(find.text('Ripeti il collegamento'), findsOneWidget);
+      // Registered is not proven: only a browser that answers is.
+      expect(find.textContaining('Tutto pronto'), findsNothing);
+    });
+
+    testWidgets('completes by itself when the browser reaches the app', (
+      tester,
+    ) async {
+      final service = _FakeBrowserSetupService(
+        installResult: Future.value(NativeHostInstallResult.success),
+      )..bridge = BridgeCheckResult.connected;
+      await pumpScreen(tester, service);
+
+      expect(find.textContaining('In attesa del browser'), findsOneWidget);
+      expect(find.textContaining('Tutto pronto'), findsNothing);
+
+      service.bridge = BridgeCheckResult.browserConnected;
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('Tutto pronto'), findsOneWidget);
+      expect(find.text('Apri Chrome Web Store'), findsNothing);
     });
 
     // Issue #209: the Microsoft Store MSIX does not bundle the native host
@@ -99,10 +99,10 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(
-        find.textContaining('non include il collegamento con Chrome'),
+        find.textContaining('non include il collegamento con il browser'),
         findsOneWidget,
       );
-      expect(find.text('Configura Chrome'), findsNothing);
+      expect(find.text('Collega i browser'), findsNothing);
 
       await tester.ensureVisible(find.text('Apri le release GitHub'));
       await tester.tap(find.text('Apri le release GitHub'));
@@ -124,13 +124,23 @@ class _FakeBrowserSetupService extends BrowserSetupService {
   final Future<NativeHostInstallResult> installResult;
   final bool canRunInstaller;
   int installCalls = 0;
+  bool registered = false;
+  BridgeCheckResult bridge = BridgeCheckResult.notRunning;
+
+  @override
+  Future<bool> isNativeHostRegistered() async => registered;
+
+  @override
+  Future<List<File>> staleUserManifests({
+    String extensionId = BrowserSetupService.chromeExtensionId,
+  }) async => const [];
 
   @override
   bool get canRunNativeHostInstaller => canRunInstaller;
 
   @override
   Future<BridgeCheckResult> checkBridgeConnection() async {
-    return BridgeCheckResult.notRunning;
+    return bridge;
   }
 
   @override

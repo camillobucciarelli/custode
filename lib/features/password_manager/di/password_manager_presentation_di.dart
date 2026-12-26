@@ -2,6 +2,7 @@ import 'package:get_it/get_it.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../../core/utils/clipboard_guard.dart';
+import '../data/services/browser_setup_service.dart';
 import '../data/services/vault_kdbx_service.dart';
 import '../presentation/bloc/database_selection/database_selection_bloc.dart';
 import '../presentation/bloc/database_unlock/database_unlock_bloc.dart';
@@ -52,6 +53,8 @@ void registerPasswordManagerPresentationDependencies(GetIt sl) {
         // passkey capability at all.
         passkeyCoordinator: sl(),
         passkeyApprovals: sl(),
+        refreshNativeHost: BrowserSetupService(cacheStore: sl())
+            .refreshInstalledNativeHost,
         // spec 014 FR-8: the same source `VaultBloc` reads, so a browser-side
         // write opens a key-file-protected vault exactly as an in-app one does.
         //

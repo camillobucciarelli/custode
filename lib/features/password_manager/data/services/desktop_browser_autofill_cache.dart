@@ -62,6 +62,10 @@ const desktopBrowserPasskeyAssertCapability = 'passkeyAssertV1';
 /// spec 023 US3 — advertised only when the running app can both ask the user
 /// where a new passkey should go and write it to the vault.
 const desktopBrowserPasskeyCreateCapability = 'passkeyCreateV1';
+
+/// Marks a `/status` request the app sends to its own bridge. Every other
+/// authorized request comes from the native host, so from a browser.
+const desktopBrowserAppProbeHeader = 'x-custode-app-probe';
 const desktopBrowserAutofillPlatform = 'desktop/browser';
 const desktopBrowserAutofillMaxPendingAssociations = 100;
 

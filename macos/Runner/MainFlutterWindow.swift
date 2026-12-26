@@ -57,6 +57,8 @@ final class OtpAuthDeepLinkForwarder {
 }
 
 class MainFlutterWindow: NSWindow, NSWindowDelegate {
+  private var windowChannel: FlutterMethodChannel?
+
   // Close hides the window; the status item or Dock icon brings it back and
   // the Flutter engine (and unlocked state) survives. Cmd+Q still terminates.
   func windowShouldClose(_ sender: NSWindow) -> Bool {
@@ -84,6 +86,20 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
     AppleAutofillV2Channel.shared.configure(
       binaryMessenger: flutterViewController.engine.binaryMessenger
     )
+    // See lib/core/utils/desktop_window.dart.
+    let windowChannel = FlutterMethodChannel(
+      name: "dev.camillobucciarelli.custode/window",
+      binaryMessenger: flutterViewController.engine.binaryMessenger
+    )
+    windowChannel.setMethodCallHandler { call, result in
+      guard call.method == "bringToFront" else {
+        result(FlutterMethodNotImplemented)
+        return
+      }
+      (NSApp.delegate as? AppDelegate)?.showMainWindow()
+      result(nil)
+    }
+    self.windowChannel = windowChannel
     wipeLegacyAutofillPlaintextArtifacts(reason: "app launch")
 
     super.awakeFromNib()

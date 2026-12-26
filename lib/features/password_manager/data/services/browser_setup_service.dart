@@ -15,7 +15,7 @@ enum NativeHostInstallResult {
   failed,
 }
 
-enum NativeHostBrowser { chrome, edge, chromium }
+enum NativeHostBrowser { chrome, edge, chromium, brave, vivaldi }
 
 enum BrowserSetupHostPlatform { macOS, windows, linux, unsupported }
 
@@ -38,6 +38,11 @@ typedef NativeHostProcessRunner = Future<ProcessResult> Function(
 
 /// Result of verifying desktop browser autofill connectivity.
 enum BridgeCheckResult {
+  /// The app side is ready, and a browser has already talked to it in this run.
+  /// Extension, native host and app all work.
+  browserConnected,
+
+  /// The app side is ready. No browser has talked to it yet.
   connected,
   notRunning,
   noConfig,
@@ -50,7 +55,9 @@ class BrowserSetupService {
     this._projectRoot,
     this._platformOverride,
     NativeHostProcessRunner? processRunner,
-  }) : _cacheStore = cacheStore ?? DesktopBrowserAutofillCacheStore(),
+    Map<String, String>? environment,
+  }) : _environment = environment ?? Platform.environment,
+       _cacheStore = cacheStore ?? DesktopBrowserAutofillCacheStore(),
        _processRunner = processRunner ?? Process.run;
 
   static final RegExp _extensionIdPattern = RegExp(r'^[a-p]{32}$');
@@ -74,6 +81,7 @@ class BrowserSetupService {
   final Directory? _projectRoot;
   final BrowserSetupHostPlatform? _platformOverride;
   final NativeHostProcessRunner _processRunner;
+  final Map<String, String> _environment;
 
   // ---------------------------------------------------------------------------
   // Bridge connectivity check
@@ -88,12 +96,10 @@ class BrowserSetupService {
     if (descriptor == null || descriptor.databaseId != cache.databaseId) {
       return BridgeCheckResult.v2AppBridgeUnavailable;
     }
-    return await _probeBridge(descriptor)
-        ? BridgeCheckResult.connected
-        : BridgeCheckResult.v2AppBridgeUnavailable;
+    return _probeBridge(descriptor);
   }
 
-  Future<bool> _probeBridge(
+  Future<BridgeCheckResult> _probeBridge(
     DesktopBrowserAutofillBridgeDescriptor descriptor,
   ) async {
     final client = HttpClient()
@@ -114,15 +120,25 @@ class BrowserSetupService {
           HttpHeaders.authorizationHeader,
           'Bearer ${descriptor.token}',
         );
+        // This probe is the app asking itself. It must not count as a browser.
+        request.headers.set(desktopBrowserAppProbeHeader, '1');
         final response = await request.close();
-        if (response.statusCode != HttpStatus.ok) return false;
+        if (response.statusCode != HttpStatus.ok) {
+          return BridgeCheckResult.v2AppBridgeUnavailable;
+        }
         final decoded = jsonDecode(await utf8.decoder.bind(response).join());
-        if (decoded is! Map || decoded['ok'] != true) return false;
-        final data = decoded['data'];
-        return data is Map && data['databaseId'] == descriptor.databaseId;
+        final data = decoded is Map && decoded['ok'] == true
+            ? decoded['data']
+            : null;
+        if (data is! Map || data['databaseId'] != descriptor.databaseId) {
+          return BridgeCheckResult.v2AppBridgeUnavailable;
+        }
+        return data['browserSeen'] == true
+            ? BridgeCheckResult.browserConnected
+            : BridgeCheckResult.connected;
       })().timeout(_bridgeProbeTimeout);
     } catch (_) {
-      return false;
+      return BridgeCheckResult.v2AppBridgeUnavailable;
     } finally {
       client.close(force: true);
     }
@@ -132,11 +148,164 @@ class BrowserSetupService {
   // Native host installation
   // ---------------------------------------------------------------------------
 
-  Future<NativeHostInstallResult> installNativeHost() {
-    return registerNativeHost(
-      browser: NativeHostBrowser.chrome,
-      extensionId: chromeExtensionId,
-    );
+  /// Registers the native host for every browser on this computer, so the user
+  /// never has to say which one they use. They all install the same extension
+  /// from the Chrome Web Store, hence the single id.
+  Future<NativeHostInstallResult> installNativeHost() async {
+    for (final browser in _installTargets) {
+      final result = await registerNativeHost(
+        browser: browser,
+        extensionId: chromeExtensionId,
+      );
+      if (result != NativeHostInstallResult.success) return result;
+    }
+    return NativeHostInstallResult.success;
+  }
+
+  /// Chrome always; the others when they are here.
+  ///
+  /// Windows: Brave and Vivaldi read Chrome's registry key, so Chrome and Edge
+  /// cover all of them. macOS: the Chrome Support package registers every
+  /// browser, and this path only serves a development build.
+  List<NativeHostBrowser> get _installTargets => switch (_hostPlatform) {
+    BrowserSetupHostPlatform.windows => const [
+      NativeHostBrowser.chrome,
+      NativeHostBrowser.edge,
+    ],
+    BrowserSetupHostPlatform.linux => [
+      NativeHostBrowser.chrome,
+      for (final MapEntry(key: browser, value: directory)
+          in _linuxBrowserDirectories.entries)
+        if (browser != NativeHostBrowser.chrome &&
+            Directory(directory).existsSync())
+          browser,
+    ],
+    _ => const [NativeHostBrowser.chrome],
+  };
+
+  Map<NativeHostBrowser, String> get _linuxBrowserDirectories {
+    final home = _environment['HOME'];
+    if (home == null || home.isEmpty) return const {};
+    final config = p.join(home, '.config');
+    return {
+      NativeHostBrowser.chrome: p.join(config, 'google-chrome'),
+      NativeHostBrowser.chromium: p.join(config, 'chromium'),
+      NativeHostBrowser.edge: p.join(config, 'microsoft-edge'),
+      NativeHostBrowser.brave: p.join(config, 'BraveSoftware', 'Brave-Browser'),
+      NativeHostBrowser.vivaldi: p.join(config, 'vivaldi'),
+    };
+  }
+
+  /// Whether the browsers on this computer can already find the native host.
+  ///
+  /// False also means "cannot tell": the macOS sandbox may hide the system
+  /// directory. The caller offers the setup again, which is harmless.
+  Future<bool> isNativeHostRegistered() async {
+    final directories = switch (_hostPlatform) {
+      BrowserSetupHostPlatform.linux => [
+        for (final browser in _installTargets)
+          if (_linuxBrowserDirectories[browser] case final directory?)
+            p.join(directory, 'NativeMessagingHosts'),
+      ],
+      BrowserSetupHostPlatform.windows => [
+        if (_installedHostPath case final path?) p.dirname(path),
+      ],
+      BrowserSetupHostPlatform.macOS => const [
+        '/Library/Google/Chrome/NativeMessagingHosts',
+      ],
+      BrowserSetupHostPlatform.unsupported => const <String>[],
+    };
+    if (directories.isEmpty) return false;
+    for (final directory in directories) {
+      if (!await _isWorkingManifest(
+        File(p.join(directory, '$nativeHostName.json')),
+      )) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  Future<bool> _isWorkingManifest(File manifest) async {
+    try {
+      final decoded = jsonDecode(await manifest.readAsString());
+      if (decoded is! Map) return false;
+      final origins = decoded['allowed_origins'];
+      final path = decoded['path'];
+      return origins is List &&
+          origins.contains('chrome-extension://$chromeExtensionId/') &&
+          path is String &&
+          File(path).existsSync();
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Where the installers copy the compiled host. Null on macOS, where the
+  /// Chrome Support package owns it.
+  String? get _installedHostPath {
+    switch (_hostPlatform) {
+      case BrowserSetupHostPlatform.windows:
+        final local = _environment['LOCALAPPDATA'];
+        if (local == null || local.isEmpty) return null;
+        return p.join(
+          local,
+          'KeyVault',
+          'NativeMessagingHosts',
+          'keyvault_native_host.exe',
+        );
+      case BrowserSetupHostPlatform.linux:
+        final home = _environment['HOME'];
+        final xdg = _environment['XDG_DATA_HOME'];
+        final data = xdg != null && xdg.isNotEmpty
+            ? xdg
+            : home == null || home.isEmpty
+            ? null
+            : p.join(home, '.local', 'share');
+        if (data == null) return null;
+        return p.join(data, 'keyvault', 'native-host', 'keyvault_native_host');
+      case BrowserSetupHostPlatform.macOS:
+      case BrowserSetupHostPlatform.unsupported:
+        return null;
+    }
+  }
+
+  /// Replaces the installed native host with the one this app ships.
+  ///
+  /// The installers copy the host out of the app folder, so an app update alone
+  /// leaves the old copy answering the browser. Only an existing copy is
+  /// replaced: a user who never set the extension up gets nothing installed.
+  /// Returns true when a new copy is in place.
+  Future<bool> refreshInstalledNativeHost() async {
+    final installedPath = _installedHostPath;
+    final script = _installScriptPath(_hostPlatform);
+    if (installedPath == null || script == null) return false;
+    final installed = File(installedPath);
+    final bundled = File(p.join(p.dirname(script), p.basename(installedPath)));
+    final fresh = File('$installedPath.new');
+    try {
+      if (!installed.existsSync() || !bundled.existsSync()) return false;
+      if (await _sameContent(installed, bundled)) return false;
+      await bundled.copy(fresh.path);
+      if (_hostPlatform == BrowserSetupHostPlatform.linux) {
+        final chmod = await _processRunner('chmod', ['0700', fresh.path]);
+        if (chmod.exitCode != 0) throw const FileSystemException('chmod');
+      }
+      // Renamed over the old copy, so the browser never starts half a file.
+      // Windows refuses while the host runs; the next start tries again.
+      await fresh.rename(installedPath);
+      return true;
+    } catch (_) {
+      try {
+        if (fresh.existsSync()) await fresh.delete();
+      } catch (_) {}
+      return false;
+    }
+  }
+
+  static Future<bool> _sameContent(File a, File b) async {
+    if (await a.length() != await b.length()) return false;
+    return listEquals(await a.readAsBytes(), await b.readAsBytes());
   }
 
   Future<NativeHostInstallResult> registerNativeHost({
@@ -239,6 +408,8 @@ class BrowserSetupService {
           NativeHostBrowser.chrome,
           NativeHostBrowser.chromium,
           NativeHostBrowser.edge,
+          NativeHostBrowser.brave,
+          NativeHostBrowser.vivaldi,
         ];
       case BrowserSetupHostPlatform.unsupported:
         return const [];
@@ -305,7 +476,7 @@ class BrowserSetupService {
   /// (user directory, system directory) per supported browser on this
   /// platform. Windows registers manifests via the registry — out of scope.
   List<({String user, String system})> _manifestDirectoryPairs() {
-    final home = Platform.environment['HOME'];
+    final home = _environment['HOME'];
     if (home == null || home.isEmpty) return const [];
     switch (_hostPlatform) {
       case BrowserSetupHostPlatform.macOS:
@@ -534,6 +705,8 @@ class BrowserSetupService {
       NativeHostBrowser.edge =>
         platform == BrowserSetupHostPlatform.windows ? 'Edge' : 'edge',
       NativeHostBrowser.chromium => 'chromium',
+      NativeHostBrowser.brave => 'brave',
+      NativeHostBrowser.vivaldi => 'vivaldi',
     };
   }
 
