@@ -1,7 +1,7 @@
 name: password_manager
 description: "A new Flutter project."
 publish_to: "none"
-version: 1.1.0+116
+version: 1.1.1+116
 
 environment:
   sdk: ^3.13.5
@@ -91,8 +91,8 @@ dev_dependencies:
 
 flutter:
   # Per-project switch (overrides `flutter config`): every iOS/macOS plugin
-  # ships a Package.swift, so CocoaPods is not used. Keeps CI and the
-  # self-hosted release runners independent of their global Flutter config.
+  # ships a Package.swift, so CocoaPods is not used. Keeps every
+  # machine independent of its global Flutter config.
   config:
     enable-swift-package-manager: true
   uses-material-design: true

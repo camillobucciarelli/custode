@@ -152,7 +152,7 @@ had been costing real time. They had not. They had been costing coverage.
 
 **Session preconditions**
 
-- A debug or profile build installed: `flutter run -d <device> --dart-define-from-file=.env.dart.define.json`.
+- A debug or profile build installed: `flutter run --flavor site -d <device> --dart-define-from-file=.env.dart.define.json`.
 - `adb` on `PATH` and `adb devices` listing exactly one target.
 - Application id: `dev.camillobucciarelli.kdbxKeyVault`.
 - Two `.kdbx` test vaults with known master passwords, called A and B below.

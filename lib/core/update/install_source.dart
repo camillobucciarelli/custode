@@ -24,3 +24,20 @@ Future<bool> isInstalledFromGooglePlay({
     return false;
   }
 }
+
+/// Whether the app itself looks for new versions. Not on Google Play installs,
+/// where Play policy forbids self-update links, and not on Apple systems: the
+/// App Store updates the app, or Sparkle does in the Mac app from the site.
+Future<bool> isUpdateCheckSupported({
+  TargetPlatform? platform,
+  Future<String?> Function()? installer,
+}) async {
+  final target = platform ?? defaultTargetPlatform;
+  if (target == TargetPlatform.iOS || target == TargetPlatform.macOS) {
+    return false;
+  }
+  return !await isInstalledFromGooglePlay(
+    isAndroid: target == TargetPlatform.android,
+    installer: installer,
+  );
+}

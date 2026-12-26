@@ -7,6 +7,9 @@ class AppDelegate: FlutterAppDelegate {
     excludeManagedStorageFromBackup()
     installStatusItem()
     super.applicationDidFinishLaunching(notification)
+    #if !APP_STORE
+      Updater.install(in: NSApp.mainMenu)
+    #endif
   }
 
   /// spec 014 FR-7 (T013): the managed root (Application Support) is marked

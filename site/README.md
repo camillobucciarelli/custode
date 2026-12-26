@@ -9,18 +9,11 @@ bash tool/release/download_check.sh   # builds, then checks links, languages, th
 python3 -m http.server 4173 --directory build/site
 ```
 
-Published by the `download` job of `.github/workflows/release.yml`, which replaces `__VERSION__` in the built
-HTML and uploads every file to the R2 bucket at its relative key. To publish the website alone, without a release
-of the app: `gh workflow run release.yml --ref main -f only=site`.
-
-### The site of officina's release pipeline
-
-`tool/ci/site.sh` builds the version that the shared pipeline
-([`camillobucciarelli/officina`](https://github.com/camillobucciarelli/officina)) will publish: the file names it
-uses, the DMG for Mac, `beta/download.html` in both languages, and `latest.json` for the apps already installed.
-Until Custode moves to that pipeline, the pages that differ live in `content/<lang>/release/` and only
-`build.py --release` reads them. A change to `download.html` or `guides/install.html` goes in both copies; the
-move leaves one. Check with `bash tool/release/download_check.sh --release`.
+Published by `.github/workflows/site.yml` when the website or `PRIVACY.md` changes on `main`, by hand, and by every release: all run
+`tool/ci/site.sh`, then officina ([`camillobucciarelli/officina`](https://github.com/camillobucciarelli/officina))
+replaces `__VERSION__`, `__SHORT_VERSION__` and `__BUILD__` and uploads every file to the R2 bucket at its relative
+key. A page with one of them goes online only when its channel has a version: `beta/` pages with a beta, the others
+with a release. No page links `beta/download.html` while there is no beta.
 
 ## Rules
 

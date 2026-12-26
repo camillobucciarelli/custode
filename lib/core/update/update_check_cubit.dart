@@ -10,7 +10,7 @@ import 'update_check_gateway.dart';
 /// them). No runtime dependency (e.g. `package_info_plus`) is needed.
 const kApplicationVersion = String.fromEnvironment(
   'APP_VERSION',
-  defaultValue: '1.1.0',
+  defaultValue: '1.1.1',
 );
 
 /// Build number `N`; 0 when the build was not given one.

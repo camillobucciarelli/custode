@@ -1,7 +1,7 @@
-import com.github.triplet.gradle.androidpublisher.ReleaseStatus
 import java.util.Base64
 import java.util.Properties
 
+// Only for debug builds: see the debug build type.
 val keystoreProperties = Properties()
 val keystorePropertiesFile = rootProject.file("key.properties")
 if (keystorePropertiesFile.exists()) {
@@ -16,13 +16,19 @@ val dropboxAppKey = (findProperty("dart-defines") as String?).orEmpty()
     .map { String(Base64.getDecoder().decode(it)) }
     .firstOrNull { it.startsWith("DROPBOX_APP_KEY=") }
     ?.substringAfter("=")
-    ?.takeIf { it.matches(Regex("[A-Za-z0-9-]+")) }
+    ?.takeIf { it.isNotEmpty() }
+    // The key becomes a URL scheme: a malformed one would ship an app whose
+    // Dropbox sign-in never returns. No key at all is a build without Dropbox.
+    ?.also {
+        if (!it.matches(Regex("[A-Za-z0-9-]+")) || it == "your-dropbox-app-key") {
+            throw GradleException("DROPBOX_APP_KEY is not valid (letters, digits and - only, not the example)")
+        }
+    }
 
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
-    id("com.github.triplet.play")
 }
 
 android {
@@ -72,7 +78,9 @@ android {
         }
 
         release {
-            signingConfig = signingConfigs.getByName("upload")
+            // officina's release pipeline replaces this signature with the
+            // upload key's, on a machine that runs no code of this repository.
+            signingConfig = signingConfigs.getByName("debug")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
@@ -80,6 +88,13 @@ android {
                 "proguard-rules.pro",
             )
         }
+    }
+
+    // Same app, two packages: the APK of the site and the bundle for Google Play.
+    flavorDimensions += "distribution"
+    productFlavors {
+        create("site") { dimension = "distribution" }
+        create("store") { dimension = "distribution" }
     }
 }
 
@@ -127,36 +142,4 @@ dependencies {
     // android.jar stubs org.json on the JVM (every method throws "not mocked");
     // the AndroidAutofillJson tests need a real implementation.
     testImplementation("org.json:json:20231013")
-}
-
-play {
-    val serviceAccountEnv = System.getenv("GOOGLE_PLAY_SERVICE_ACCOUNT_JSON")
-    serviceAccountCredentials.set(
-        if (serviceAccountEnv != null) file(serviceAccountEnv)
-        else rootProject.file("play-service-account.json")
-    )
-    // Play rejects non-draft releases until the app has been published once.
-    track.set(System.getenv("GOOGLE_PLAY_TRACK")?.takeIf { it.isNotBlank() } ?: "internal")
-    // The GOOGLE_PLAY_RELEASE_STATUS repository variable may hold either the
-    // enum constant (COMPLETED) or the name Play's own API uses (completed,
-    // inProgress). `ReleaseStatus.valueOf` accepts only the first, exactly
-    // cased, and failed the v1.0.1+114 release with "No enum constant
-    // ReleaseStatus.completed". Both spellings are read here, in any case, and
-    // anything else says so in words instead of naming a missing constant.
-    val requestedStatus =
-        System.getenv("GOOGLE_PLAY_RELEASE_STATUS")?.takeIf { it.isNotBlank() } ?: "DRAFT"
-    releaseStatus.set(
-        ReleaseStatus.values().firstOrNull {
-            it.name.equals(requestedStatus, ignoreCase = true) ||
-                it.publishedName.equals(requestedStatus, ignoreCase = true)
-        }
-            ?: throw GradleException(
-                "GOOGLE_PLAY_RELEASE_STATUS is '$requestedStatus'. Expected one of " +
-                    ReleaseStatus.values().joinToString { "${it.name} (${it.publishedName})" } +
-                    "."
-            )
-    )
-    artifactDir.set(
-        rootProject.layout.buildDirectory.dir("app/outputs/bundle/release").get().asFile
-    )
 }

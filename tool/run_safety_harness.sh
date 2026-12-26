@@ -16,7 +16,7 @@
 #   -d  Flutter device id (`flutter devices`). Required.
 #   -p  Platform the artifact is filed under. Defaults to the platform the
 #       harness reports it actually ran on; passing it only makes the runner
-#       REFUSE a mismatch, it never overrides one.
+#       REFUSE a mismatch, it never overrides one. Required for Android.
 #
 # A `failed` artifact is a successful run of this script: recording that a
 # platform cannot hold the writer's contract is the gate working. The exit
@@ -106,6 +106,8 @@ if [[ "$HOST_MODE" == true ]]; then
 else
   TARGET_ARGS=(integration_test/safe_vault_writer_harness_test.dart
     -d "$DEVICE")
+  # Android has flavors, so Flutter must be told which one to install.
+  [[ "$EXPECTED_PLATFORM" != android ]] || TARGET_ARGS+=(--flavor site)
 fi
 
 set +e

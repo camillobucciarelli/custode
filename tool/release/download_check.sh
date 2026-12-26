@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds the website (site/build.py) and checks the result, so a broken page stops the publish before anything
+# Builds the website (tool/ci/site.sh) and checks the result, so a broken page stops the publish before anything
 # is uploaded to the R2 bucket. Checked: the same pages exist in every language; <html lang> matches the page's
 # directory and the hreflang alternates point at pages that exist; every internal href/src resolves to a file in
 # the output (never to a directory: R2 serves no directory index), anchors included; nothing but <a href> points
@@ -8,38 +8,24 @@
 # links to GitHub releases (downloads come from the bucket only); every page has the language menu, with a link to
 # the same page in each language; and no
 # HTML parser errors (xmllint's HTML4 parser, so HTML5 and SVG tags it does not know are not errors).
-# Usage: download_check.sh [output dir]   (default: build/site)
-#        download_check.sh --release      the site officina's release pipeline publishes: tool/ci/site.sh
+# Usage, from the repository root: download_check.sh
 set -euo pipefail
-out=${1:-build/site}
+out=build/site
 command -v xmllint > /dev/null || { echo "xmllint not found"; exit 1; }
-if [ "$out" = --release ]; then
-  out=build/site
-  tool/ci/site.sh
-  export RELEASE=1
-else
-  python3 "$(dirname "$0")/../../site/build.py" "$out"
-fi
+tool/ci/site.sh
 
 python3 - "$out" << 'PY'
-import json, os
-import re, sys
+import json, re, sys
 from html.parser import HTMLParser
 from pathlib import Path
 
 out = Path(sys.argv[1]).resolve()
 BASE = "https://custode.camillobucciarelli.dev/"
 # Published by the workflow next to the site, not by the build: the only internal links allowed to dangle.
-DOWNLOADS = {"download.html": [
-    "android/latest/Custode.apk", "windows/latest/Custode-windows.zip", "linux/latest/Custode-linux.zip",
-    "android/__VERSION__/Custode-__VERSION__.apk", "windows/__VERSION__/Custode-__VERSION__-windows.zip",
-    "linux/__VERSION__/Custode-__VERSION__-linux.zip"]}
-RELEASE = "RELEASE" in os.environ
-if RELEASE:  # the names officina gives the files
-    FILES = {"macos": "dmg", "android": "apk", "windows": "zip", "linux": "tar.gz"}
-    DOWNLOADS = {page: [f"{platform}/{name}.{ext}" for platform, ext in FILES.items()
-                        for name in ("__VERSION__/Custode-__VERSION__", f"{latest}/Custode")]
-                 for page, latest in (("download.html", "latest"), ("beta/download.html", "beta-latest"))}
+FILES = {"macos": "dmg", "android": "apk", "windows": "zip", "linux": "tar.gz"}
+DOWNLOADS = {page: [f"{platform}/{name}.{ext}" for platform, ext in FILES.items()
+                    for name in ("__VERSION__/Custode-__VERSION__", f"{latest}/Custode")]
+             for page, latest in (("download.html", "latest"), ("beta/download.html", "beta-latest"))}
 errors = []
 
 
@@ -141,11 +127,10 @@ for name in [lang + page for page in DOWNLOADS for lang in ("", "it/")]:
     if robots != (["noindex"] if "beta/" in name else []):
         errors.append(f"{name}: robots is {robots}")
 
-if RELEASE:
-    # Installed apps up to 1.1.0 accept only a strict X.Y.Z here.
-    latest = (out / "latest.json").read_text().replace("__SHORT_VERSION__", "1.2.3").replace("__BUILD__", "45")
-    if json.loads(latest) != {"version": "1.2.3", "build": 45}:
-        errors.append(f"latest.json: {latest}")
+# Installed apps up to 1.1.0 accept only a strict X.Y.Z here.
+latest = (out / "latest.json").read_text().replace("__SHORT_VERSION__", "1.2.3").replace("__BUILD__", "45")
+if json.loads(latest) != {"version": "1.2.3", "build": 45}:
+    errors.append(f"latest.json: {latest}")
 
 for file in sorted(out.rglob("*")):
     if file.suffix not in (".html", ".css", ".js"):
