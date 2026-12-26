@@ -12,7 +12,7 @@ import 'desktop_browser_autofill_reveal_bridge_service.dart';
 /// [pendingListenable] until a widget in the vault shell answers it.
 ///
 /// Strictly in-memory and app-owned. It holds no key and no assertion — only
-/// the four strings the confirmation shows — and everything outstanding is
+/// the names the confirmation shows — and everything outstanding is
 /// declined when the vault locks or the app tears the bridge down, because a
 /// question nobody is there to answer is a no.
 class DesktopPasskeyApprovalService {
@@ -41,7 +41,7 @@ class DesktopPasskeyApprovalService {
       ValueNotifier<PasskeyAssertionPrompt?>(null);
   final ValueNotifier<PasskeyCreationPrompt?> _pendingCreation =
       ValueNotifier<PasskeyCreationPrompt?>(null);
-  Completer<bool>? _completer;
+  Completer<int?>? _completer;
   Completer<PasskeyCreationDecision?>? _creationCompleter;
   final ValueNotifier<int> _written = ValueNotifier<int>(0);
 
@@ -77,16 +77,17 @@ class DesktopPasskeyApprovalService {
 
   void notePasskeyWritten() => _written.value++;
 
-  /// Ask the user about one signature. Resolves false if nothing answers.
+  /// Ask the user about one signature. Resolves the index of the account they
+  /// chose, or null if they decline or nothing answers.
   ///
   /// One at a time: a second request arriving while a prompt is open is
   /// declined rather than queued. Two sign-in confirmations stacked on each
   /// other is exactly the situation in which someone approves the wrong one.
-  Future<bool> request(PasskeyAssertionPrompt prompt) {
+  Future<int?> request(PasskeyAssertionPrompt prompt) {
     if (_completer != null || _staleAssertion || _staleCreation) {
-      return Future.value(false);
+      return Future.value(null);
     }
-    final completer = Completer<bool>();
+    final completer = Completer<int?>();
     _completer = completer;
     _pending.value = prompt;
     return completer.future.timeout(
@@ -95,7 +96,7 @@ class DesktopPasskeyApprovalService {
         // Only if this prompt is still the open one: a later request must not
         // be cancelled by an earlier request's deadline.
         if (identical(_completer, completer)) _expire();
-        return false;
+        return null;
       },
     );
   }
@@ -158,9 +159,10 @@ class DesktopPasskeyApprovalService {
     }
   }
 
-  /// Answer the open prompt, if there is still one. Same rule as
-  /// [resolveCreation] for an answer that arrives too late.
-  void resolve({required bool approved}) {
+  /// Answer the open prompt, if there is still one, with the index of the
+  /// chosen account; `null` is a decline. Same rule as [resolveCreation] for an
+  /// answer that arrives too late.
+  void resolve(int? account) {
     if (_staleAssertion) {
       _staleAssertion = false;
       return;
@@ -169,7 +171,7 @@ class DesktopPasskeyApprovalService {
     _completer = null;
     _pending.value = null;
     if (completer != null && !completer.isCompleted) {
-      completer.complete(approved);
+      completer.complete(account);
     }
   }
 
@@ -179,8 +181,8 @@ class DesktopPasskeyApprovalService {
     // Twice over for the stale case: the first call clears the stale flag, the
     // second declines whatever is genuinely open. A teardown must leave nothing
     // outstanding in either slot.
-    resolve(approved: false);
-    resolve(approved: false);
+    resolve(null);
+    resolve(null);
     resolveCreation(null);
     resolveCreation(null);
   }

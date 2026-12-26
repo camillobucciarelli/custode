@@ -14,6 +14,10 @@ const _maxRevealUsernameBytes = 4096;
 const _maxRevealPasswordBytes = 32 * 1024;
 const _revealBridgeTimeout = Duration(seconds: 2);
 
+/// `status` runs on every tab change and the extension waits 3 s for it, process
+/// start included.
+const _statusBridgeTimeout = Duration(seconds: 1);
+
 /// spec 023 T501 — `/passkey-assert` waits on a person, not on a lookup.
 ///
 /// The 2-second reveal budget exists because those endpoints answer from
@@ -1624,10 +1628,41 @@ Map<String, Object?> _successResponse({
   return response;
 }
 
-Future<Map<String, Object?>> _statusData(
+/// The store's status, checked against the running app.
+///
+/// The files outlive an app that crashed, so they alone cannot say that
+/// Custode is open. The call also tells the app that a browser reached it,
+/// which is how its setup screen knows that the extension works.
+Future<DesktopBrowserAutofillStoreStatus> _liveStoreStatus(
   DesktopBrowserAutofillCacheStore store,
 ) async {
   final status = await store.status();
+  if (!status.revealBridgeAvailable) return status;
+  final descriptor = await store.readBridgeDescriptor();
+  if (descriptor == null) return status;
+  final call = await _postToAppBridge(
+    descriptor: descriptor,
+    path: '/status',
+    body: const {},
+    timeout: _statusBridgeTimeout,
+  );
+  // Only a failed connection means the app is gone. A slow answer does not.
+  if (call.errorCode != 'app_bridge_unavailable') return status;
+  return DesktopBrowserAutofillStoreStatus(
+    directoryPath: status.directoryPath,
+    metadataCount: 0,
+    cacheAvailable: false,
+    revealBridgeAvailable: false,
+    databaseId: null,
+    generatedAtEpochMs: null,
+    revealBridgeCreatedAtEpochMs: null,
+  );
+}
+
+Future<Map<String, Object?>> _statusData(
+  DesktopBrowserAutofillCacheStore store,
+) async {
+  final status = await _liveStoreStatus(store);
   final bridgeStatus = status.revealBridgeAvailable
       ? 'available'
       : status.cacheAvailable
@@ -1781,7 +1816,15 @@ Future<({Map<String, Object?>? data, String? errorCode})> _postToAppBridge({
       port: descriptor.port,
       path: path,
     );
-    final request = await client.postUrl(uri).timeout(timeout);
+    // The system accepts a loopback connection even while the app is busy, so
+    // one that does not open means that the app is gone. Windows needs this: it
+    // retries a refused connection for about two seconds before it reports it.
+    final request = await client
+        .postUrl(uri)
+        .timeout(
+          timeout,
+          onTimeout: () => throw const SocketException('connect timed out'),
+        );
     request.headers.contentType = ContentType.json;
     request.headers.set(
       HttpHeaders.authorizationHeader,
