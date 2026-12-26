@@ -37,10 +37,12 @@
             ]
         },
         {
-            "name": "flutter run (mobile + Drive OAuth)",
+            "name": "flutter run (Android + Drive OAuth)",
             "request": "launch",
             "type": "dart",
             "args": [
+                "--flavor",
+                "site",
                 "--dart-define-from-file=.env.dart.define.json"
             ]
         }

@@ -29,7 +29,7 @@ cp .env.dart.define.example.json .env.dart.define.json
 Then fill `.env.dart.define.json` with your real OAuth values and run:
 
 ```bash
-flutter run --dart-define-from-file=.env.dart.define.json
+flutter run --dart-define-from-file=.env.dart.define.json   # on Android add --flavor site
 ```
 
 Build example:

@@ -45,5 +45,15 @@
 	<string>public.app-category.utilities</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
+	<key>SUEnableInstallerLauncherService</key>
+	<true/>
+	<key>SUFeedURL</key>
+	<string>https://custode.camillobucciarelli.dev/macos/appcast.xml</string>
+	<key>SUPublicEDKey</key>
+	<string>mZMVrxc52VwOAIyESOR9I7DTQb6enhG+OfsuPKXNkTg=</string>
+	<key>SURequireSignedFeed</key>
+	<true/>
+	<key>SUVerifyUpdateBeforeExtraction</key>
+	<true/>
 </dict>
 </plist>

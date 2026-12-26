@@ -1,0 +1,24 @@
+name: Site
+
+on:
+  push:
+    branches: [main]
+    # site/build.py takes the policy, the logo and the fonts from outside site/.
+    paths: ['site/**', 'PRIVACY.md', 'assets/logo/custode-mark-color.svg', 'assets/fonts/**', 'tool/ci/site.sh', '.github/workflows/site.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  site:
+    # Un sito alla volta, dalla compilazione al caricamento: altrimenti il più vecchio può arrivare per ultimo.
+    concurrency:
+      group: officina-sito
+      queue: max
+    uses: camillobucciarelli/officina/.github/workflows/site.yml@a346a6d147be2b77014ee37d9dc7cce5b28858ce # v1.5.0
+    secrets:
+      R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+      R2_BUCKET: ${{ secrets.R2_BUCKET }}

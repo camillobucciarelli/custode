@@ -14,7 +14,12 @@ for define in $(printf %s "${DART_DEFINES:-}" | tr , ' '); do
   value=$(printf %s "$define" | base64 --decode 2>/dev/null) || continue
   case $value in DROPBOX_APP_KEY=*) key=${value#DROPBOX_APP_KEY=} ;; esac
 done
-case $key in *[!A-Za-z0-9-]*) key= ;; esac
+# Same rule as android/app/build.gradle.kts.
+case $key in *[!A-Za-z0-9-]* | your-dropbox-app-key)
+  echo "error: DROPBOX_APP_KEY is not valid (letters, digits and - only, not the example)" >&2
+  exit 1
+  ;;
+esac
 
 # An incremental build keeps the plist of the previous one, maybe with another key.
 if [ "$("$buddy" -c 'Print :CFBundleURLTypes:0:CFBundleURLName' "$plist" 2>/dev/null)" = "$name" ]; then

@@ -42,17 +42,16 @@ void main() {
 
   test('the feed follows platform and channel', () {
     const site = 'https://custode.camillobucciarelli.dev';
-    const android = TargetPlatform.android, macOS = TargetPlatform.macOS;
+    const android = TargetPlatform.android, linux = TargetPlatform.linux;
     expect(updateFeedUrl(android, ''), '$site/latest.json');
     expect(
       updateFeedUrl(android, 'release'),
       '$site/android/latest/version.json',
     );
     expect(
-      updateFeedUrl(macOS, 'beta'),
-      '$site/macos/beta-latest/version.json',
+      updateFeedUrl(linux, 'beta'),
+      '$site/linux/beta-latest/version.json',
     );
-    expect(updateFeedUrl(TargetPlatform.iOS, 'beta'), '$site/latest.json');
   });
 
   test('version.json: reads its URL and needs a valid build', () async {

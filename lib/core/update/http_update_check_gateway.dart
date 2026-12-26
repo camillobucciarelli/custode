@@ -14,11 +14,10 @@ const _site = 'https://custode.camillobucciarelli.dev';
 const kLatestUrl = '$_site/latest.json';
 
 /// The version file of this build's platform and [channel], written by
-/// officina's release pipeline. Without a channel the build came from
-/// somewhere else, and on iOS there is no file (the App Store updates the
-/// app): both read [kLatestUrl].
+/// officina's release pipeline. A build without a channel, not made by it,
+/// reads [kLatestUrl].
 String updateFeedUrl(TargetPlatform platform, String channel) {
-  if (channel.isEmpty || platform == TargetPlatform.iOS) return kLatestUrl;
+  if (channel.isEmpty) return kLatestUrl;
   final alias = channel == 'beta' ? 'beta-latest' : 'latest';
   return '$_site/${platform.name.toLowerCase()}/$alias/version.json';
 }

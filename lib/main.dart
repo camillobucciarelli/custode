@@ -41,9 +41,7 @@ Future<void> _bootstrapApp() async {
   // on a channel round-trip. Inert wherever save capture is unsupported.
   await di.sl<AndroidAutofillSaveCoordinator>().hasPendingCapture();
   runApp(
-    PasswordManagerApp(
-      updateCheckSupported: !await isInstalledFromGooglePlay(),
-    ),
+    PasswordManagerApp(updateCheckSupported: await isUpdateCheckSupported()),
   );
 }
 
@@ -82,7 +80,7 @@ bool _isKnownKeyboardRepeatAssertion(FlutterErrorDetails details) {
 class PasswordManagerApp extends StatelessWidget {
   const PasswordManagerApp({super.key, this.updateCheckSupported = true});
 
-  /// False on Google Play installs: Play policy forbids self-update links.
+  /// See [isUpdateCheckSupported].
   final bool updateCheckSupported;
 
   @override
