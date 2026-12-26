@@ -3,7 +3,7 @@
 **Application:** Custode Password Manager
 **Data controller:** Camillo Bucciarelli
 **Contact:** bucciarelli.camillo92@gmail.com
-**Last updated:** 2026-12-24
+**Last updated:** 2026-12-26
 
 ## Summary
 
@@ -58,6 +58,13 @@ If you enable it with Google Drive:
   device. On a phone or tablet it also asks Google to revoke its access. On a
   computer it does not. If the access is still listed in your Google Account,
   remove it there. Disconnecting does not delete any file.
+- Custode's use of information received from Google APIs will adhere to the
+  Google API Services User Data Policy
+  (https://developers.google.com/terms/api-services-user-data-policy), including
+  the Limited Use requirements. Data from Google Drive is used only to sync the
+  vault you choose. It is not transferred to third parties, nor used for
+  advertising, nor to train artificial intelligence models. The developer does
+  not receive it.
 - Google's handling of that data is governed by the Google Privacy Policy:
   https://policies.google.com/privacy
 
