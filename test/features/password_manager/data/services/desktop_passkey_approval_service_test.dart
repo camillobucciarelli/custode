@@ -16,8 +16,9 @@ void main() {
   const assertionPrompt = PasskeyAssertionPrompt(
     relyingPartyId: 'webauthn.io',
     origin: 'https://webauthn.io',
-    entryTitle: 'Webauthn',
-    username: 'ada',
+    accounts: [
+      PasskeyAssertionAccount(entryTitle: 'Webauthn', username: 'ada'),
+    ],
   );
   const creationPrompt = PasskeyCreationPrompt(
     relyingPartyId: 'webauthn.io',
@@ -45,7 +46,7 @@ void main() {
     final service = build();
     addTearDown(service.dispose);
 
-    expect(await service.request(assertionPrompt), isFalse);
+    expect(await service.request(assertionPrompt), isNull);
     // And it is off the screen: nothing is left for the user to approve into
     // a request that has already ended.
     expect(service.pendingListenable.value, isNull);
@@ -66,9 +67,9 @@ void main() {
     addTearDown(service.dispose);
 
     final pending = service.request(assertionPrompt);
-    service.resolve(approved: true);
+    service.resolve(0);
 
-    expect(await pending, isTrue);
+    expect(await pending, 0);
   });
 
   test("an answered prompt's deadline never expires a later one", () async {
@@ -80,8 +81,8 @@ void main() {
     // First prompt is answered well inside its budget, so its timer is still
     // pending when the second prompt opens.
     final first = service.request(assertionPrompt);
-    service.resolve(approved: true);
-    expect(await first, isTrue);
+    service.resolve(0);
+    expect(await first, 0);
 
     final second = service.request(assertionPrompt);
     // Past the first prompt's deadline but not the second's: if the first
@@ -89,9 +90,9 @@ void main() {
     // decline it under the user.
     await Future<void>.delayed(const Duration(milliseconds: 25));
     expect(service.pendingListenable.value, isNotNull);
-    service.resolve(approved: true);
+    service.resolve(0);
 
-    expect(await second, isTrue);
+    expect(await second, 0);
   });
 
   // The regression the deadline itself introduced. Expiring frees the request,
@@ -105,17 +106,18 @@ void main() {
 
       // First prompt expires. Its dialog is, as far as this service knows,
       // still on screen: nothing has answered.
-      expect(await service.request(assertionPrompt), isFalse);
+      expect(await service.request(assertionPrompt), isNull);
 
       // A second sign-in for another site must not be accepted, or the stale
       // dialog's "Sign in" would answer it.
       const other = PasskeyAssertionPrompt(
         relyingPartyId: 'evil.example',
         origin: 'https://evil.example',
-        entryTitle: 'Other',
-        username: 'bob',
+        accounts: [
+          PasskeyAssertionAccount(entryTitle: 'Other', username: 'bob'),
+        ],
       );
-      expect(await service.request(other), isFalse);
+      expect(await service.request(other), isNull);
       expect(
         service.pendingListenable.value,
         isNull,
@@ -130,12 +132,12 @@ void main() {
 
       // The user presses "Sign in" on the stale dialog. It resolves nothing,
       // and it releases the slot.
-      service.resolve(approved: true);
+      service.resolve(0);
 
       final next = service.request(assertionPrompt);
       expect(service.pendingListenable.value, isNotNull);
-      service.resolve(approved: true);
-      expect(await next, isTrue);
+      service.resolve(0);
+      expect(await next, 0);
     });
 
     test('blocks a creation request too, and vice versa', () async {
@@ -145,10 +147,10 @@ void main() {
       await service.request(assertionPrompt);
       expect(await service.requestCreation(creationPrompt), isNull);
 
-      service.resolve(approved: false);
+      service.resolve(null);
 
       await service.requestCreation(creationPrompt);
-      expect(await service.request(assertionPrompt), isFalse);
+      expect(await service.request(assertionPrompt), isNull);
     });
 
     test("a stale creation's late decision creates nothing", () async {
@@ -178,8 +180,8 @@ void main() {
       // ask anything for the rest of the session.
       final next = service.request(assertionPrompt);
       expect(service.pendingListenable.value, isNotNull);
-      service.resolve(approved: true);
-      expect(await next, isTrue);
+      service.resolve(0);
+      expect(await next, 0);
     });
   });
 

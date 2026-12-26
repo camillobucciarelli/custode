@@ -39,51 +39,44 @@ class BrowserSetupScreen extends StatefulWidget {
   State<BrowserSetupScreen> createState() => _BrowserSetupScreenState();
 }
 
-@visibleForTesting
-class BrowserSetupInitialStatus {
-  const BrowserSetupInitialStatus({
-    required this.appBridgeConnected,
-    required this.extensionStepCompleted,
-    required this.nativeHostStepCompleted,
-    required this.connectionStepCompleted,
-  });
-
-  final bool appBridgeConnected;
-  final bool extensionStepCompleted;
-  final bool nativeHostStepCompleted;
-  final bool connectionStepCompleted;
-
-  bool get allConfigured =>
-      extensionStepCompleted &&
-      nativeHostStepCompleted &&
-      connectionStepCompleted;
-}
-
-@visibleForTesting
-BrowserSetupInitialStatus browserSetupInitialStatusForBridge(
-  BridgeCheckResult bridge,
-) {
-  return BrowserSetupInitialStatus(
-    appBridgeConnected: bridge == BridgeCheckResult.connected,
-    extensionStepCompleted: false,
-    nativeHostStepCompleted: false,
-    connectionStepCompleted: false,
-  );
-}
-
 class _BrowserSetupScreenState extends State<BrowserSetupScreen> {
   late final BrowserSetupService _service;
 
-  // Step status
-  _StepStatus _nativeHostStatus = _StepStatus.pending;
-  _StepStatus _extensionStatus = _StepStatus.pending;
-  _StepStatus _connectionStatus = _StepStatus.pending;
+  static const _refreshInterval = Duration(seconds: 2);
+
+  Timer? _refreshTimer;
+  bool _isRefreshing = false;
+
+  BridgeCheckResult _bridge = BridgeCheckResult.notRunning;
+  bool _nativeHostRegistered = false;
+  bool _nativeHostBusy = false;
+  bool _extensionBusy = false;
+  bool _nativeHostFailed = false;
+  bool _extensionFailed = false;
 
   String? _errorMessage;
   String? _nativeHostSetupMessage;
   List<String> _staleManifestPaths = const [];
-  bool _isCheckingConnection = false;
-  bool _appBridgeConnected = false;
+
+  /// A browser has talked to this app, so every step is done, whatever the
+  /// files on disk seem to say.
+  bool get _browserConnected => _bridge == BridgeCheckResult.browserConnected;
+
+  _StepStatus get _extensionStatus => _browserConnected
+      ? _StepStatus.done
+      : _extensionBusy
+      ? _StepStatus.loading
+      : _extensionFailed
+      ? _StepStatus.error
+      : _StepStatus.pending;
+
+  _StepStatus get _nativeHostStatus => _nativeHostBusy
+      ? _StepStatus.loading
+      : _nativeHostFailed
+      ? _StepStatus.error
+      : _browserConnected || _nativeHostRegistered
+      ? _StepStatus.done
+      : _StepStatus.pending;
 
   bool get _usesMacOSCompanionInstaller =>
       defaultTargetPlatform == TargetPlatform.macOS;
@@ -105,61 +98,68 @@ class _BrowserSetupScreenState extends State<BrowserSetupScreen> {
   void initState() {
     super.initState();
     _service = widget.service ?? BrowserSetupService();
-    _checkInitialState();
+    unawaited(_refresh());
+    _refreshTimer = Timer.periodic(_refreshInterval, (_) => _refresh());
+  }
+
+  @override
+  void dispose() {
+    _refreshTimer?.cancel();
+    super.dispose();
   }
 
   // ---------------------------------------------------------------------------
   // Actions
   // ---------------------------------------------------------------------------
 
-  Future<void> _checkInitialState() async {
-    final bridge = await _service.checkBridgeConnection();
-    if (!mounted) return;
-    unawaited(_checkStaleManifest());
-
-    final initialStatus = browserSetupInitialStatusForBridge(bridge);
-    setState(() {
-      _appBridgeConnected = initialStatus.appBridgeConnected;
-      if (initialStatus.extensionStepCompleted) {
-        _extensionStatus = _StepStatus.done;
-      }
-      if (initialStatus.nativeHostStepCompleted) {
-        _nativeHostStatus = _StepStatus.done;
-      }
-      if (initialStatus.connectionStepCompleted) {
-        _connectionStatus = _StepStatus.done;
-      }
-    });
+  /// Reads the real state again. It runs while the screen is open, so the
+  /// steps complete by themselves as the user works in the browser.
+  Future<void> _refresh() async {
+    if (_isRefreshing) return;
+    _isRefreshing = true;
+    try {
+      final bridge = await _service.checkBridgeConnection();
+      final registered = await _service.isNativeHostRegistered();
+      final stale = await _service.staleUserManifests();
+      if (!mounted) return;
+      setState(() {
+        _bridge = bridge;
+        _nativeHostRegistered = registered;
+        _staleManifestPaths = [for (final file in stale) file.path];
+      });
+    } finally {
+      _isRefreshing = false;
+    }
   }
 
   Future<void> _openChromeStore() async {
     setState(() {
-      _extensionStatus = _StepStatus.loading;
+      _extensionBusy = true;
+      _extensionFailed = false;
       _errorMessage = null;
     });
+    var opened = false;
     try {
-      final opened = await _openUrl(
+      opened = await _openUrl(
         Uri.parse(BrowserSetupService.chromeStoreListingUrl),
       );
-      if (!mounted) return;
-      setState(() {
-        _extensionStatus = opened ? _StepStatus.pending : _StepStatus.error;
-        if (!opened) {
-          _errorMessage = 'Impossibile aprire Chrome Web Store. Riprova.';
-        }
-      });
     } catch (_) {
-      if (!mounted) return;
-      setState(() {
-        _extensionStatus = _StepStatus.error;
-        _errorMessage = 'Impossibile aprire Chrome Web Store. Riprova.';
-      });
+      opened = false;
     }
+    if (!mounted) return;
+    setState(() {
+      _extensionBusy = false;
+      _extensionFailed = !opened;
+      if (!opened) {
+        _errorMessage = 'Impossibile aprire Chrome Web Store. Riprova.';
+      }
+    });
   }
 
   Future<void> _installNativeHost() async {
     setState(() {
-      _nativeHostStatus = _StepStatus.loading;
+      _nativeHostBusy = true;
+      _nativeHostFailed = false;
       _nativeHostSetupMessage = null;
       _errorMessage = null;
     });
@@ -180,11 +180,12 @@ class _BrowserSetupScreenState extends State<BrowserSetupScreen> {
                 ? 'Scarica lo zip di Custode dalla release, avvialo e ripeti il passo 2 da quella versione.'
                 : 'Impossibile aprire la pagina delle release GitHub.')
           : opened
-          ? 'Apri il pacchetto scaricato, completa l’installazione e riavvia Chrome.'
+          ? 'Apri il pacchetto scaricato, completa l’installazione e riavvia il browser.'
           : 'Impossibile scaricare Chrome Support per macOS.';
       setState(() {
         _nativeHostSetupMessage = message;
-        _nativeHostStatus = opened ? _StepStatus.pending : _StepStatus.error;
+        _nativeHostBusy = false;
+        _nativeHostFailed = !opened;
         _errorMessage = opened ? null : message;
       });
       return;
@@ -197,34 +198,26 @@ class _BrowserSetupScreenState extends State<BrowserSetupScreen> {
     final message = _nativeHostInstallMessage(result);
     setState(() {
       _nativeHostSetupMessage = message;
-      _nativeHostStatus = success ? _StepStatus.done : _StepStatus.error;
+      _nativeHostBusy = false;
+      _nativeHostFailed = !success;
       _errorMessage = success ? null : message;
     });
+    unawaited(_refresh());
   }
 
   String _nativeHostInstallMessage(NativeHostInstallResult result) {
     switch (result) {
       case NativeHostInstallResult.success:
-        return 'Chrome configurato. Riavvia Chrome e verifica la connessione.';
+        return 'Browser collegati. Riavvia il browser.';
       case NativeHostInstallResult.invalidExtensionId:
-        return 'Configurazione Chrome non valida. Aggiorna Custode e riprova.';
+        return 'Configurazione non valida. Aggiorna Custode e riprova.';
       case NativeHostInstallResult.scriptNotFound:
-        return 'Installer Chrome non disponibile in questa versione di Custode.';
+        return 'Questa versione di Custode non può collegare il browser.';
       case NativeHostInstallResult.unsupportedPlatform:
-        return 'Configurazione automatica di Chrome non supportata su questa piattaforma.';
+        return 'Configurazione automatica non supportata su questa piattaforma.';
       case NativeHostInstallResult.failed:
-        return 'Configurazione Chrome non riuscita. Riprova o reinstalla Custode.';
+        return 'Collegamento non riuscito. Riprova o reinstalla Custode.';
     }
-  }
-
-  Future<void> _checkStaleManifest() async {
-    final stale = await _service.staleUserManifests();
-    if (!mounted) return;
-    setState(
-      () => _staleManifestPaths = stale
-          .map((file) => file.path)
-          .toList(growable: false),
-    );
   }
 
   Future<void> _removeStaleManifest() async {
@@ -242,46 +235,23 @@ class _BrowserSetupScreenState extends State<BrowserSetupScreen> {
     if (removed) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text(
-            'Vecchia registrazione rimossa. Riavvia Chrome e riprova.',
-          ),
+          content: Text('Vecchia registrazione rimossa. Riavvia il browser.'),
         ),
       );
     }
   }
 
-  Future<void> _checkConnection() async {
-    setState(() {
-      _isCheckingConnection = true;
-      _connectionStatus = _StepStatus.loading;
-      _errorMessage = null;
-    });
-
-    final result = await _service.checkBridgeConnection();
-    if (!mounted) return;
-    unawaited(_checkStaleManifest());
-
-    setState(() {
-      _isCheckingConnection = false;
-      switch (result) {
-        case BridgeCheckResult.connected:
-          _appBridgeConnected = true;
-          _connectionStatus = _StepStatus.done;
-        case BridgeCheckResult.noConfig:
-          _appBridgeConnected = false;
-          _connectionStatus = _StepStatus.error;
-          _errorMessage = 'Sblocca il vault in Custode e riprova.';
-        case BridgeCheckResult.notRunning:
-          _appBridgeConnected = false;
-          _connectionStatus = _StepStatus.error;
-          _errorMessage = 'Bridge non raggiungibile. Riavvia Custode, sblocca il vault e riprova.';
-        case BridgeCheckResult.v2AppBridgeUnavailable:
-          _appBridgeConnected = false;
-          _connectionStatus = _StepStatus.error;
-          _errorMessage = 'Collegamento non disponibile. Blocca e sblocca il vault, poi riprova.';
-      }
-    });
-  }
+  String get _connectionDescription => switch (_bridge) {
+    BridgeCheckResult.browserConnected => 'Il browser comunica con Custode.',
+    BridgeCheckResult.connected =>
+      'In attesa del browser. Riavvialo e apri un sito qualsiasi: '
+          'questa schermata si aggiorna da sola.',
+    BridgeCheckResult.noConfig ||
+    BridgeCheckResult.notRunning ||
+    BridgeCheckResult.v2AppBridgeUnavailable =>
+      'Sblocca il vault e tieni Custode aperto. '
+          'Se è già sbloccato, bloccalo e sbloccalo di nuovo.',
+  };
 
   // ---------------------------------------------------------------------------
   // Build
@@ -343,7 +313,7 @@ class _BrowserSetupScreenState extends State<BrowserSetupScreen> {
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
                                     Text(
-                                      'Estensione Chrome',
+                                      'Estensione per il browser',
                                       style: Theme.of(context)
                                           .textTheme
                                           .titleMedium
@@ -353,7 +323,7 @@ class _BrowserSetupScreenState extends State<BrowserSetupScreen> {
                                     ),
                                     const SizedBox(height: 2),
                                     Text(
-                                      'Installa l\'estensione e collegala a Custode',
+                                      'Password e passkey di Custode nel browser',
                                       style: Theme.of(context)
                                           .textTheme
                                           .bodySmall,
@@ -384,7 +354,7 @@ class _BrowserSetupScreenState extends State<BrowserSetupScreen> {
                           _SetupStep(
                             number: 1,
                             title: 'Installa l\'estensione',
-                            description: 'Apri Chrome Web Store e installa l\'estensione Custode.',
+                            description: 'Apri Chrome Web Store dal browser che usi. L\'estensione funziona in Chrome, Edge, Brave e Vivaldi.',
                             status: _extensionStatus,
                             actionLabel: _extensionStatus == _StepStatus.loading
                                 ? 'Apertura in corso…'
@@ -399,42 +369,31 @@ class _BrowserSetupScreenState extends State<BrowserSetupScreen> {
                           // Step 2 — Native Host
                           _SetupStep(
                             number: 2,
-                            title: 'Collega Chrome a Custode',
+                            title: 'Collega il browser a Custode',
                             description: _usesMacOSCompanionInstaller
-                                ? 'Scarica e installa il componente Chrome Support firmato per macOS.'
+                                ? 'Scarica e installa Chrome Support, il componente firmato che collega tutti i browser del Mac.'
                                 : _hasNativeHostInstaller
-                                ? 'Configura automaticamente il collegamento sicuro con Chrome.'
-                                : 'Questa versione di Custode non include il collegamento con Chrome (ad esempio la build Microsoft Store). Usa lo zip della release GitHub per attivarlo.',
+                                ? 'Custode collega in una volta sola tutti i browser presenti su questo computer.'
+                                : 'Questa versione di Custode non include il collegamento con il browser (ad esempio la build Microsoft Store). Usa lo zip della release GitHub per attivarlo.',
                             status: _nativeHostStatus,
                             actionLabel:
                                 _nativeHostStatus == _StepStatus.loading
-                                ? 'Configurazione in corso…'
+                                ? 'Collegamento in corso…'
                                 : _usesMacOSCompanionInstaller
                                 ? 'Scarica Chrome Support'
                                 : _usesSideloadFallback
                                 ? 'Apri le release GitHub'
-                                : 'Configura Chrome',
+                                : _nativeHostStatus == _StepStatus.done
+                                ? 'Ripeti il collegamento'
+                                : 'Collega i browser',
+                            // A browser installed later needs it again.
+                            repeatable:
+                                !_usesMacOSCompanionInstaller &&
+                                !_usesSideloadFallback,
                             onAction: _nativeHostStatus != _StepStatus.loading
                                 ? _installNativeHost
                                 : null,
                           ),
-
-                          // spec-006 T8/PIXEL_SPEC "Command block": shows the
-                          // *real* command `_installNativeHost` runs
-                          // automatically (radius 18, neutral-900/mono-11.5,
-                          // copyable) — transparency for anyone who wants to
-                          // run it by hand, not a new manual-install flow.
-                          if (!_usesMacOSCompanionInstaller &&
-                              _hasNativeHostInstaller) ...[
-                            const SizedBox(height: 10),
-                            _NativeHostCommandBlock(
-                              command: _service.nativeHostInstallCommandText(
-                                browser: NativeHostBrowser.chrome,
-                                extensionId:
-                                    BrowserSetupService.chromeExtensionId,
-                              ),
-                            ),
-                          ],
 
                           if (_nativeHostSetupMessage != null &&
                               _nativeHostStatus != _StepStatus.error) ...[
@@ -447,29 +406,21 @@ class _BrowserSetupScreenState extends State<BrowserSetupScreen> {
 
                           const SizedBox(height: 12),
 
-                          // Step 3 — Verify connection
+                          // Step 3 — completes by itself
                           _SetupStep(
                             number: 3,
-                            title: 'Verifica la connessione',
-                            description: 'Sblocca il vault e tieni Custode aperto, poi verifica che il bridge app sia pronto.',
-                            status: _connectionStatus,
-                            actionLabel: _isCheckingConnection
-                                ? 'Verifica in corso…'
-                                : 'Verifica',
-                            onAction: !_isCheckingConnection
-                                ? _checkConnection
-                                : null,
+                            title: 'Verifica automatica',
+                            description: _connectionDescription,
+                            status: _browserConnected
+                                ? _StepStatus.done
+                                : _StepStatus.pending,
                           ),
 
-                          if (_appBridgeConnected) ...[
+                          if (_browserConnected) ...[
                             const SizedBox(height: 12),
-                            const _AppBridgeStatusBanner(),
+                            const _AllSetBanner(),
                           ],
 
-                          // spec-006 T9: static diagnostic screen, always
-                          // reachable (the app's own bridge-connectivity
-                          // check cannot detect a Chrome-side "native host
-                          // not found" specifically — see the final report).
                           const SizedBox(height: 12),
                           Center(
                             child: TextButton(
@@ -525,14 +476,6 @@ class _BrowserSetupScreenState extends State<BrowserSetupScreen> {
                                   ),
                                 ],
                               ),
-                            ),
-                          ],
-
-                          if (_appBridgeConnected) ...[
-                            const SizedBox(height: 16),
-                            Text(
-                              'Ultimo controllo: riavvia Chrome e apri il popup Custode. La voce Host deve risultare Available.',
-                              style: Theme.of(context).textTheme.bodySmall,
                             ),
                           ],
                         ],
@@ -593,7 +536,7 @@ class _StaleManifestCard extends StatelessWidget {
           Text(
             'Un manifest utente obsoleto sta oscurando quello installato dal '
             'pacchetto Chrome Support: l\'estensione dello store non trova '
-            'il collegamento. Rimuovilo e riavvia Chrome.',
+            'il collegamento. Rimuovilo e riavvia il browser.',
             style: Theme.of(context).textTheme.bodySmall,
           ),
           const SizedBox(height: 4),
@@ -623,16 +566,20 @@ class _SetupStep extends StatelessWidget {
     required this.title,
     required this.description,
     required this.status,
-    required this.actionLabel,
+    this.actionLabel,
     this.onAction,
+    this.repeatable = false,
   });
 
   final int number;
   final String title;
   final String description;
   final _StepStatus status;
-  final String actionLabel;
+  final String? actionLabel;
   final VoidCallback? onAction;
+
+  /// Keeps the action on screen once the step is done.
+  final bool repeatable;
 
   // spec-006 T8/PIXEL_SPEC "Step cards": radius 24 padding 16 — done card
   // `positiveTint` + 40-square check, active card `surface` + numbered
@@ -733,10 +680,11 @@ class _SetupStep extends StatelessWidget {
                       color: isError ? textColor : colors.textSecondary,
                     ),
                   ),
-                  if (!isDone && !isPendingUnreached) ...[
+                  if (actionLabel case final label?
+                      when !isPendingUnreached && (!isDone || repeatable)) ...[
                     const SizedBox(height: 10),
                     KvPillButton(
-                      label: actionLabel,
+                      label: label,
                       onPressed: onAction,
                       expand: false,
                       compact: true,
@@ -954,6 +902,16 @@ class HostNotFoundDiagnosticScreen extends StatelessWidget {
                   ],
                 ),
               ),
+              if (defaultTargetPlatform != TargetPlatform.macOS &&
+                  service.canRunNativeHostInstaller) ...[
+                const SizedBox(height: 12),
+                _NativeHostCommandBlock(
+                  command: service.nativeHostInstallCommandText(
+                    browser: NativeHostBrowser.chrome,
+                    extensionId: BrowserSetupService.chromeExtensionId,
+                  ),
+                ),
+              ],
               const SizedBox(height: 20),
               KvPillButton(
                 label: 'Riprova la verifica',
@@ -1021,8 +979,8 @@ class _InlineStatusMessage extends StatelessWidget {
   }
 }
 
-class _AppBridgeStatusBanner extends StatelessWidget {
-  const _AppBridgeStatusBanner();
+class _AllSetBanner extends StatelessWidget {
+  const _AllSetBanner();
 
   @override
   Widget build(BuildContext context) {
@@ -1039,7 +997,7 @@ class _AppBridgeStatusBanner extends StatelessWidget {
           const SizedBox(width: 8),
           Expanded(
             child: Text(
-              'Custode è pronto per collegarsi all\'estensione Chrome.',
+              'Tutto pronto. Per i suggerimenti nella pagina e per le passkey, apri il popup di Custode nel browser e scegli Turn on accanto a In-page autofill overlay.',
               style: Theme.of(context).textTheme.bodySmall,
             ),
           ),

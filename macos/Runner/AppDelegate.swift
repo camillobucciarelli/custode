@@ -91,7 +91,7 @@ class AppDelegate: FlutterAppDelegate {
     statusItem = item
   }
 
-  private func showMainWindow() {
+  func showMainWindow() {
     NSApp.activate(ignoringOtherApps: true)
     mainFlutterWindow?.makeKeyAndOrderFront(nil)
   }

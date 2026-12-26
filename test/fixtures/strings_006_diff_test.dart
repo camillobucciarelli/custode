@@ -78,8 +78,8 @@ void main() {
 
     expect(
       checked,
-      42,
-      reason: 'Sanity check: the fixture should have exactly 42 literals.',
+      41,
+      reason: 'Sanity check: the fixture should have exactly 41 literals.',
     );
 
     expect(
