@@ -159,6 +159,10 @@ The release will move to the pipeline shared with the other apps ([`camillobucci
 
 Website source is `site/` (`site/README.md` has the fragment conventions and how to add a guide). Build with `python3 site/build.py` (standard library only, output in `build/site`), check with `bash tool/release/download_check.sh`. Four rules: every internal link is relative and names its `.html` file (R2 serves no directory index, so `it/index.html`, never `it/`); fonts are self-hosted from `assets/fonts/` and no page loads anything from another host; content exists in both languages under the same path; downloads come from the bucket only, so no page links to GitHub releases (the check fails on one). The privacy page is rendered from `PRIVACY.md` at build time: when the policy changes, also check the Italian summary in `site/content/it/privacy.html`.
 
+### Passkey browser allowlist
+
+`android/app/src/main/res/raw/passkey_privileged_apps.json` is Google's list of the browsers whose web origin Android passkey sign-in trusts. It is committed: with each `X.Y.Z` bump run `tool/update_passkey_privileged_apps.sh`, which downloads and validates it, and commit the difference in a PR. Never edit it by hand.
+
 ### Branch model
 
 `main` is the trunk and the default base for every branch: features, fixes and
