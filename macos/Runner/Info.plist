@@ -50,7 +50,7 @@
 	<key>SUFeedURL</key>
 	<string>https://custode.camillobucciarelli.dev/macos/appcast.xml</string>
 	<key>SUPublicEDKey</key>
-	<string>SPARKLE_PUBLIC_KEY</string>
+	<string>mZMVrxc52VwOAIyESOR9I7DTQb6enhG+OfsuPKXNkTg=</string>
 	<key>SURequireSignedFeed</key>
 	<true/>
 	<key>SUVerifyUpdateBeforeExtraction</key>
