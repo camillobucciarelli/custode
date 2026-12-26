@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:fake_async/fake_async.dart';
+import 'package:flutter/foundation.dart' show TargetPlatform;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -37,6 +38,59 @@ void main() {
     ]) {
       expect(await fetch(() async => response), isNull, reason: response.body);
     }
+  });
+
+  test('the feed follows platform and channel', () {
+    const site = 'https://custode.camillobucciarelli.dev';
+    const android = TargetPlatform.android, macOS = TargetPlatform.macOS;
+    expect(updateFeedUrl(android, ''), '$site/latest.json');
+    expect(
+      updateFeedUrl(android, 'release'),
+      '$site/android/latest/version.json',
+    );
+    expect(
+      updateFeedUrl(macOS, 'beta'),
+      '$site/macos/beta-latest/version.json',
+    );
+    expect(updateFeedUrl(TargetPlatform.iOS, 'beta'), '$site/latest.json');
+  });
+
+  test('version.json: reads its URL and needs a valid build', () async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    late Uri asked;
+    var body = '';
+    final gateway = HttpUpdateCheckGateway(
+      prefs,
+      MockClient((request) async {
+        asked = request.url;
+        return http.Response(body, 200);
+      }),
+      channel: 'beta',
+      platform: TargetPlatform.linux,
+    );
+    body = '{"version":"1.2.0","build":121,"url":"https://example.org/x"}';
+    expect(await gateway.fetchLatestVersion(), '1.2.0+121');
+    expect(asked.path, '/linux/beta-latest/version.json');
+    for (body in [
+      '{"version":"1.2.0"}',
+      '{"version":"1.2.0","build":"121"}',
+      '{"version":"1.2.0","build":0}',
+      '{"version":"1.2.0-beta","build":121}',
+    ]) {
+      expect(await gateway.fetchLatestVersion(), isNull, reason: body);
+    }
+  });
+
+  test('a release build does not see the version a beta had found', () async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final client = MockClient((_) async => http.Response('', 500));
+    final beta = HttpUpdateCheckGateway(prefs, client, channel: 'beta');
+    await beta.setLatestVersion('9.0.0+9');
+    expect(beta.latestVersion, '9.0.0+9');
+    final release = HttpUpdateCheckGateway(prefs, client, channel: 'release');
+    expect(release.latestVersion, isNull);
   });
 
   test('exceptions are swallowed', () async {

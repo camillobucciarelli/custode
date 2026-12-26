@@ -510,7 +510,7 @@ class _VaultSettingsDestinationState extends State<_VaultSettingsDestination>
           ),
           child: const LicensePage(
             applicationName: _kApplicationName,
-            applicationVersion: kApplicationVersion,
+            applicationVersion: kRunningVersion,
             applicationLegalese: _kApplicationLegalese,
           ),
         ),
@@ -796,7 +796,7 @@ class _VaultSettingsDestinationState extends State<_VaultSettingsDestination>
               _SettingsRow(
                 glyph: AppGlyph.info,
                 title: 'Version',
-                subtitle: kApplicationVersion,
+                subtitle: kRunningVersion,
                 onTap: null,
               ),
               if (updateCheck.supported) ...[

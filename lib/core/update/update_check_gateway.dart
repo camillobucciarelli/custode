@@ -16,6 +16,7 @@ abstract interface class UpdateCheckGateway {
   String? get notifiedVersion;
   Future<void> setNotifiedVersion(String value);
 
-  /// Strict `X.Y.Z` from the remote `latest.json`, or null on any failure.
+  /// Strict `X.Y.Z` or `X.Y.Z+N` from the remote version file, or null on any
+  /// failure.
   Future<String?> fetchLatestVersion();
 }
