@@ -81,28 +81,75 @@
   }
 
   /**
-   * The shape a relying party's own JS reads off the resolved promise.
+   * Resolves like [request], but rejects as soon as [signal] aborts.
    *
-   * Not a real `PublicKeyCredential`: the constructor is not callable from
-   * here, and a site that checks `instanceof` will reject this. That is the
-   * documented limit of the desktop path (research R12) — sites that only
-   * read the fields, which is the common case, work.
+   * An aborted sign-in belongs to the site: its promise must settle then, not
+   * when somebody answers a dialog in another window.
    */
+  function untilAborted(request, signal) {
+    if (!signal) return request;
+    return new Promise((resolve, reject) => {
+      const onAbort = () => reject(signal.reason);
+      signal.addEventListener("abort", onAbort, { once: true });
+      request.then(resolve, reject).finally(() =>
+        signal.removeEventListener("abort", onAbort)
+      );
+    });
+  }
+
+  /**
+   * Makes `instanceof PublicKeyCredential` and friends hold.
+   *
+   * None of these classes has a usable constructor, so the prototype is set on
+   * a plain object. The own properties shadow the native accessors, which would
+   * throw on an object the browser did not create. That is also why every
+   * method a site can call, `toJSON` included, has to be an own property.
+   */
+  function withPrototype(object, className) {
+    const prototype = window[className]?.prototype;
+    return prototype ? Object.setPrototypeOf(object, prototype) : object;
+  }
+
+  /** The shape a relying party's own JS reads off the resolved promise. */
   function toCredential(result) {
-    const rawId = bufferFromBase64Url(result.credentialId);
-    return {
-      id: result.credentialId,
-      rawId,
-      type: "public-key",
-      authenticatorAttachment: "cross-platform",
-      response: {
+    const response = withPrototype(
+      {
         clientDataJSON: bufferFromBase64Url(result.clientDataJSON),
         authenticatorData: bufferFromBase64Url(result.authenticatorData),
         signature: bufferFromBase64Url(result.signature),
         userHandle: result.userHandle ? bufferFromBase64Url(result.userHandle) : null,
       },
-      getClientExtensionResults: () => ({}),
+      "AuthenticatorAssertionResponse"
+    );
+    const responseJson = {
+      clientDataJSON: result.clientDataJSON,
+      authenticatorData: result.authenticatorData,
+      signature: result.signature,
     };
+    if (result.userHandle) responseJson.userHandle = result.userHandle;
+    return publicKeyCredential(result.credentialId, response, responseJson, {});
+  }
+
+  function publicKeyCredential(credentialId, response, responseJson, extensions) {
+    return withPrototype(
+      {
+        id: credentialId,
+        rawId: bufferFromBase64Url(credentialId),
+        type: "public-key",
+        authenticatorAttachment: "platform",
+        response,
+        getClientExtensionResults: () => ({ ...extensions }),
+        toJSON: () => ({
+          id: credentialId,
+          rawId: credentialId,
+          type: "public-key",
+          authenticatorAttachment: "platform",
+          clientExtensionResults: { ...extensions },
+          response: { ...responseJson },
+        }),
+      },
+      "PublicKeyCredential"
+    );
   }
 
   credentials.get = async function get(options) {
@@ -113,9 +160,8 @@
       return originalGet(options);
     }
 
-    // An abort the site already fired, or fires while we are asking, belongs
-    // to the site's own promise: pass it through untouched rather than
-    // resolving with a credential nobody is waiting for any more.
+    // An abort the site already fired belongs to the site's own promise: pass
+    // it through untouched. One fired while we ask is `untilAborted`'s job.
     if (options?.signal?.aborted) return originalGet(options);
 
     // Conditional (and silent) mediation is passkey autofill, not a sign-in
@@ -147,7 +193,10 @@
       return originalGet(options);
     }
 
-    const result = await askExtension("passkey-get", request);
+    const result = await untilAborted(
+      askExtension("passkey-get", request),
+      options.signal
+    );
     // Every refusal — no passkey here, the user declined, the app is locked,
     // the extension never answered — falls through to the browser's own
     // authenticator. Custode having nothing to offer must never stop a
@@ -172,6 +221,9 @@
       const publicKey = options?.publicKey;
       if (!publicKey || !publicKey.challenge) return originalCreate(options);
       if (options?.signal?.aborted) return originalCreate(options);
+      // The site offers a silent upgrade to a passkey after a password
+      // sign-in. The contract is no interruption, so no dialog of ours.
+      if (options?.mediation === "conditional") return originalCreate(options);
 
       // Custode creates ES256 credentials only. A site that will not accept
       // ES256 is one this authenticator cannot serve, so it goes straight to
@@ -206,41 +258,85 @@
       const result = await askExtension("passkey-create", request);
       if (!result || result.ok !== true) return originalCreate(options);
       try {
-        return toRegistrationCredential(result);
+        return toRegistrationCredential(result, publicKey);
       } catch {
         return originalCreate(options);
       }
     };
   }
 
-  /**
-   * The registration shape a relying party reads. Same documented limit as the
-   * sign-in one: a plain object, not a real `PublicKeyCredential`.
-   */
-  function toRegistrationCredential(result) {
-    const rawId = bufferFromBase64Url(result.credentialId);
+  /** The registration shape a relying party reads. */
+  function toRegistrationCredential(result, publicKeyOptions) {
     const attestationObject = bufferFromBase64Url(result.attestationObject);
-    const clientDataJSON = bufferFromBase64Url(result.clientDataJSON);
+    const authenticatorData = authenticatorDataFrom(attestationObject);
     const publicKey = result.publicKeyCose
-      ? bufferFromBase64Url(result.publicKeyCose)
+      ? spkiFromCoseP256(bufferFromBase64Url(result.publicKeyCose))
       : null;
-    return {
-      id: result.credentialId,
-      rawId,
-      type: "public-key",
-      authenticatorAttachment: "cross-platform",
-      response: {
-        clientDataJSON,
+    const transports = ["internal", "hybrid"];
+    const response = withPrototype(
+      {
+        clientDataJSON: bufferFromBase64Url(result.clientDataJSON),
         attestationObject,
-        // The three accessors a modern relying party calls instead of parsing
-        // the attestation object itself.
-        getTransports: () => ["internal", "hybrid"],
+        // The accessors a modern relying party calls instead of parsing the
+        // attestation object itself.
+        getTransports: () => [...transports],
         getPublicKeyAlgorithm: () => -7,
         getPublicKey: () => publicKey,
-        getAuthenticatorData: () => authenticatorDataFrom(attestationObject),
+        getAuthenticatorData: () => authenticatorData,
       },
-      getClientExtensionResults: () => ({}),
+      "AuthenticatorAttestationResponse"
+    );
+    const responseJson = {
+      clientDataJSON: result.clientDataJSON,
+      attestationObject: result.attestationObject,
+      authenticatorData: base64UrlFromBuffer(authenticatorData),
+      transports,
+      publicKeyAlgorithm: -7,
     };
+    if (publicKey) responseJson.publicKey = base64UrlFromBuffer(publicKey);
+    // Every passkey Custode stores can be found without a credential id.
+    const extensions = publicKeyOptions.extensions?.credProps
+      ? { credProps: { rk: true } }
+      : {};
+    return publicKeyCredential(
+      result.credentialId,
+      response,
+      responseJson,
+      extensions
+    );
+  }
+
+  /**
+   * DER SubjectPublicKeyInfo, which is what `getPublicKey()` must return, out
+   * of the COSE key the app sends.
+   *
+   * The app writes one fixed 77-byte ES256 layout (`_coseKeyFor`): a 10-byte
+   * header, x, 3 bytes, y. Anything else answers null, which the WebAuthn spec
+   * defines as "not available", instead of a key in the wrong format.
+   */
+  function spkiFromCoseP256(cose) {
+    const bytes = new Uint8Array(cose);
+    const header = [0xa5, 0x01, 0x02, 0x03, 0x26, 0x20, 0x01, 0x21, 0x58, 0x20];
+    const between = [0x22, 0x58, 0x20];
+    if (
+      bytes.length !== 77 ||
+      !header.every((byte, i) => bytes[i] === byte) ||
+      !between.every((byte, i) => bytes[42 + i] === byte)
+    ) {
+      return null;
+    }
+    // SEQUENCE { SEQUENCE { id-ecPublicKey, prime256v1 }, BIT STRING } and the
+    // 0x04 that starts an uncompressed point.
+    const prefix = [
+      0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02,
+      0x01, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03,
+      0x42, 0x00, 0x04,
+    ];
+    return new Uint8Array([
+      ...prefix,
+      ...bytes.subarray(10, 42),
+      ...bytes.subarray(45, 77),
+    ]).buffer;
   }
 
   /**
