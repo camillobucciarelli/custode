@@ -1,5 +1,7 @@
 #include "flutter_window.h"
 
+#include <flutter/standard_method_codec.h>
+
 #include <optional>
 
 #include "flutter/generated_plugin_registrant.h"
@@ -25,6 +27,35 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
+
+  // See lib/core/utils/desktop_window.dart.
+  window_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(),
+          "dev.camillobucciarelli.custode/window",
+          &flutter::StandardMethodCodec::GetInstance());
+  window_channel_->SetMethodCallHandler(
+      [this](const flutter::MethodCall<flutter::EncodableValue>& call,
+             std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
+                 result) {
+        if (call.method_name() != "bringToFront") {
+          result->NotImplemented();
+          return;
+        }
+        HWND window = GetHandle();
+        if (::IsIconic(window)) {
+          ::ShowWindow(window, SW_RESTORE);
+        }
+        // Windows refuses this to a process that is not in front. The taskbar
+        // button then asks for attention until the user opens the window.
+        if (!::SetForegroundWindow(window)) {
+          FLASHWINFO flash = {sizeof(FLASHWINFO), window,
+                              FLASHW_TRAY | FLASHW_TIMERNOFG, 0, 0};
+          ::FlashWindowEx(&flash);
+        }
+        result->Success();
+      });
+
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
@@ -40,6 +71,7 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  window_channel_ = nullptr;
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }

@@ -20,6 +20,12 @@ const NATIVE_TIMEOUT_MS = 3000;
 // stalled app still ends in a refusal rather than a hang.
 const PASSKEY_NATIVE_TIMEOUT_MS = 95000;
 
+// Both passkey calls wait on a person. Registration matters most: if the
+// worker gives up first, the site falls back to the browser while the app
+// still shows its prompt, and an approval then writes a passkey to the vault
+// that the site never heard about.
+const PROMPTING_NATIVE_TYPES = new Set(["passkeyAssert", "passkeyCreate"]);
+
 function createRequestId() {
   if (globalThis.crypto?.randomUUID) {
     return globalThis.crypto.randomUUID();
@@ -54,8 +60,9 @@ function withTimeout(promise, timeoutMs) {
 }
 
 async function sendNativeV2(type, payload = {}) {
-  const timeoutMs =
-    type === "passkeyAssert" ? PASSKEY_NATIVE_TIMEOUT_MS : NATIVE_TIMEOUT_MS;
+  const timeoutMs = PROMPTING_NATIVE_TYPES.has(type)
+    ? PASSKEY_NATIVE_TIMEOUT_MS
+    : NATIVE_TIMEOUT_MS;
   const request = {
     version: PROTOCOL_VERSION,
     id: createRequestId(),

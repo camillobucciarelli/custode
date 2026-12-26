@@ -13,6 +13,10 @@ data from your device. The only server the developer operates is a static file
 host used by the optional, off-by-default update check described below; it
 receives no identifiers and no vault data.
 
+The same host serves the website, `custode.camillobucciarelli.dev`. The website,
+unlike the application, has visit statistics and a security cookie, both from
+Cloudflare: see "Website" below.
+
 ## Data stored on your device
 
 | Data | Where | Purpose |
@@ -174,18 +178,42 @@ request to those sites.
 The only connection to a server operated by the developer is the optional
 update check above. It is off unless you turn it on.
 
+## Website
+
+This section concerns only the website `custode.camillobucciarelli.dev`, not the
+application. The website and the downloads are hosted on Cloudflare, which
+receives the technical data of each request, such as the IP address and the
+browser type, and keeps it as described in its privacy policy
+(`www.cloudflare.com/privacypolicy`). The website has no advertising. Cloudflare adds two things to its pages:
+
+- **Statistics.** The Cloudflare Web Analytics script, loaded from
+  `static.cloudflareinsights.com`, counts visits and measures loading times. The
+  developer sees only aggregate data, for the last six months. According to
+  Cloudflare, the script uses no cookies, stores nothing in the browser, does not
+  fingerprint the device, and the IP address is not kept in the statistics.
+- **Security cookie.** Cloudflare checks that the visit does not come from an
+  automated program and saves the result in the `cf_clearance` cookie. The cookie
+  lasts at most one year and is valid for all websites under
+  `camillobucciarelli.dev`. You can delete it at any time in your browser
+  settings.
+
+If you change the language of the website, the choice is saved only in your
+browser. The legal basis is the legitimate interest in offering the website and
+the downloads, protecting them, and knowing how much they are used.
+
 ## Third parties
 
-There are no analytics providers, advertising networks, or data processors. No
-data is sold, shared, or disclosed, because none is collected. The only third
-parties involved are Google and Dropbox, each only for the cloud sync you choose
-to enable under your own account, and Cloudflare, which hosts the static file of
-the optional update check.
+The application has no analytics providers, advertising networks, or data
+processors, and no data from it is sold, shared, or disclosed, because none is
+collected. The only third parties involved are Google and Dropbox, each only for
+the cloud sync you choose to enable under your own account, and Cloudflare, which
+hosts the static file of the optional update check, the website and the
+downloads.
 
 ## Your rights
 
-Because no personal data is collected or processed by the developer, there is
-no data to access, correct, export, or erase on the developer's side. All your
+Because the application sends no personal data to the developer, there is
+no application data to access, correct, export, or erase on the developer's side. All your
 data is under your direct control:
 
 - **Export:** your vault is a standard `.kdbx` file, readable by KeePass and
@@ -194,8 +222,11 @@ data is under your direct control:
   removes the keystore entries. Delete any cloud copy from your own
   Drive or Dropbox.
 
-Under the GDPR the developer acts as a data controller with no processing
-activity. Enquiries may be sent to the contact address above.
+Under the GDPR the developer is the data controller for the website only, as
+described under "Website"; the application involves no processing by the
+developer. For the website you can ask for access, rectification, erasure and
+restriction, and object to the processing, by writing to the contact address
+above. You can also lodge a complaint with your data protection authority.
 
 ## Children
 

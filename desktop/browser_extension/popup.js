@@ -345,6 +345,15 @@ function renderStatusMessage(text, isError) {
 
 // ---------- rendering: the four states ----------
 
+/** The user-facing setup guide, in the browser's language when we have it. */
+function setupGuideUrl() {
+  const italian = (navigator.language || "").toLowerCase().startsWith("it");
+  return (
+    "https://custode.camillobucciarelli.dev/" +
+    `${italian ? "it/" : ""}guides/autofill-chrome-edge.html`
+  );
+}
+
 function renderHostMissingState() {
   setMarkDim(true);
   clearBody();
@@ -365,9 +374,7 @@ function renderHostMissingState() {
   const showMe = el("button", "primary-pill-btn", "Show me how");
   showMe.type = "button";
   showMe.addEventListener("click", () => {
-    chrome.tabs.create({
-      url: "https://github.com/camillobucciarelli/custode/blob/main/docs/desktop_browser_autofill.md",
-    }); // Deep link to the native-host setup doc (no in-app browser-setup screen to link to yet).
+    chrome.tabs.create({ url: setupGuideUrl() });
   });
   const checkAgain = el("button", "secondary-pill-btn", "Check again");
   checkAgain.type = "button";
@@ -643,7 +650,7 @@ function overlayControlCopy(state) {
     case "enabled":
       return {
         title: OVERLAY_TITLE,
-        meta: "On for all sites. Custode still shows only exact matches.",
+        meta: "On for all sites, passkeys included. Only exact matches are shown.",
         action: "Turn off",
       };
     case "denied":
@@ -655,7 +662,7 @@ function overlayControlCopy(state) {
     default:
       return {
         title: OVERLAY_TITLE,
-        meta: "Off. Turning it on asks for access to all http(s) sites.",
+        meta: "Off, and passkeys with it. Turning it on asks for access to all http(s) sites.",
         action: "Turn on",
       };
   }
@@ -670,7 +677,8 @@ const OVERLAY_SCOPE_NOTE =
   "The overlay needs access to every http(s) site because Chrome cannot grant " +
   "it site by site as you browse. It does not read page content: it shows a " +
   "suggestion box next to a login field, and only for entries already saved " +
-  "in your vault that match the exact site, scheme and port.";
+  "in your vault that match the exact site, scheme and port. The same switch " +
+  "lets sites use the passkeys in your vault; Custode asks you every time.";
 
 function renderOverlayControl(state, onToggle) {
   const copy = overlayControlCopy(state);

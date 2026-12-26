@@ -103,6 +103,49 @@ void main() {
       expect(data['supportedMessages'], contains('revealForFill'));
     });
 
+    test('status does not trust files left by an app that is gone', () async {
+      final store = DesktopBrowserAutofillCacheStore(
+        directory: await Directory.systemTemp.createTemp('kv-native-host-'),
+      );
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      server.listen((request) async {
+        request.response.write(jsonEncode({'ok': true, 'data': {}}));
+        await request.response.close();
+      });
+      await store.writeMetadataCache(
+        const DesktopBrowserAutofillMetadataCache(
+          version: desktopBrowserAutofillCacheVersion,
+          databaseId: 'db-1',
+          cacheGeneration: 'cache-gen-1',
+          generatedAtEpochMs: 1,
+          entries: [],
+        ),
+      );
+      await store.writeBridgeDescriptor(
+        DesktopBrowserAutofillBridgeDescriptor(
+          version: desktopBrowserAutofillBridgeDescriptorVersion,
+          port: server.port,
+          token: 'test-token-test-token-test-token-test-token',
+          databaseId: 'db-1',
+          cacheGeneration: 'cache-gen-1',
+          bridgeGeneration: 'bridge-gen-1',
+          createdAtEpochMs: 1,
+        ),
+      );
+      Future<Object?> vaultConnected() async {
+        final response = await handleNativeHostRequest({
+          'version': nativeProtocolVersion,
+          'type': 'status',
+        }, store: store);
+        final data = response['data']! as Map<String, Object?>;
+        return (data['vault']! as Map<String, Object?>)['connected'];
+      }
+
+      expect(await vaultConnected(), isTrue);
+      await server.close(force: true);
+      expect(await vaultConnected(), isFalse);
+    });
+
     test(
       'queryCredentials returns a safe app bridge error, never secrets',
       () async {
@@ -2295,6 +2338,9 @@ class _FakeGenerateBridge {
 
   final HttpServer server;
   final String token;
+
+  /// Requests that ask the app to do something. `/status` is the liveness ping
+  /// `hello` and `status` send, and it carries no work.
   int requestCount = 0;
   Map<String, Object?>? lastPayload;
   bool stall = false;
@@ -2326,7 +2372,7 @@ class _FakeGenerateBridge {
   }
 
   Future<void> _handleRequest(HttpRequest request) async {
-    requestCount += 1;
+    if (request.uri.path != '/status') requestCount += 1;
     if (stall) {
       // Never answer; the host's 2-second budget must fire. The server is
       // force-closed in teardown.
@@ -2754,6 +2800,9 @@ class _FakePasskeyBridge {
 
   final HttpServer server;
   final String token;
+
+  /// Requests that ask the app to do something. `/status` is the liveness ping
+  /// `hello` and `status` send, and it carries no work.
   int requestCount = 0;
   Map<String, Object?>? lastPayload;
   String? refusalReason;
@@ -2779,7 +2828,7 @@ class _FakePasskeyBridge {
   Future<void> close() => server.close(force: true);
 
   Future<void> _handleRequest(HttpRequest request) async {
-    requestCount += 1;
+    if (request.uri.path != '/status') requestCount += 1;
     request.response.headers.contentType = ContentType.json;
     final path = request.uri.path;
     if (request.method != 'POST' ||

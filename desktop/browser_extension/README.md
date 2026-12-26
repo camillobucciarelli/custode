@@ -85,10 +85,20 @@ permission is requested.
   falls through to the browser's own authenticator, so a security key or a
   platform passkey keeps working exactly as before.
 
-**Known limit.** The resolved credential is a plain object with the WebAuthn
-fields on it, not a real `PublicKeyCredential` — that constructor is not
-reachable from a content script. Sites that read the fields work; a site that
-checks `instanceof PublicKeyCredential` falls back to the browser.
+**What the site gets back.** An object that passes
+`instanceof PublicKeyCredential` and has `toJSON()`, with
+`authenticatorAttachment: "platform"`. `getPublicKey()` returns DER
+`SubjectPublicKeyInfo`, as WebAuthn requires. If the site aborts a sign-in while
+the app is asking, its promise rejects at once.
+
+**What stays with the browser.** Conditional and silent mediation, for sign-in
+and registration alike: neither may interrupt the user. A registration on a page
+the user has not touched goes to the browser too.
+
+**Time to answer.** The app's prompt stays open for 80 seconds, the native host
+waits 90 and the extension 95, for sign-in and registration alike. The order
+matters: if the extension gave up first, approving the prompt would save a
+passkey the site never heard about.
 
 **Creating a passkey** works the same way, with two extra rules. Custode
 creates ES256 credentials only, so a site that will not accept ES256 goes

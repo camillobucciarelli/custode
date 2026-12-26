@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -22,6 +23,7 @@ class DesktopBrowserAutofillCoordinator
     this.passkeyCoordinator,
     this.passkeyApprovals,
     this.currentKeyFilePath,
+    this.refreshNativeHost,
   });
 
   final DesktopBrowserAutofillCacheStore store;
@@ -52,6 +54,11 @@ class DesktopBrowserAutofillCoordinator
   /// user has already confirmed.
   final Future<String?> Function()? currentKeyFilePath;
 
+  /// Brings the installed native host up to this app's version. It never
+  /// throws, and it runs once per app start, at the first publish.
+  final Future<bool> Function()? refreshNativeHost;
+  bool _nativeHostRefreshed = false;
+
   @override
   Future<void> publishVault({
     required String databasePath,
@@ -60,6 +67,10 @@ class DesktopBrowserAutofillCoordinator
     pendingGeneration?.clearAll();
     if (store.directory == null) {
       return;
+    }
+    if (!_nativeHostRefreshed) {
+      _nativeHostRefreshed = true;
+      if (refreshNativeHost case final refresh?) unawaited(refresh());
     }
     var metadataPublished = false;
     try {
@@ -138,7 +149,7 @@ class DesktopBrowserAutofillCoordinator
             );
           }
           // The vault on disk now holds a passkey this session's caches do
-          // not. Until they are rebuilt, `_findPasskey` cannot see the new
+          // not. Until they are rebuilt, `_findPasskeys` cannot see the new
           // credential and the bridge may not even advertise
           // `passkeyAssertV1`, so signing in right after registering would
           // fall through to the browser. The app window republishes on the
