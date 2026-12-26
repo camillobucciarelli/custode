@@ -9,12 +9,20 @@
 # the same page in each language; and no
 # HTML parser errors (xmllint's HTML4 parser, so HTML5 and SVG tags it does not know are not errors).
 # Usage: download_check.sh [output dir]   (default: build/site)
+#        download_check.sh --release      the site officina's release pipeline publishes: tool/ci/site.sh
 set -euo pipefail
 out=${1:-build/site}
 command -v xmllint > /dev/null || { echo "xmllint not found"; exit 1; }
-python3 "$(dirname "$0")/../../site/build.py" "$out"
+if [ "$out" = --release ]; then
+  out=build/site
+  tool/ci/site.sh
+  export RELEASE=1
+else
+  python3 "$(dirname "$0")/../../site/build.py" "$out"
+fi
 
 python3 - "$out" << 'PY'
+import json, os
 import re, sys
 from html.parser import HTMLParser
 from pathlib import Path
@@ -22,9 +30,16 @@ from pathlib import Path
 out = Path(sys.argv[1]).resolve()
 BASE = "https://custode.camillobucciarelli.dev/"
 # Published by the workflow next to the site, not by the build: the only internal links allowed to dangle.
-DOWNLOADS = ["android/latest/Custode.apk", "windows/latest/Custode-windows.zip", "linux/latest/Custode-linux.zip",
-             "android/__VERSION__/Custode-__VERSION__.apk", "windows/__VERSION__/Custode-__VERSION__-windows.zip",
-             "linux/__VERSION__/Custode-__VERSION__-linux.zip"]
+DOWNLOADS = {"download.html": [
+    "android/latest/Custode.apk", "windows/latest/Custode-windows.zip", "linux/latest/Custode-linux.zip",
+    "android/__VERSION__/Custode-__VERSION__.apk", "windows/__VERSION__/Custode-__VERSION__-windows.zip",
+    "linux/__VERSION__/Custode-__VERSION__-linux.zip"]}
+RELEASE = "RELEASE" in os.environ
+if RELEASE:  # the names officina gives the files
+    FILES = {"macos": "dmg", "android": "apk", "windows": "zip", "linux": "tar.gz"}
+    DOWNLOADS = {page: [f"{platform}/{name}.{ext}" for platform, ext in FILES.items()
+                        for name in ("__VERSION__/Custode-__VERSION__", f"{latest}/Custode")]
+                 for page, latest in (("download.html", "latest"), ("beta/download.html", "beta-latest"))}
 errors = []
 
 
@@ -102,7 +117,7 @@ for name, page in pages.items():
                 error(f"{url} leaves the site")
                 continue
             bucket_key = target.relative_to(out).as_posix()
-            if bucket_key in DOWNLOADS:
+            if bucket_key in DOWNLOADS.get(name.removeprefix("it/"), []):
                 if "download" not in attrs:
                     error(f"{url} has no download attribute")
             elif not target.is_file():
@@ -110,17 +125,27 @@ for name, page in pages.items():
             elif anchor and anchor not in pages[bucket_key].ids:
                 error(f"{url}: no id=\"{anchor}\" in the target page")
 
-for name in ["download.html", "it/download.html"]:
+for name in [lang + page for page in DOWNLOADS for lang in ("", "it/")]:
     if name not in pages:
+        errors.append(f"{name}: page missing")
         continue
     links = [(out / name).parent.joinpath(attrs["href"]).resolve() for tag, attrs in pages[name].tags
              if tag == "a" and "download" in attrs]
-    for download in DOWNLOADS:  # once per language, as before
+    for download in DOWNLOADS[name.removeprefix("it/")]:  # once per language, as before
         count = links.count(out / download)
         if count != 1:
             errors.append(f"{name}: link {download} found {count} times, expected 1")
     if "Custode __VERSION__" not in (out / name).read_text(encoding="utf-8"):
         errors.append(f"{name}: no visible __VERSION__ placeholder")
+    robots = [attrs.get("content") for tag, attrs in pages[name].tags if tag == "meta" and attrs.get("name") == "robots"]
+    if robots != (["noindex"] if "beta/" in name else []):
+        errors.append(f"{name}: robots is {robots}")
+
+if RELEASE:
+    # Installed apps up to 1.1.0 accept only a strict X.Y.Z here.
+    latest = (out / "latest.json").read_text().replace("__SHORT_VERSION__", "1.2.3").replace("__BUILD__", "45")
+    if json.loads(latest) != {"version": "1.2.3", "build": 45}:
+        errors.append(f"latest.json: {latest}")
 
 for file in sorted(out.rglob("*")):
     if file.suffix not in (".html", ".css", ".js"):

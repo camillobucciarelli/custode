@@ -125,6 +125,13 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # Both builds of the website: today's release.yml and officina's pipeline.
+      - name: Website checks
+        run: |
+          command -v xmllint || { sudo apt-get update && sudo apt-get install -y libxml2-utils; }
+          tool/release/download_check.sh
+          tool/release/download_check.sh --release
+
       # Pinned, not `latest`: Node 24 is the current Active LTS (maintained to
       # 2026-04) and matches the local dev version, so CI and local runs of the
       # built-in runner agree. Node 20 is already EOL. `node --test` needs >= 18.

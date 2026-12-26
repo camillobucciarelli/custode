@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Builds the Custode website into a directory of static files. Standard library only.
 
-Usage: python3 site/build.py [output dir]   (default: build/site)
+Usage: python3 site/build.py [output dir] [--release]   (default: build/site)
+
+--release builds the site that officina's release pipeline publishes (tool/ci/site.sh): a fragment in
+content/<lang>/release/ takes the place of the one with the same name, and beta/download.html is added.
 
 The site is served from a Cloudflare R2 bucket, which has no directory indexes: every internal link is a
 relative link to an explicit .html file. Conventions for content fragments are in site/README.md.
@@ -18,6 +21,7 @@ SITE = Path(__file__).resolve().parent
 REPO = SITE.parent
 BASE = "https://custode.camillobucciarelli.dev/"
 GITHUB = "https://github.com/camillobucciarelli/custode"
+RELEASE = "--release" in sys.argv
 LANGS = {"en": "", "it": "it/"}  # language -> directory under the site root; English is the root and x-default
 FONTS = ["Caprasimo-Regular.ttf", "Figtree-Regular.ttf", "Figtree-SemiBold.ttf", "Figtree-Bold.ttf", "OFL.txt"]
 
@@ -105,6 +109,9 @@ T = {
                  "Custode keeps your vault in the open KeePass .kdbx format, on your own devices. No account, no server of ours, no telemetry."),
         "download_page": ("Download Custode",
                           "Download Custode for Android, Windows and Linux, ask for test access on iPhone, iPad and Mac, and get the extension for Chrome and Edge."),
+        "release_download_page": ("Download Custode",
+                                  "Download Custode for Mac, Android, Windows and Linux, ask for test access on iPhone and iPad, and get the extension for Chrome and Edge."),
+        "beta_page": ("Custode beta", "Test builds of Custode for Mac, Android, Windows and Linux. They may have bugs."),
         "support_page": ("Support", "Answers to frequent questions about Custode, and where to ask for help."),
         "privacy_page": ("Privacy policy", "What Custode stores, where it stores it, and when it connects to the internet."),
         "guides_page": ("Guides", "Step-by-step instructions, written for people who use the app, not for those who develop it."),
@@ -123,6 +130,9 @@ T = {
                  "Custode conserva il tuo archivio nel formato aperto KeePass .kdbx, sui tuoi dispositivi. Nessun account, nessun server nostro, nessuna telemetria."),
         "download_page": ("Scarica Custode",
                           "Scarica Custode per Android, Windows e Linux, chiedi l’accesso al test su iPhone, iPad e Mac e installa l’estensione per Chrome ed Edge."),
+        "release_download_page": ("Scarica Custode",
+                                  "Scarica Custode per Mac, Android, Windows e Linux, chiedi l’accesso al test su iPhone e iPad e installa l’estensione per Chrome ed Edge."),
+        "beta_page": ("Custode beta", "Build di prova di Custode per Mac, Android, Windows e Linux. Possono avere difetti."),
         "support_page": ("Supporto", "Risposte alle domande frequenti su Custode e dove chiedere aiuto."),
         "privacy_page": ("Informativa sulla privacy", "Che cosa salva Custode, dove lo salva e quando si collega a Internet."),
         "guides_page": ("Guide", "Istruzioni passo per passo, scritte per chi usa l’app e non per chi la sviluppa."),
@@ -145,7 +155,7 @@ LAYOUT = """<!DOCTYPE html>
 <title>{title}</title>
 <meta name="description" content="{description}">
 <link rel="canonical" href="{url}">
-{alternates}
+{alternates}{robots}
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Custode">
 <meta property="og:title" content="{title}">
@@ -198,7 +208,8 @@ LAYOUT = """<!DOCTYPE html>
 
 
 def fragment(lang, name):
-    return SITE / "content" / lang / f"{name}.html"
+    release = SITE / "content" / lang / "release" / f"{name}.html"
+    return release if RELEASE and release.exists() else SITE / "content" / lang / f"{name}.html"
 
 
 def policy_html(text, level):
@@ -327,6 +338,7 @@ def main(out):
         others = [l for l in LANGS if l != "en"]  # the languages outside the root, for site.js
         text = LAYOUT.format(
             lang=lang, root=root, home=home, body=body, logo=logo, favicon=html.escape(favicon), github=GITHUB,
+            robots='\n<meta name="robots" content="noindex">' if path.startswith("beta/") else "",
             root_home=f' data-langs="{" ".join(others)}"' if (lang, path) == ("en", "index.html") else "",
             title=html.escape(title), description=html.escape(description), url=absolute(lang),
             alternates="\n".join(f'<link rel="alternate" hreflang="{code}" href="{absolute(l)}">'
@@ -362,9 +374,11 @@ def main(out):
     for lang in LANGS:
         t = T[lang]
         page(lang, "index.html", *t["home"], fragment(lang, "home").read_text(encoding="utf-8"), current="index")
-        title, description = t["download_page"]
+        title, description = t["release_download_page" if RELEASE else "download_page"]
         page(lang, "download.html", title, description,
              fragment(lang, "download").read_text(encoding="utf-8"), current="download")
+        if RELEASE:
+            page(lang, "beta/download.html", *t["beta_page"], fragment(lang, "beta/download").read_text(encoding="utf-8"))
 
         for name in ("support", "privacy"):
             title, description = t[f"{name}_page"]
@@ -404,4 +418,5 @@ def main(out):
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1] if len(sys.argv) > 1 else REPO / "build" / "site"))
+    dirs = [arg for arg in sys.argv[1:] if arg != "--release"]
+    main(Path(dirs[0] if dirs else REPO / "build" / "site"))

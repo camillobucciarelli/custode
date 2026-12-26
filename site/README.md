@@ -13,6 +13,15 @@ Published by the `download` job of `.github/workflows/release.yml`, which replac
 HTML and uploads every file to the R2 bucket at its relative key. To publish the website alone, without a release
 of the app: `gh workflow run release.yml --ref main -f only=site`.
 
+### The site of officina's release pipeline
+
+`tool/ci/site.sh` builds the version that the shared pipeline
+([`camillobucciarelli/officina`](https://github.com/camillobucciarelli/officina)) will publish: the file names it
+uses, the DMG for Mac, `beta/download.html` in both languages, and `latest.json` for the apps already installed.
+Until Custode moves to that pipeline, the pages that differ live in `content/<lang>/release/` and only
+`build.py --release` reads them. A change to `download.html` or `guides/install.html` goes in both copies; the
+move leaves one. Check with `bash tool/release/download_check.sh --release`.
+
 ## Rules
 
 - **Every internal link names a `.html` file** (`it/index.html`, never `it/`): R2 serves no directory index.
