@@ -16,7 +16,7 @@ jobs:
     concurrency:
       group: officina-sito
       queue: max
-    uses: camillobucciarelli/officina/.github/workflows/site.yml@23dfcef84d2a2d8c176a10fcbd59d588312760e4 # v1.6.0
+    uses: camillobucciarelli/officina/.github/workflows/site.yml@2d194737d180a8af4cbfcf1be518521f7988015a # v1.6.1
     secrets:
       R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
       R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
