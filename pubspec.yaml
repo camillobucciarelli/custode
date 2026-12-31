@@ -30,7 +30,7 @@ dependencies:
   # packages/kdbx/CUSTODE_CHANGES.md.
   kdbx:
     path: packages/kdbx
-  local_auth: ^3.0.2
+  local_auth: ^3.0.4
   loggy: ^2.0.3
   otp: ^3.2.1
   # QR scanning: the official camera plugin for preview and frames; decoding is
@@ -40,7 +40,7 @@ dependencies:
   camera: ^0.12.2
   oauth2: ^2.0.5
   path: ^1.9.1
-  path_provider: ^2.1.6
+  path_provider: ^2.1.7
   # Already resolved transitively via `kdbx` at the same version; declared
   # explicitly because spec 014's metadata cipher (AES-256-GCM over the
   # registry/security/sync metadata files) imports it directly — code in
@@ -87,7 +87,7 @@ dev_dependencies:
   # analyzer's `meta` floor must stay satisfiable by the meta that
   # flutter_test pins in the .fvmrc SDK; re-check `flutter pub get` on a
   # toolchain bump.
-  analyzer: ^14.7.0
+  analyzer: ^14.8.0
 
 flutter:
   # Per-project switch (overrides `flutter config`): every iOS/macOS plugin
