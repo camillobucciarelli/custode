@@ -15,7 +15,7 @@ jobs:
   release:
     permissions:
       contents: write # tag e GitHub Release
-    uses: camillobucciarelli/officina/.github/workflows/release.yml@a346a6d147be2b77014ee37d9dc7cce5b28858ce # v1.5.0
+    uses: camillobucciarelli/officina/.github/workflows/release.yml@23dfcef84d2a2d8c176a10fcbd59d588312760e4 # v1.6.0
     with:
       channel: ${{ inputs.channel }}
     secrets:
