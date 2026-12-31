@@ -9,14 +9,14 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
-  bloc: ^9.2.2
+  bloc: ^9.2.3
   equatable: ^3.0.0
   # Held at 11.x: from 12.0 `saveFile` requires `bytes` and writes the file
   # itself (no path-only save dialog). Exports and new-database paths here
   # pick a path, then write through DatabaseFileRepository / DatabasePathMutex
   # / the safe writer; adopting 12+ needs a design for that, not a bump.
   file_picker: ^11.0.3
-  flutter_bloc: ^9.1.2
+  flutter_bloc: ^9.1.4
   # Held at 10.x: every 11.x needs win32 ^6 (via flutter_secure_storage_windows
   # 4.2.2), which only file_picker >=12 accepts. Moves together with file_picker.
   flutter_secure_storage: ^10.3.4
@@ -25,7 +25,7 @@ dependencies:
   get_it: ^9.3.0
   google_fonts: ^9.0.0
   crypto: ^3.0.8
-  http: ^1.6.0
+  http: ^1.7.0
   # Vendored kdbx 2.6.0 plus Twofish and Argon2id; see
   # packages/kdbx/CUSTODE_CHANGES.md.
   kdbx:
@@ -61,8 +61,8 @@ dependencies:
 
   # Flutter 3.50 deprecates package:flutter/material.dart and cupertino.dart
   # in favour of these two packages, which now own the widgets.
-  cupertino_ui: ^1.1.7
-  material_ui: ^1.12.0
+  cupertino_ui: ^1.1.8
+  material_ui: ^1.14.0
 
 dev_dependencies:
   flutter_test:
