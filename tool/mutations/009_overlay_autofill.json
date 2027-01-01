@@ -3055,7 +3055,7 @@
     },
     {
       "id": "S1-M38",
-      "expectedKills": 2,
+      "expectedKills": 3,
       "slice": "S1",
       "suite": "flutter-save-account",
       "file": "lib/features/password_manager/data/services/desktop_browser_save_service.dart",
@@ -3070,7 +3070,7 @@
     },
     {
       "id": "S1-M39",
-      "expectedKills": 1,
+      "expectedKills": 2,
       "slice": "S1",
       "suite": "flutter-save-account",
       "file": "lib/features/password_manager/data/services/desktop_browser_save_service.dart",
