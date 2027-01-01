@@ -26,7 +26,7 @@ dependencies:
 
   # required for bin/
   args: '>1.5.0 <3.0.0'
-  logging_appenders: '>=0.1.0 <2.0.0'
+  logging_appenders: ">=0.1.0 <3.0.0"
   argon2_ffi_base: ^1.1.0+1
   native_toolchain_c: ^0.19.6
   hooks: ^2.2.0
