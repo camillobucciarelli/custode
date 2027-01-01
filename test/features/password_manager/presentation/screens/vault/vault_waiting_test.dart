@@ -350,6 +350,20 @@ void main() {
       await drain(tester);
     });
 
+    testWidgets('the prompt and the card show the name that is stored', (
+      tester,
+    ) async {
+      final capture = FakeCaptureClient()
+        ..token = 'one'
+        ..username = '{PASSWORD}\u202e\nbob';
+      await pump(tester, capture: capture);
+      expect(find.textContaining('for (PASSWORD) bob on'), findsOneWidget);
+      await tap(tester, 'Not now');
+      await open(tester);
+      expect(find.text('(PASSWORD) bob'), findsOneWidget);
+      await drain(tester);
+    });
+
     testWidgets('discard is the remembered no', (tester) async {
       final capture = FakeCaptureClient()..token = 'one';
       await pump(tester, capture: capture);

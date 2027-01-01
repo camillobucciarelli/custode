@@ -548,11 +548,8 @@ class _WaitingPageState extends State<_WaitingPage> {
 
     for (final pending in state.pendingAndroidAutofillSaves) {
       final isUpdate = pending.kind == AndroidAutofillSaveKind.update;
-      final site =
-          pending.capture.webDomain ??
-          pending.capture.association ??
-          'this app';
-      final user = pending.capture.username.trim();
+      final site = pending.capture.association ?? 'this app';
+      final user = displayText(pending.displayUsername);
       final name = user.isEmpty ? site : '$user on $site';
       final expiresAt = _captureExpiresAt(pending);
       cards.add((

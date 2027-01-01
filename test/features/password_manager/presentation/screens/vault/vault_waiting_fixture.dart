@@ -52,6 +52,7 @@ class FakeAssociations extends NoopAppleAutofillV2Coordinator {
 class FakeCaptureClient implements AppleAutofillV2Client {
   String? token;
   int capturedAtEpochMs = DateTime.now().millisecondsSinceEpoch;
+  String username = 'ada';
   final resolved = <(String, AndroidAutofillCaptureOutcome)>[];
 
   @override
@@ -68,7 +69,7 @@ class FakeCaptureClient implements AppleAutofillV2Client {
   Future<AndroidAutofillCapture?> readPendingCapture(String token) async =>
       AndroidAutofillCapture(
         token: token,
-        username: 'ada',
+        username: username,
         password: 'submitted',
         packageName: 'com.example.app',
         webDomain: '$token.example.com',

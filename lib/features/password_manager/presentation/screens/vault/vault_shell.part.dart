@@ -719,7 +719,7 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
   ) async {
     final bloc = context.read<VaultBloc>();
     final isUpdate = pending.kind == AndroidAutofillSaveKind.update;
-    final username = pending.capture.username.trim();
+    final username = displayText(pending.displayUsername);
     final target = pending.capture.association ?? 'this app';
     try {
       // Name the username in both cases: which account is being written is the
@@ -731,7 +731,7 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
         body: isUpdate
             // "history" is the KDBX record, not a screen in this app: there is
             // no history UI, so promising one sends the user looking for it.
-            ? 'The password for $account in "${pending.displayTitle}" will be '
+            ? 'The password for $account in "${displayText(pending.displayTitle)}" will be '
                   'replaced. The previous one is kept in the entry\'s KDBX '
                   'history, readable by any KeePass client.'
             : 'A new entry will be created for $account on $target.',
