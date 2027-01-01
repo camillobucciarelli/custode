@@ -132,6 +132,7 @@ class WaitingKdbx with PatchesLoadedEntry implements VaultKdbxService {
   /// Holds every write back until completed.
   Future<void>? gate;
   final created = <String>[];
+  final createdFields = <List<VaultCustomField>>[];
   final updated = <String>[];
 
   @override
@@ -172,6 +173,7 @@ class WaitingKdbx with PatchesLoadedEntry implements VaultKdbxService {
     await gate;
     if (fail) throw StateError('disk full');
     created.add(title);
+    createdFields.add(customFields);
     return 'new';
   }
 

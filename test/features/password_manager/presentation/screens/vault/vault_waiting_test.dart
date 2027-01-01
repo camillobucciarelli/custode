@@ -594,6 +594,19 @@ void main() {
       expect(find.text('1 item waiting'), findsOneWidget);
     });
 
+    testWidgets('the saved link holds no placeholder', (tester) async {
+      final kdbx = WaitingKdbx();
+      await pump(tester, kdbx: kdbx);
+      di.sl<OtpAuthDeepLinkCoordinator>().receiveUrl('$_otp&x={PASSWORD}');
+      await tester.pumpAndSettle();
+      await tap(tester, 'Review');
+      await tester.tap(find.byTooltip('Save'));
+      await tester.pumpAndSettle();
+
+      final field = kdbx.createdFields.single.single;
+      expect((field.key, field.value), ('otp', '$_otp&x=%7BPASSWORD%7D'));
+    });
+
     testWidgets('behind the lock overlay it only counts, then asks', (
       tester,
     ) async {
