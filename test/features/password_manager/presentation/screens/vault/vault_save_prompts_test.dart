@@ -151,6 +151,26 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
+  // What the settings do after a new master password or key file (#359).
+  testWidgets('the vault reopening keeps the question and both passwords', (
+    tester,
+  ) async {
+    final bloc = await pump(tester);
+    bloc.add(_edit);
+    await tester.pumpAndSettle();
+    bloc.add(const InitializeVault());
+    await tester.pumpAndSettle();
+    expect(find.text(_question), findsOneWidget);
+
+    kdbx.updateFailure = null;
+    await tester.tap(find.text('Keep the newer one'));
+    await tester.pumpAndSettle();
+    expect(kdbx.calls, hasLength(2));
+    expect(kdbx.lastEntryPassword, 'Newer-Pass-7q!m');
+    expect(find.text(_question), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('a tap outside is no answer: neither password is given up', (
     tester,
   ) async {

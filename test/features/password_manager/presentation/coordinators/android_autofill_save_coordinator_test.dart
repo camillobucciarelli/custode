@@ -216,6 +216,51 @@ void main() {
       }
     });
 
+    test('a password another KeePass app would change is refused, new or '
+        'updated, and dropped', () async {
+      final site = entry(url: 'https://example.com');
+      for (final entries in [
+        <VaultEntry>[],
+        [site],
+      ]) {
+        client.resolved.clear();
+        final pending = await take(
+          capture(
+            password: 'x{ref:P@T:Bank}',
+            packageName: null,
+            webDomain: 'example.com',
+          ),
+          entries: entries,
+        );
+        expect(
+          pending.kind,
+          entries.isEmpty
+              ? AndroidAutofillSaveKind.create
+              : AndroidAutofillSaveKind.update,
+        );
+        final result = await coordinator.confirm(
+          pending: pending,
+          databasePath: '/vault.kdbx',
+          groupId: 'root',
+        );
+        expect(result.status, AndroidAutofillSaveStatus.refused);
+        expect(coordinator.holds('token-1'), isFalse);
+        // Not declined: the site's next password may be asked about.
+        expect(client.resolved, [
+          ('token-1', AndroidAutofillCaptureOutcome.cancelled),
+        ]);
+      }
+      expect(vaultKdbxService.createdPasswords, isEmpty);
+      expect(vaultKdbxService.patches, isEmpty);
+
+      await coordinator.confirm(
+        pending: await take(capture(password: 'x{y}z')),
+        databasePath: '/vault.kdbx',
+        groupId: 'root',
+      );
+      expect(vaultKdbxService.createdPasswords, ['x{y}z']);
+    });
+
     test('an update writes only the password and resolves updated', () async {
       final existing = entry(url: 'https://example.com');
 

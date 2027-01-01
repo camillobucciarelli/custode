@@ -60,7 +60,17 @@ class AndroidAutofillCaptureExpired implements Exception {
 ///
 /// [entryGone]: the entry to update is no longer in the vault. Nothing was
 /// written and the capture still waits.
-enum AndroidAutofillSaveStatus { created, updated, notSaved, failed, entryGone }
+///
+/// [refused]: another KeePass app would replace part of the password, so it
+/// would not be the password there. Nothing was written and it is dropped.
+enum AndroidAutofillSaveStatus {
+  created,
+  updated,
+  notSaved,
+  failed,
+  entryGone,
+  refused,
+}
 
 class AndroidAutofillSaveResult extends Equatable {
   const AndroidAutofillSaveResult(this.status, {this.entryTitle});
@@ -313,6 +323,12 @@ class AndroidAutofillSaveCoordinator {
       // The vault locked between the prompt and the confirmation: a lock keeps
       // what waits for an answer.
       return const AndroidAutofillSaveResult(AndroidAutofillSaveStatus.failed);
+    }
+
+    if (hasFieldPlaceholder(capture.password)) {
+      _forget(capture.token);
+      await _resolve(capture.token, AndroidAutofillCaptureOutcome.cancelled);
+      return const AndroidAutofillSaveResult(AndroidAutofillSaveStatus.refused);
     }
 
     _writingToken = capture.token;

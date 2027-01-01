@@ -56,6 +56,10 @@ const kPendingSaveFailed = "Couldn't save. Nothing was changed.";
 const kAnswerRefusedWhileSaving =
     'Another change is being saved. Try again in a moment.';
 const _kCaptureDiscarded = 'Not saved. The credential was discarded.';
+const _kCaptureRefused =
+    'Not saved. This password contains text in braces, such as {TITLE}, that '
+    'KeePass apps replace when they copy or type it. Choose another password '
+    'on the site, then save it.';
 const _kCaptureEntryGone =
     'That record is no longer in your vault. Nothing was changed: the login '
     'is still waiting, to save as a new one.';
@@ -1475,6 +1479,11 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
             },
             errorMessage: kPendingSaveFailed,
           ),
+        );
+      case AndroidAutofillSaveStatus.refused:
+        _safeEmit(
+          emit,
+          state.copyWith(isSaving: false, errorMessage: _kCaptureRefused),
         );
       case AndroidAutofillSaveStatus.notSaved:
         _safeEmit(

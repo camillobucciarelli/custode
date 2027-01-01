@@ -499,6 +499,21 @@ void main() {
       expect(capture.resolved, isEmpty);
     });
 
+    testWidgets('a password with a placeholder is not saved, and the reason '
+        'does not show it', (tester) async {
+      final kdbx = WaitingKdbx();
+      final capture = FakeCaptureClient()
+        ..token = 'one'
+        ..password = 'x{REF:P@T:Bank}';
+      await pump(tester, kdbx: kdbx, capture: capture);
+      await tap(tester, 'Save');
+
+      expect(find.textContaining('Not saved. This password'), findsOneWidget);
+      expect(find.textContaining('Bank'), findsNothing);
+      expect(kdbx.created, isEmpty);
+      expect(find.text('1 item waiting'), findsNothing);
+    });
+
     testWidgets('a prompt answered past the limit says it was discarded', (
       tester,
     ) async {
