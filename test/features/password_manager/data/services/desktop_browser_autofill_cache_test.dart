@@ -637,9 +637,11 @@ void _pendingAssociationsFileTests() {
         for (final name in ['a', 'b', 'c'])
           await spawn(['save', directory.path, name, '20']),
       ];
-      addTearDown(() {
+      // Windows cannot delete the directory while one still runs.
+      addTearDown(() async {
         for (final writer in writers) {
           writer.kill();
+          await writer.exitCode;
         }
       });
       var done = false;
@@ -661,7 +663,10 @@ void _pendingAssociationsFileTests() {
         'releases it', () async {
       await save('first.example.com');
       final holder = await spawn(['hold', directory.path]);
-      addTearDown(holder.kill);
+      addTearDown(() async {
+        holder.kill();
+        await holder.exitCode;
+      });
       await holder.stdout
           .transform(utf8.decoder)
           .firstWhere((line) => line.contains('locked'));

@@ -599,11 +599,11 @@ class DesktopBrowserAutofillCacheStore {
 
   Future<DesktopBrowserAutofillMetadataCache?> readMetadataCache() async {
     final file = metadataFile;
-    if (file == null || !await file.exists()) {
+    if (file == null) {
       return null;
     }
     try {
-      final decoded = jsonDecode(await file.readAsString());
+      final decoded = jsonDecode(await _whileInUse(file.readAsString));
       final map = _stringObjectMap(decoded);
       if (map == null) {
         return null;
@@ -646,11 +646,11 @@ class DesktopBrowserAutofillCacheStore {
 
   Future<DesktopBrowserAutofillBridgeDescriptor?> readBridgeDescriptor() async {
     final file = bridgeDescriptorFile;
-    if (file == null || !await file.exists()) {
+    if (file == null) {
       return null;
     }
     try {
-      final decoded = jsonDecode(await file.readAsString());
+      final decoded = jsonDecode(await _whileInUse(file.readAsString));
       final map = _stringObjectMap(decoded);
       if (map == null) {
         return null;
@@ -699,7 +699,7 @@ class DesktopBrowserAutofillCacheStore {
     }
     final List<int> bytes;
     try {
-      bytes = await file.readAsBytes();
+      bytes = await _whileInUse(file.readAsBytes);
     } on PathNotFoundException {
       return const [];
     }
@@ -892,13 +892,19 @@ class DesktopBrowserAutofillCacheStore {
   }
 
   /// Replaces [target] in one step, so a reader sees the old file or the new
-  /// one, never none. Windows refuses while another process has the target
-  /// open, hence the retries.
-  static Future<void> _renameOver(File temp, File target) async {
+  /// one, never none.
+  static Future<void> _renameOver(File temp, File target) =>
+      _whileInUse(() => temp.rename(target.path));
+
+  /// Windows refuses to replace a file another process has open, and to open
+  /// one being replaced. Both pass in moments, so neither is an answer yet: a
+  /// refused read must not look like an empty or missing file.
+  static Future<T> _whileInUse<T>(Future<T> Function() action) async {
     for (var attempt = 1; ; attempt++) {
       try {
-        await temp.rename(target.path);
-        return;
+        return await action();
+      } on PathNotFoundException {
+        rethrow;
       } on FileSystemException {
         if (!Platform.isWindows || attempt == 20) rethrow;
         await Future<void>.delayed(const Duration(milliseconds: 25));
@@ -913,7 +919,7 @@ class DesktopBrowserAutofillCacheStore {
     }
     try {
       if (await file.exists()) {
-        await file.delete();
+        await _whileInUse(file.delete);
       }
       return true;
     } on PathNotFoundException {
