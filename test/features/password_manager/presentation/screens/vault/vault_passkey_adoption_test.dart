@@ -223,7 +223,12 @@ void main() {
     // The browser services ask this flag, not the shell.
     testWidgets('the browser services hear of every lock', (tester) async {
       final approvals = DesktopPasskeyApprovalService();
-      await pumpShell(tester, locksOnInactivity: true, approvals: approvals);
+      await pumpShell(
+        tester,
+        locksOnInactivity: true,
+        approvals: approvals,
+        open: false,
+      );
       expect(approvals.locked, isFalse);
       await lock(tester);
       expect(approvals.locked, isTrue);
@@ -232,7 +237,7 @@ void main() {
       expect(approvals.locked, isFalse, reason: 'the next vault starts open');
       await resetVaultShellTestDi();
 
-      await pumpShell(tester, approvals: approvals);
+      await pumpShell(tester, approvals: approvals, open: false);
       debugLockOverlayNowOverride = () => DateTime(2000);
       addTearDown(() => debugLockOverlayNowOverride = DateTime.now);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
