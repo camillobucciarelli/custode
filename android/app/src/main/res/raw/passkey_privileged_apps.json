@@ -1087,6 +1087,18 @@
           }
         ]
       }
+    },
+    {
+      "type": "android",
+      "info": {
+        "package_name": "com.mushgach.browser",
+        "signatures": [
+          {
+            "build": "release",
+            "cert_fingerprint_sha256": "1E:C2:5D:87:EF:42:C3:BD:7C:9A:2C:A3:D7:2C:2C:D2:BD:12:C1:E8:94:A0:75:FC:C8:9D:C9:98:C1:A3:79:4F"
+          }
+        ]
+      }
     }
   ]
 }
