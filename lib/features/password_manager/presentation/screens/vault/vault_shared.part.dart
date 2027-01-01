@@ -87,7 +87,8 @@ List<VaultCustomField> _buildCustomFields({
     fields.add(VaultCustomField(key: key, value: trimmed));
   }
 
-  final trimmedOtpUri = otpUri.trim();
+  // From a link, a QR code or the keyboard: all of them are written here.
+  final trimmedOtpUri = otpUriText(otpUri).trim();
   if (trimmedOtpUri.isNotEmpty) {
     fields.add(
       VaultCustomField(

@@ -77,6 +77,9 @@ class AppCoverController extends ChangeNotifier {
   /// raises no cover, so it says so here.
   void noteLock() => _locks++;
 
+  /// How many locks there have been.
+  int get locks => _locks;
+
   /// Puts [cover] over the app. With [blocks], nothing beneath can be touched,
   /// typed into, read by assistive technology or popped.
   void show(Object owner, Widget cover, {required bool blocks}) {

@@ -184,8 +184,11 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
     // Never taken back: a shell that is gone answers "locked", and the next
     // one replaces these.
     if (di.sl.isRegistered<DesktopBrowserAutofillRevealBridgeService>()) {
+      // Not through this state: the bridge outlives the shell.
+      final cover = _cover;
       di.sl<DesktopBrowserAutofillRevealBridgeService>()
         ..isLocked = _lockedNow
+        ..lockCount = (() => cover.locks)
         ..onCredentialFilled = _resetInactivityTimer;
     }
     _isLocked = widget.debugInitiallyLocked;
@@ -884,7 +887,7 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
   ) async {
     final bloc = context.read<VaultBloc>();
     final isUpdate = pending.kind == AndroidAutofillSaveKind.update;
-    final username = pending.capture.username.trim();
+    final username = displayText(pending.displayUsername);
     final target = pending.capture.association ?? 'this app';
     // A capture that expired behind the lock is not offered after the unlock:
     // its question, open since before, goes with it.
@@ -909,7 +912,7 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
         body: isUpdate
             // "history" is the KDBX record, not a screen in this app: there is
             // no history UI, so promising one sends the user looking for it.
-            ? 'The password for $account in "${pending.displayTitle}" will be '
+            ? 'The password for $account in "${displayText(pending.displayTitle)}" will be '
                   'replaced. The previous one is kept in the entry\'s KDBX '
                   'history, readable by any KeePass client.'
             : 'A new entry will be created for $account on $target.',

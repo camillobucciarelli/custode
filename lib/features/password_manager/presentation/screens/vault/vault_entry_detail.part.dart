@@ -217,16 +217,14 @@ class _EntryDetailPanelState extends State<_EntryDetailPanel> {
     final site = passkey.relyingPartyId.isEmpty
         ? 'this site'
         : passkey.relyingPartyId;
-    final account = passkey.username.isEmpty
-        ? 'the account with no username'
-        : '“${passkey.username}”';
+    final account = _passkeyAccountText(passkey.username);
     final bloc = context.read<VaultBloc>();
     final confirmed = await _showConfirmation(
       context,
       title: 'Delete this passkey?',
       body:
           'The passkey for $site and $account will be removed from '
-          '“${entry.title}”. A passkey cannot be recovered: you would have to '
+          '“${displayText(entry.title)}”. A passkey cannot be recovered: you would have to '
           'create a new one on $site. The record keeps its password, website '
           'and other fields, and a dated copy of the vault is saved on this '
           'device before anything is written.',

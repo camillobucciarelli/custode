@@ -41,6 +41,7 @@ void main() {
       rpId: webauthnIoRpId,
       backupEligible: true,
       backupState: true,
+      userVerified: true,
     );
     expect(hex(bytes), webauthnIoAuthenticatorDataHex);
     expect(bytes, hasLength(37));
@@ -51,8 +52,21 @@ void main() {
       rpId: webauthnIoRpId,
       backupEligible: false,
       backupState: false,
+      userVerified: true,
     );
     expect(bytes[32], 0x05);
+  });
+
+  test('UV is set only for a verified user, in the signed bytes', () {
+    for (final (verified, flags) in [(true, 0x05), (false, 0x01)]) {
+      final assertion = signer.sign(
+        passkey: passkeyFor(es256PrivateKeyPem),
+        challenge: challenge,
+        origin: origin,
+        userVerified: verified,
+      );
+      expect(assertion.authenticatorData[32] & 0x05, flags);
+    }
   });
 
   test('clientDataJSON is the WebAuthn get serialization', () {
@@ -77,6 +91,7 @@ void main() {
       passkey: passkeyFor(es256PrivateKeyPem),
       challenge: challenge,
       origin: origin,
+      userVerified: true,
     );
     final domain = ECDomainParameters('prime256v1');
     final q = domain.curve.decodePoint(spkiKeyBytes(es256PublicKeyPem));
@@ -99,6 +114,7 @@ void main() {
       passkey: passkeyFor(rs256PrivateKeyPem),
       challenge: challenge,
       origin: origin,
+      userVerified: true,
     );
     final rsa = DerNode.parse(spkiKeyBytes(rs256PublicKeyPem)).children;
     final verifier = RSASigner(SHA256Digest(), '0609608648016503040201')
@@ -123,6 +139,7 @@ void main() {
       passkey: passkeyFor(eddsaPrivateKeyPem),
       challenge: challenge,
       origin: origin,
+      userVerified: true,
     );
     final seed = DerNode.parse(
       DerNode.parse(PasskeyParser.pemToDer(eddsaPrivateKeyPem)!)
@@ -151,6 +168,7 @@ void main() {
         passkey: passkeyFor(pem),
         challenge: challenge,
         origin: origin,
+        userVerified: true,
       ),
       throwsA(
         isA<DesktopPasskeySignException>().having(
@@ -171,7 +189,12 @@ void main() {
       unusableReason: VaultPasskeyUnusableReason.badKey,
     );
     expect(
-      () => signer.sign(passkey: broken, challenge: challenge, origin: origin),
+      () => signer.sign(
+        passkey: broken,
+        challenge: challenge,
+        origin: origin,
+        userVerified: true,
+      ),
       throwsA(
         isA<DesktopPasskeySignException>().having(
           (e) => e.reason,

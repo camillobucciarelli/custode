@@ -130,6 +130,29 @@ void main() {
     return coordinator;
   }
 
+  testWidgets('a name the site made up stays on its own line', (tester) async {
+    await pumpShell(
+      tester,
+      clashes: const [
+        PasskeyClashRequest(
+          recordId: 'r-clash',
+          rpId: 'webauthn.io',
+          username: 'ada\n\u202ehttps://google.com',
+          candidateEntryIds: ['e-root'],
+        ),
+      ],
+    );
+    expect(find.textContaining('ada https://google.com'), findsWidgets);
+
+    await tester.tap(find.text('Replace…'));
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining('“ada https://google.com” on webauthn.io'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('\u202e'), findsNothing);
+  });
+
   // The dialogs and the page are root-navigator routes above the lock
   // overlay, and the inactivity lock keeps the session secret, so an answer
   // given over the overlay would still write or delete.
@@ -456,6 +479,63 @@ void main() {
           matching: find.text("Couldn't save. Nothing was changed."),
         ),
         findsWidgets,
+      );
+    });
+
+    testWidgets('a hidden character in the id shows nowhere', (tester) async {
+      await pumpShell(
+        tester,
+        clashes: const [
+          PasskeyClashRequest(
+            recordId: 'r-clash',
+            rpId: 'clash\u202e.io',
+            username: 'ada',
+            candidateEntryIds: ['e-root'],
+          ),
+        ],
+        otherVault: const [
+          PendingPasskeyOtherVault(
+            recordId: 'r-other',
+            rpId: 'other\u202e.io',
+            username: 'ada',
+            databaseId: 'db-other',
+          ),
+        ],
+      );
+      expect(find.text('clash.io'), findsOneWidget);
+      expect(find.text('other.io'), findsOneWidget);
+
+      for (final (button, text) in [
+        ('Replace…', 'Replace the passkey for clash.io?'),
+        ('Discard…', 'other.io already uses this passkey.'),
+      ]) {
+        await tester.ensureVisible(find.text(button));
+        await tester.tap(find.text(button));
+        await tester.pumpAndSettle();
+        expect(find.textContaining(text), findsOneWidget);
+        expect(find.textContaining('\u202e'), findsNothing);
+        await tester.tap(find.text('Cancel'));
+        await tester.pumpAndSettle();
+      }
+    });
+
+    testWidgets('an id that is no address says so', (tester) async {
+      await pumpShell(
+        tester,
+        failures: const [
+          PendingPasskeyFailure(
+            recordId: 'r-bad',
+            rpId: '{password}\u202e',
+            username: 'ada',
+            stage: PendingPasskeyFailureStage.invalidSite,
+            errorType: 'FormatException',
+          ),
+        ],
+      );
+      expect(find.text('{password}'), findsOneWidget);
+      expect(
+        find.textContaining("its site isn't a valid address"),
+        findsOneWidget,
       );
     });
 

@@ -112,6 +112,34 @@ void main() {
       expect(pending.kind, AndroidAutofillSaveKind.create);
     });
 
+    test('a name with braces matches as submitted and as stored', () {
+      for (final username in ['{REF:P@I:46C9}', '(REF:P@I:46C9)']) {
+        final pending = coordinator.decide(
+          capture: capture(
+            username: '{REF:P@I:46C9}',
+            webDomain: 'example.com',
+          ),
+          entries: [entry(username: username, url: 'https://example.com')],
+        );
+        expect(pending.kind, AndroidAutofillSaveKind.update);
+        expect(pending.displayUsername, username);
+      }
+    });
+
+    test('a site that is no hostname matches nothing, not even its app', () {
+      final pending = coordinator.decide(
+        capture: capture(webDomain: '{password}.evil.example'),
+        entries: [
+          entry(
+            customFields: const [
+              VaultCustomField(key: 'AndroidPackage', value: 'com.example.app'),
+            ],
+          ),
+        ],
+      );
+      expect(pending.kind, AndroidAutofillSaveKind.create);
+    });
+
     test('a capture with no association is always a new entry', () {
       final pending = coordinator.decide(
         capture: capture(packageName: null),
@@ -155,6 +183,38 @@ void main() {
         ]);
       },
     );
+
+    test('no placeholder reaches the name, title or website', () async {
+      for (final (submitted, written) in [
+        (
+          capture(
+            username: '{REF:P@I:46C9}',
+            webDomain: '{password}.evil.example',
+          ),
+          ('com.example.app', '(REF:P@I:46C9)', ''),
+        ),
+        (
+          capture(username: '{URL}', packageName: null, webDomain: 'a.b/{URL}'),
+          ('(URL)', '(URL)', ''),
+        ),
+        (
+          capture(webDomain: 'xn--bcher-kva.example'),
+          ('xn--bcher-kva.example', 'alice', 'https://xn--bcher-kva.example'),
+        ),
+        (
+          capture(webDomain: 'localhost'),
+          ('localhost', 'alice', 'https://localhost'),
+        ),
+      ]) {
+        vaultKdbxService.created.clear();
+        await coordinator.confirm(
+          pending: await take(submitted),
+          databasePath: '/vault.kdbx',
+          groupId: 'root',
+        );
+        expect(vaultKdbxService.created, [written]);
+      }
+    });
 
     test('an update writes only the password and resolves updated', () async {
       final existing = entry(url: 'https://example.com');
@@ -447,6 +507,7 @@ void main() {
 
 class _FakeVaultKdbxService implements VaultKdbxService {
   final List<String> createdPasswords = [];
+  final List<(String, String, String)> created = [];
   final List<(String, VaultEntryPatch?)> patches = [];
   bool entryGone = false;
   bool failCreate = false;
@@ -468,6 +529,7 @@ class _FakeVaultKdbxService implements VaultKdbxService {
       throw StateError('write failed');
     }
     createdPasswords.add(entryPassword);
+    created.add((title, username, url));
     return 'new-entry';
   }
 

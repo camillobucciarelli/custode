@@ -105,10 +105,12 @@ void main() {
     unfocus(tester);
     await passes(tester, 59);
     expect(bridge.isLocked!(), isFalse);
+    final locks = bridge.lockCount!();
     await passes(tester, 1);
 
     expectLocked(true);
     expect(bridge.isLocked!(), isTrue);
+    expect(bridge.lockCount!(), locks + 1);
     focus(tester);
     await tester.pump();
     expectLocked(true);

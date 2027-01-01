@@ -2,9 +2,30 @@
 // every 1s, and the code rotates exactly on the period boundary (not a
 // second early or late).
 import 'package:flutter_test/flutter_test.dart';
+import 'package:password_manager/core/utils/display_text.dart';
 import 'package:password_manager/features/password_manager/presentation/utils/totp_utils.dart';
 
 void main() {
+  test('a URI without braces gives the same codes', () {
+    const plain =
+        'otpauth://totp/A:b?secret=JBSWY3DPEHPK3PXP&issuer=A&algorithm=SHA256'
+        '&digits=8&period=60';
+    const raw =
+        'otpauth://totp/{URL}:{REF:P@I:46C9}?secret=JBSWY3DPEHPK3PXP'
+        '&issuer={PASSWORD}&algorithm=SHA256&digits=8&period=60';
+    final stored = otpUriText('$raw\u0000');
+
+    expect(otpUriText(plain), plain);
+    expect(stored, isNot(matches(RegExp('[{}\\x00]'))));
+    expect(otpUriText(stored), stored);
+    expect(Uri.parse(stored).queryParameters, Uri.parse(raw).queryParameters);
+    expect(Uri.parse(stored).pathSegments, Uri.parse(raw).pathSegments);
+    final now = DateTime.utc(2027);
+    final code = TotpUtils.fromOtpAuthUri(raw, now)!.code;
+    expect(code, hasLength(8));
+    expect(TotpUtils.fromOtpAuthUri(stored, now)!.code, code);
+  });
+
   const uri =
       'otpauth://totp/Sella:CB77219?secret=JBSWY3DPEHPK3PXP&period=30&digits=6';
   final epoch = DateTime.fromMillisecondsSinceEpoch(0, isUtc: true);

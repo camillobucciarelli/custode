@@ -23,6 +23,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../../../../core/utils/desktop_window.dart';
 import '../../../../../core/widgets/app_cover.dart';
+import '../../../../../core/utils/display_text.dart';
 import '../../../../../core/navigation/app_navigation.dart';
 import '../../../../../core/responsive/breakpoints.dart';
 import '../../../../../core/theme/app_backgrounds.dart';

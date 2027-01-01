@@ -944,6 +944,19 @@ final class PasskeyProviderLogicTests: XCTestCase {
     XCTAssertTrue(PasskeyProviderLogic.offersES256([]), "empty is the WebAuthn default set")
   }
 
+  func testRelyingPartyIdMustBeAHostname() {
+    for host in ["example.com", "localhost", "xn--bcher-kva.example", "a_b.example.com"] {
+      XCTAssertTrue(PasskeyProviderLogic.isHostname(host), host)
+    }
+    for bad in [
+      "", "{password}", "example.com/{password}", "example.com:8443", "https://example.com",
+      "a b.com", "example.com\u{202e}", "example.com\n", ".com", "example..com", "example.com.",
+      "b\u{fc}cher.example", String(repeating: "a", count: 254),
+    ] {
+      XCTAssertFalse(PasskeyProviderLogic.isHostname(bad), bad)
+    }
+  }
+
   func testPublishedDatabaseIdIsTakenUnchangedOrAbsent() {
     XCTAssertEqual(
       PasskeyProviderLogic.publishedDatabaseId(status(available: true, databaseId: Self.published)),
@@ -970,6 +983,15 @@ final class PasskeyProviderLogicTests: XCTestCase {
 
     XCTAssertEqual(PasskeyProviderLogic.conflict(input(userName: "ALICE"), cached: cache, pending: []), .sameAccount)
     XCTAssertEqual(PasskeyProviderLogic.conflict(input(userName: "bob"), cached: [], pending: queue), .sameAccount)
+    for held in ["(URL)", "{URL}"] {
+      XCTAssertEqual(PasskeyProviderLogic.conflict(
+        input(userName: "{url}"),
+        cached: [cached("e9", credential: Self.credentialA, username: held)], pending: []), .sameAccount,
+        "the vault stores braces as parentheses")
+    }
+    XCTAssertEqual(PasskeyProviderLogic.conflict(
+      input(userName: "{url}\u{7}"),
+      cached: [cached("e9", credential: Self.credentialA, username: "(URL)")], pending: []), .sameAccount)
     XCTAssertEqual(PasskeyProviderLogic.conflict(
       input(rpId: "other.example"), cached: cache, pending: queue), .none)
   }

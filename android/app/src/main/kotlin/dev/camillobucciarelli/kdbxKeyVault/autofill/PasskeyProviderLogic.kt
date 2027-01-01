@@ -34,14 +34,25 @@ internal data class PasskeyOffer(
 
 internal object PasskeyProviderLogic {
     private const val COSE_ES256 = -7
+    private val NOT_XML =
+        Regex("[\\x00-\\x08\\x0B\\x0C\\x0E-\\x1F\\uD800-\\uDFFF\\uFFFE\\uFFFF]")
+    private val HOSTNAME = Regex("[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+)*")
 
-    /** Null when the JSON is not a usable creation request (no rp id or challenge). */
+    /**
+     * A hostname and nothing more. Credential Manager hands over whatever rp id
+     * the calling app wrote, and adoption makes it the title and website of a
+     * vault record. Same rule as `isPlainHostname` in the app, which would
+     * refuse to adopt anything else.
+     */
+    fun isHostname(value: String): Boolean = value.length <= 253 && HOSTNAME.matches(value)
+
+    /** Null when the JSON is not a usable creation request (no challenge, or no hostname as rp id). */
     fun parseCreation(requestJson: String): PasskeyCreationOptions? = try {
         val json = JSONObject(requestJson)
         val rpId = json.optJSONObject("rp")?.optString("id")?.trim()?.lowercase().orEmpty()
         val challenge = json.optString("challenge")
         val user = json.optJSONObject("user")
-        if (rpId.isEmpty() || challenge.isEmpty()) {
+        if (!isHostname(rpId) || challenge.isEmpty()) {
             null
         } else {
             PasskeyCreationOptions(
@@ -94,6 +105,10 @@ internal object PasskeyProviderLogic {
         }
     }
 
+    /** How the vault stores a name a site chose. Same rule as `siteFieldText` in the app. */
+    private fun storedName(value: String): String =
+        value.replace(NOT_XML, "").replace('{', '(').replace('}', ')')
+
     /**
      * FR-7. An excluded credential id the user already holds for this rp
      * refuses; the same `(rpId, username)` only warns. Pending records of any
@@ -118,10 +133,10 @@ internal object PasskeyProviderLogic {
             return PasskeyCreationConflict.ExcludedCredential
         }
 
-        val name = options.userName
-        if (cachedForRp.any { it.first.username.equals(name, ignoreCase = true) } ||
-            pendingForRp.any { it.username.equals(name, ignoreCase = true) }
-        ) {
+        // As the site wrote it, or as the vault stores it.
+        val names = listOf(options.userName, storedName(options.userName))
+        fun sameName(held: String) = names.any { it.equals(held, ignoreCase = true) }
+        if (cachedForRp.any { sameName(it.first.username) } || pendingForRp.any { sameName(it.username) }) {
             return PasskeyCreationConflict.SameAccount
         }
         return PasskeyCreationConflict.None

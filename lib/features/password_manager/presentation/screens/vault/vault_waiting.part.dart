@@ -538,11 +538,8 @@ class _WaitingPageState extends State<_WaitingPage> {
 
     for (final pending in state.pendingAndroidAutofillSaves) {
       final isUpdate = pending.kind == AndroidAutofillSaveKind.update;
-      final site =
-          pending.capture.webDomain ??
-          pending.capture.association ??
-          'this app';
-      final user = pending.capture.username.trim();
+      final site = pending.capture.association ?? 'this app';
+      final user = displayText(pending.displayUsername);
       final name = user.isEmpty ? site : '$user on $site';
       final expiresAt = _captureExpiresAt(pending);
       cards.add((
@@ -596,13 +593,14 @@ class _WaitingPageState extends State<_WaitingPage> {
   }
 
   static String _user(PendingPasskeyRef ref) {
-    final user = ref.username.trim();
+    final user = displayText(ref.username);
     return user.isEmpty ? 'No username' : user;
   }
 
   static String _passkeyName(PendingPasskeyRef ref) {
-    final user = ref.username.trim();
-    return user.isEmpty ? ref.rpId : '$user on ${ref.rpId}';
+    final user = displayText(ref.username);
+    final site = displayText(ref.rpId);
+    return user.isEmpty ? site : '$user on $site';
   }
 
   /// Oldest first.
@@ -625,7 +623,7 @@ class _WaitingPageState extends State<_WaitingPage> {
             state,
             id: item.recordId,
             title: 'This account already has a passkey in your vault',
-            lines: [item.rpId, _user(item)],
+            lines: [displayText(item.rpId), _user(item)],
             label: 'Keep both',
             semantics: 'Keep both passkeys for ${_passkeyName(item)}',
             onPrimary: () => bloc.add(
@@ -643,8 +641,8 @@ class _WaitingPageState extends State<_WaitingPage> {
             id: item.recordId,
             title: item.vaultName == null
                 ? 'Created for another vault'
-                : 'Created for the vault “${item.vaultName}”',
-            lines: [item.rpId, _user(item)],
+                : 'Created for the vault “${displayText(item.vaultName!)}”',
+            lines: [displayText(item.rpId), _user(item)],
             label: 'Move to this vault',
             semantics:
                 'Move the passkey for ${_passkeyName(item)} to this vault',
@@ -657,9 +655,14 @@ class _WaitingPageState extends State<_WaitingPage> {
           _ => _card(
             state,
             id: item.recordId,
-            title: item.rpId,
+            title: displayText(item.rpId),
             lines: [_user(item)],
-            status: "Couldn't be added. It is still waiting.",
+            status:
+                item is PendingPasskeyFailure &&
+                    item.stage == PendingPasskeyFailureStage.invalidSite
+                ? "Can't be added: its site isn't a valid address. It is "
+                      'still waiting.'
+                : "Couldn't be added. It is still waiting.",
             label: 'Try again',
             semantics: 'Try again to add the passkey for ${_passkeyName(item)}',
             onPrimary: () => bloc.add(const AdoptPendingPasskeys()),
@@ -852,19 +855,19 @@ Future<void> _replacePasskey(
       for (final entry in bloc.state.allEntries)
         if (entry.id == id) entry,
   ];
-  final user = clash.username.trim();
-  final account = user.isEmpty ? 'the account with no username' : '“$user”';
+  final account = _passkeyAccountText(clash.username);
+  final site = displayText(clash.rpId);
   final entryId = await showDialog<String>(
     context: context,
     useRootNavigator: true,
     builder: (dialogContext) => AlertDialog(
       scrollable: true,
-      title: Text('Replace the passkey for ${clash.rpId}?'),
+      title: Text('Replace the passkey for $site?'),
       content: Text(
-        'A new passkey for $account on ${clash.rpId} is waiting, but this '
+        'A new passkey for $account on $site is waiting, but this '
         'vault already holds a passkey for that account.\n\n'
         'Replace removes the old passkey, and it cannot be recovered: '
-        'remove it at ${clash.rpId} as well.\n\n'
+        'remove it at $site as well.\n\n'
         'A dated backup of the vault is saved first.',
       ),
       actions: [
@@ -879,7 +882,7 @@ Future<void> _replacePasskey(
             child: Text(
               candidates.length == 1
                   ? 'Replace old passkey'
-                  : 'Replace the one on “${entry.title}”',
+                  : 'Replace the one on “${displayText(entry.title)}”',
             ),
           ),
       ],
@@ -908,7 +911,7 @@ Future<void> _discardPasskey(
       scrollable: true,
       title: const Text('Discard this passkey?'),
       content: Text(
-        '${passkey.rpId} already uses this passkey. If you discard it, you '
+        '${displayText(passkey.rpId)} already uses this passkey. If you discard it, you '
         'may be locked out of that account. Make sure you can sign in '
         "another way first. This can't be undone.",
       ),

@@ -491,6 +491,79 @@ void main() {
   });
 
   test(
+    'a queued id that is no hostname is reported and kept, never written',
+    () async {
+      for (final rpId in [
+        '{password}',
+        'example.com/{ref:p@i:46c9}',
+        'example.com:8443',
+        'https://example.com',
+        'example.com\n',
+      ]) {
+        port.pending = PendingPasskeyRegistrations(
+          records: [
+            _record('r1', rpId: rpId),
+            _record('r2', cred: 2),
+          ],
+        );
+        vault.writes.clear();
+        vault.credentialEntry.clear();
+        port.resolved.clear();
+
+        final result = await adopt();
+
+        final failure = result.failures.single;
+        expect(failure.stage, PendingPasskeyFailureStage.invalidSite);
+        expect((failure.recordId, failure.rpId), ('r1', rpId));
+        // The next one is adopted all the same.
+        expect(vault.writes.single, contains('new:root:example.com:'));
+        expect(port.resolved, ['r2']);
+      }
+    },
+  );
+
+  test('an id that is no hostname asks no clash question, but one already '
+      'held is cleared', () async {
+    final record = _record('r1', rpId: '{password}');
+    port.pending = PendingPasskeyRegistrations(records: [record]);
+    vault.accountEntryIds = ['e1'];
+
+    final asked = await adopt();
+    expect(asked.clashes, isEmpty);
+    expect(asked.failures.single.stage, PendingPasskeyFailureStage.invalidSite);
+    expect(port.resolved, isEmpty);
+
+    vault.credentialEntry[vault._key(record.rpId, record.credentialId)] = 'e1';
+    final held = await adopt();
+    expect(held.failures, isEmpty);
+    expect(held.alreadyHeld.single.recordId, 'r1');
+    expect(port.resolved, ['r1']);
+  });
+
+  test('localhost and punycode ids are adopted unchanged', () async {
+    for (final rpId in ['localhost', 'xn--bcher-kva.example']) {
+      port.pending = PendingPasskeyRegistrations(
+        records: [_record('r1', rpId: rpId)],
+      );
+      vault.writes.clear();
+      port.resolved.clear();
+      await adopt();
+      expect(vault.writes.single, 'new:root:$rpId:alice:https://$rpId');
+    }
+  });
+
+  test('an adopted name cannot hold a placeholder for other apps', () async {
+    port.pending = PendingPasskeyRegistrations(
+      records: [_record('r1', username: '{PASSWORD}')],
+    );
+    await adopt();
+    expect(
+      vault.writes.single,
+      'new:root:example.com:(PASSWORD):https://example.com',
+    );
+  });
+
+  test(
     'the single entry with matching host and username is the target',
     () async {
       vault.entries = [

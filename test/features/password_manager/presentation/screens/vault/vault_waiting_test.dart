@@ -350,6 +350,20 @@ void main() {
       await drain(tester);
     });
 
+    testWidgets('the prompt and the card show the name that is stored', (
+      tester,
+    ) async {
+      final capture = FakeCaptureClient()
+        ..token = 'one'
+        ..username = '{PASSWORD}\u202e\nbob';
+      await pump(tester, capture: capture);
+      expect(find.textContaining('for (PASSWORD) bob on'), findsOneWidget);
+      await tap(tester, 'Not now');
+      await open(tester);
+      expect(find.text('(PASSWORD) bob'), findsOneWidget);
+      await drain(tester);
+    });
+
     testWidgets('discard is the remembered no', (tester) async {
       final capture = FakeCaptureClient()..token = 'one';
       await pump(tester, capture: capture);
@@ -578,6 +592,19 @@ void main() {
       expect(find.text('Add OTP account?'), findsOneWidget);
       await tap(tester, 'Not now');
       expect(find.text('1 item waiting'), findsOneWidget);
+    });
+
+    testWidgets('the saved link holds no placeholder', (tester) async {
+      final kdbx = WaitingKdbx();
+      await pump(tester, kdbx: kdbx);
+      di.sl<OtpAuthDeepLinkCoordinator>().receiveUrl('$_otp&x={PASSWORD}');
+      await tester.pumpAndSettle();
+      await tap(tester, 'Review');
+      await tester.tap(find.byTooltip('Save'));
+      await tester.pumpAndSettle();
+
+      final field = kdbx.createdFields.single.single;
+      expect((field.key, field.value), ('otp', '$_otp&x=%7BPASSWORD%7D'));
     });
 
     testWidgets('behind the lock overlay it only counts, then asks', (

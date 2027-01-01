@@ -475,10 +475,29 @@ enum PasskeyProviderLogic {
     return id
   }
 
+  /// A hostname and nothing more: adoption makes the relying party id the title
+  /// and website of a vault record. Same rule as `isPlainHostname` in the app,
+  /// which would refuse to adopt anything else.
+  static func isHostname(_ value: String) -> Bool {
+    value.utf8.count <= 253
+      && value.range(
+        of: #"\A[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*\z"#, options: .regularExpression) != nil
+  }
+
   /// FR-4. An empty list is the WebAuthn default set (ES256 and RS256), as on
   /// Android.
   static func offersES256(_ algorithms: [Int]) -> Bool {
     algorithms.isEmpty || algorithms.contains(AutofillPasskeyAlgorithm.es256.coseIdentifier)
+  }
+
+  /// How the vault stores a name a site chose. Same rule as `siteFieldText` in
+  /// the app.
+  private static func storedName(_ value: String) -> String {
+    value
+      .replacingOccurrences(
+        of: #"[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]"#, with: "", options: .regularExpression)
+      .replacingOccurrences(of: "{", with: "(")
+      .replacingOccurrences(of: "}", with: ")")
   }
 
   /// FR-7. An excluded credential id already held for this rp refuses; the
@@ -497,9 +516,13 @@ enum PasskeyProviderLogic {
       + pendingForRp.map { unpadded($0.credentialId) }
     if heldIds.contains(where: excluded.contains) { return .excludedCredential }
 
-    let name = input.userName
-    if cachedForRp.contains(where: { $0.username.caseInsensitiveCompare(name) == .orderedSame })
-      || pendingForRp.contains(where: { $0.username.caseInsensitiveCompare(name) == .orderedSame }) {
+    // As the site wrote it, or as the vault stores it.
+    let names = [input.userName, storedName(input.userName)]
+    func sameName(_ held: String) -> Bool {
+      names.contains { $0.caseInsensitiveCompare(held) == .orderedSame }
+    }
+    if cachedForRp.contains(where: { sameName($0.username) })
+      || pendingForRp.contains(where: { sameName($0.username) }) {
       return .sameAccount
     }
     return .none
