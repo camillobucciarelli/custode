@@ -1,14 +1,37 @@
 version: 2
 updates:
   - package-ecosystem: "pub"
-    directory: "/"
+    # packages/kdbx commits no lockfile: only its version constraints are updated.
+    directories:
+      - "/"
+      - "/packages/kdbx"
     schedule:
       interval: "weekly"
+    open-pull-requests-limit: 10
+    groups:
+      pub-minor-patch:
+        update-types: ["minor", "patch"]
+
+  - package-ecosystem: "gradle"
+    directory: "/android"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 10
+    groups:
+      gradle-minor-patch:
+        update-types: ["minor", "patch"]
+    # Bounded by the pinned Flutter (maxKnown* in flutter_tools' gradle_utils.dart):
+    # raised by hand, together with a Flutter upgrade.
     ignore:
-      - dependency-name: "file_picker"
-        versions: ["12.0.0-beta.*"]
+      - dependency-name: "gradle-wrapper"
+      - dependency-name: "com.android.application"
+      - dependency-name: "org.jetbrains.kotlin.android"
 
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: "weekly"
+    open-pull-requests-limit: 10
+    groups:
+      actions-minor-patch:
+        update-types: ["minor", "patch"]
