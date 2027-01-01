@@ -28,6 +28,11 @@ const _statusBridgeTimeout = Duration(seconds: 1);
 /// than a hang.
 const _passkeyAssertBridgeTimeout = Duration(seconds: 90);
 
+/// Saving encrypts and verifies the vault, which takes seconds on a slow
+/// machine or with a strong key derivation. Taking a login in and asking for
+/// its offer are quick, but a busy computer may not lose them either.
+const _saveBridgeTimeout = Duration(seconds: 30);
+
 const supportedNativeMessageTypes = <String>[
   'hello',
   'status',
@@ -58,6 +63,14 @@ const supportedNativeMessageTypes = <String>[
   // slice answers `unsupported_type`, so the extension leaves
   // `navigator.credentials.create` to the browser.
   'passkeyCreate',
+  // Withdraws the prompt of one of the two above. A host that predates it
+  // answers `unsupported_type`, and the prompt runs to its own deadline.
+  'passkeyCancel',
+  // "Save this account?". A host that predates them answers
+  // `unsupported_type`, and the extension asks `hello` before it sends one.
+  'saveCapture',
+  'saveOffer',
+  'saveAnswer',
 ];
 
 // 023 / T501 note: `challenge` and `allowCredentials` are deliberately NOT in
@@ -387,6 +400,18 @@ Future<Map<String, Object?>> handleNativeHostRequest(
       payload: payload,
       store: effectiveStore,
     ),
+    'passkeyCancel' => await _passkeyCancelResponse(
+      id: id,
+      type: type,
+      payload: payload,
+      store: effectiveStore,
+    ),
+    'saveCapture' || 'saveOffer' || 'saveAnswer' => await _saveResponse(
+      id: id,
+      type: type,
+      payload: payload,
+      store: effectiveStore,
+    ),
     _ => nativeHostErrorResponse(
       id: id,
       type: type,
@@ -460,6 +485,11 @@ Future<List<String>> _advertisedCapabilities(
           desktopBrowserPasskeyCreateCapability,
         ))
       desktopBrowserPasskeyCreateCapability,
+    if (descriptor != null &&
+        descriptor.appCapabilities.contains(
+          desktopBrowserSaveCredentialCapability,
+        ))
+      desktopBrowserSaveCredentialCapability,
   ];
 }
 
@@ -799,19 +829,16 @@ Future<Map<String, Object?>> _passkeyAssertResponse({
     );
   }
 
-  final rawAllowCredentials = payload['allowCredentials'];
-  if (rawAllowCredentials != null && rawAllowCredentials is! List) {
+  final allowCredentials = _passkeyCredentialIds(payload['allowCredentials']);
+  final frame = _passkeyFrameFields(payload);
+  if (allowCredentials == null || frame == null) {
     return nativeHostErrorResponse(
       id: id,
       type: type,
       code: 'invalid_request',
-      message: 'passkeyAssert allowCredentials must be a list of strings.',
+      message: 'passkeyAssert carries a field that is malformed or too long.',
     );
   }
-  final allowCredentials = <String>[
-    for (final item in (rawAllowCredentials as List? ?? const []).take(32))
-      if (item is String && item.isNotEmpty && item.length <= 512) item,
-  ];
 
   final descriptor = await store.readBridgeDescriptor();
   if (descriptor == null) {
@@ -845,6 +872,7 @@ Future<Map<String, Object?>> _passkeyAssertResponse({
       'rpId': rpId.trim(),
       'challenge': challenge.trim(),
       'allowCredentials': allowCredentials,
+      ...frame,
     },
     timeout: _passkeyAssertBridgeTimeout,
   );
@@ -920,6 +948,174 @@ Future<Map<String, Object?>> _passkeyAssertResponse({
   );
 }
 
+/// A passkey request's credential ids, or null when the list cannot be taken
+/// whole. Never a shortened list: an empty one means "any passkey", so dropping
+/// an id could widen what the site asked for.
+List<String>? _passkeyCredentialIds(Object? value) {
+  if (value == null) return const [];
+  if (value is! List || value.length > 32) return null;
+  final ids = value.whereType<String>().toList();
+  return ids.length == value.length &&
+          ids.every((id) => id.isNotEmpty && id.length <= 512)
+      ? ids
+      : null;
+}
+
+/// The optional fields that say which page asked and how to withdraw it. The
+/// app reads them; the host only carries them, and none at all for an
+/// extension that sent none. Null when one is not what it should be.
+Map<String, Object?>? _passkeyFrameFields(Map<String, Object?> payload) {
+  final requestId = payload['requestId'];
+  final topOrigin = payload['topOrigin'];
+  final crossOrigin = payload['crossOrigin'];
+  final sequence = payload['sequence'];
+  final userVerification = payload['userVerification'];
+  if ((requestId != null && (requestId is! String || requestId.length > 64)) ||
+      (topOrigin != null && (topOrigin is! String || topOrigin.length > 512)) ||
+      (crossOrigin != null && crossOrigin is! bool) ||
+      (sequence != null && sequence is! int) ||
+      (userVerification != null &&
+          (userVerification is! String || userVerification.length > 16))) {
+    return null;
+  }
+  return {
+    'requestId': ?requestId,
+    'topOrigin': ?topOrigin,
+    'crossOrigin': ?crossOrigin,
+    'sequence': ?sequence,
+    'userVerification': ?userVerification,
+  };
+}
+
+/// Asks the app to drop the prompt of one earlier passkey request.
+///
+/// An app without the endpoint answers `not_found`, which is an error here and
+/// changes nothing: the prompt stays until it is answered or expires.
+Future<Map<String, Object?>> _passkeyCancelResponse({
+  required String? id,
+  required String type,
+  required Map<String, Object?> payload,
+  required DesktopBrowserAutofillCacheStore store,
+}) async {
+  final origin = _browserOriginFromPayload(payload);
+  final requestId = payload['requestId'];
+  if (origin == null ||
+      requestId is! String ||
+      requestId.isEmpty ||
+      requestId.length > 64) {
+    return nativeHostErrorResponse(
+      id: id,
+      type: type,
+      code: 'invalid_request',
+      message: 'passkeyCancel requires an http(s) origin and a requestId.',
+    );
+  }
+  final descriptor = await store.readBridgeDescriptor();
+  if (descriptor == null) {
+    return nativeHostErrorResponse(
+      id: id,
+      type: type,
+      code: 'app_bridge_unavailable',
+      message: _publicRevealErrorMessage('app_bridge_unavailable'),
+    );
+  }
+  final call = await _postToAppBridge(
+    descriptor: descriptor,
+    path: '/passkey-cancel',
+    body: {
+      'databaseId': descriptor.databaseId,
+      'origin': origin,
+      'requestId': requestId,
+    },
+  );
+  final errorCode = call.errorCode;
+  return errorCode == null
+      ? _successResponse(id: id, type: type, data: const {})
+      : nativeHostErrorResponse(
+          id: id,
+          type: type,
+          code: errorCode,
+          message: _publicRevealErrorMessage(errorCode),
+        );
+}
+
+/// Carries one step of "save this account?" to the app, which decides.
+///
+/// The password comes in as `submittedPassword` and goes to the app and
+/// nowhere else: [_sensitiveRequestKeys] keeps refusing `password`, and no
+/// answer carries one back. Only the fields listed here pass either way.
+Future<Map<String, Object?>> _saveResponse({
+  required String? id,
+  required String type,
+  required Map<String, Object?> payload,
+  required DesktopBrowserAutofillCacheStore store,
+}) async {
+  Map<String, Object?> refuse(String code) => nativeHostErrorResponse(
+    id: id,
+    type: type,
+    code: code,
+    message: _publicRevealErrorMessage(code),
+  );
+
+  final origin = browserExactOriginOrNull(payload['origin']);
+  final proposalId = _safeOptionalString(payload['proposalId'], maxLength: 64);
+  final username = payload['username'];
+  final password = payload['submittedPassword'];
+  final answer = payload['answer'];
+  final isCapture = type == 'saveCapture';
+  if (origin == null ||
+      !origin.startsWith('https://') ||
+      (isCapture
+          ? username is! String ||
+                username.length > maxSavedUsernameLength ||
+                password is! String ||
+                password.isEmpty ||
+                password.length > maxSavedPasswordLength
+          : proposalId == null) ||
+      (type == 'saveAnswer' && answer is! String)) {
+    return refuse('invalid_request');
+  }
+
+  final descriptor = await store.readBridgeDescriptor();
+  if (descriptor == null) return refuse('app_bridge_unavailable');
+  if (!descriptor.appCapabilities.contains(
+    desktopBrowserSaveCredentialCapability,
+  )) {
+    return refuse('unsupported_capability');
+  }
+
+  final call = await _postToAppBridge(
+    descriptor: descriptor,
+    path: switch (type) {
+      'saveCapture' => '/save-capture',
+      'saveOffer' => '/save-offer',
+      _ => '/save-answer',
+    },
+    body: {
+      'databaseId': descriptor.databaseId,
+      'origin': origin,
+      'proposalId': ?proposalId,
+      if (isCapture) ...{
+        'username': username,
+        'submittedPassword': password,
+        'isNewPassword': payload['isNewPassword'] == true,
+      },
+      if (type == 'saveOffer') 'pageOrigin': payload['pageOrigin'],
+      if (type == 'saveAnswer') 'answer': answer,
+    },
+    timeout: _saveBridgeTimeout,
+  );
+  if (call.errorCode case final code?) return refuse(code);
+  return _successResponse(
+    id: id,
+    type: type,
+    data: {
+      for (final key in const ['proposalId', 'kind', 'username', 'result'])
+        if (call.data?[key] case final String value) key: value,
+    },
+  );
+}
+
 /// 023 / US3 — forward a passkey registration to the app.
 ///
 /// A courier again, with one difference that matters: the app writes the vault
@@ -965,6 +1161,18 @@ Future<Map<String, Object?>> _passkeyCreateResponse({
           'passkeyCreate requires an http(s) origin, an rpId and a challenge.',
     );
   }
+  final excludeCredentials = _passkeyCredentialIds(
+    payload['excludeCredentials'],
+  );
+  final frame = _passkeyFrameFields(payload);
+  if (excludeCredentials == null || frame == null) {
+    return nativeHostErrorResponse(
+      id: id,
+      type: type,
+      code: 'invalid_request',
+      message: 'passkeyCreate carries a field that is malformed or too long.',
+    );
+  }
 
   final descriptor = await store.readBridgeDescriptor();
   if (descriptor == null) {
@@ -996,6 +1204,9 @@ Future<Map<String, Object?>> _passkeyCreateResponse({
       'challenge': challenge.trim(),
       'username': username ?? '',
       'userHandle': userHandle ?? '',
+      if (excludeCredentials.isNotEmpty)
+        'excludeCredentials': excludeCredentials,
+      ...frame,
     },
     timeout: _passkeyAssertBridgeTimeout,
   );

@@ -337,8 +337,28 @@ const REFRESH_BADGE_SHAPE = Object.freeze({
   tabId: { type: "int", min: 0 },
 });
 
-/** The complete content-script allowlist. Four types, no others, ever. */
-const CONTENT_ROUTES = new Set(["bootstrap", "requestMatches", "fill", "generate"]);
+/** "Save this account?": the types, and the answer each one gets. */
+const SAVE_ROUTES = new Map([
+  ["rememberAccount", "rememberAccountResult"],
+  ["submitLogin", "submitLoginResult"],
+  ["requestOffer", "offerResult"],
+  ["answerOffer", "answerResult"],
+]);
+
+/** The complete content-script allowlist: the overlay's four, and saving. */
+const CONTENT_ROUTES = new Set([
+  "bootstrap",
+  "requestMatches",
+  "fill",
+  "generate",
+  ...SAVE_ROUTES.keys(),
+]);
+
+/** `chrome.storage.session`, never on disk: tab id -> `{id, origin, isNew}`. */
+const SAVE_OFFERS_KEY = "overlaySaveOffersV1";
+
+/** As long as the app keeps a submitted login. */
+const SAVE_LIFETIME_MS = 5 * 60 * 1000;
 
 /** The complete extension-page allowlist. */
 const EXTENSION_PAGE_ROUTES = new Set([
@@ -351,6 +371,70 @@ function boundedRequestString(value, maxLength) {
   return typeof value === "string" && value.length > 0 && value.length <= maxLength
     ? value
     : null;
+}
+
+/** The most credential ids one passkey request may list. */
+const MAX_PASSKEY_CREDENTIAL_IDS = 32;
+
+/**
+ * The list unchanged, or null when it does not fit. Never a shortened list:
+ * dropping an id changes what the site asked for, and an empty one means
+ * "any passkey".
+ */
+function passkeyCredentialIds(value) {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value) || value.length > MAX_PASSKEY_CREDENTIAL_IDS) {
+    return null;
+  }
+  return value.every((id) => boundedRequestString(id, 512)) ? value : null;
+}
+
+/** The bridge's id for one passkey request. It names a prompt to withdraw. */
+function passkeyRequestId(value) {
+  return typeof value === "string" && /^[0-9a-f-]{36}$/.test(value)
+    ? value
+    : null;
+}
+
+/**
+ * What the site asked for, or null. Only the app decides what it means, and a
+ * request without it is treated as "preferred" there.
+ */
+function passkeyUserVerification(value) {
+  return ["required", "preferred", "discouraged"].includes(value) ? value : null;
+}
+
+/** Refusals that end the request instead of passing it on to the browser. */
+function isNotAllowed(data) {
+  return data?.reason === "superseded" || data?.reason === "not_verified";
+}
+
+let lastPasskeySequence = 0;
+
+/**
+ * Puts requests in the order the worker saw them. Each native message is its
+ * own process, so two calls made together can reach the app the other way
+ * round, and then the older one would replace the newer one's prompt. A time,
+ * so that it keeps growing when the worker restarts.
+ */
+function nextPasskeySequence() {
+  lastPasskeySequence = Math.max(lastPasskeySequence + 1, Date.now());
+  return lastPasskeySequence;
+}
+
+/**
+ * Where the asking frame sits, for the app to show and to sign, or null when
+ * the browser does not say. The top origin is `sender.tab.url`. The bridge's
+ * flag can only add to it: a frame inside another site's frame is cross-origin
+ * even under a top page of its own site.
+ */
+function passkeyFrame(message, sender) {
+  if (sender.topOrigin === null) return null;
+  return {
+    topOrigin: sender.topOrigin,
+    crossOrigin:
+      sender.topOrigin !== sender.origin || message.crossOrigin === true,
+  };
 }
 
 function routeTableFor(route) {
@@ -373,6 +457,10 @@ class OverlayRouter {
    *        preserving their existing throw-and-normalize behaviour.
    * @param {Function} [options.reportMatchCount] `(tabId, count) => Promise`.
    * @param {Function} [options.refreshBadge] `(tabId) => Promise`.
+   * @param {object}   [options.session] `chrome.storage.session`. Without it
+   *        nothing is offered for saving.
+   * @param {Function} [options.notifyTop] `(tabId, message) => Promise`, to the
+   *        top frame of a tab.
    * @param {Function} [options.now] Injected clock, epoch ms.
    */
   constructor({
@@ -382,6 +470,8 @@ class OverlayRouter {
     legacyNative,
     reportMatchCount,
     refreshBadge,
+    session = null,
+    notifyTop,
     now = () => Date.now(),
   } = {}) {
     this._lifecycle = lifecycle;
@@ -391,6 +481,14 @@ class OverlayRouter {
     this._reportMatchCount = reportMatchCount ?? (async () => {});
     this._refreshBadge = refreshBadge ?? (async () => {});
     this._now = now;
+    this._session = session;
+    this._notifyTop = notifyTop ?? (async () => {});
+    /** tab id -> the user name of a two-step login. Worker memory only. */
+    this._accounts = new Map();
+    /** The last `hello` listed the save capability: not so while locked. */
+    this._saveSeen = false;
+    /** tab id -> the last save request, so that a tab's requests take turns. */
+    this._saveTurns = new Map();
   }
 
   get grants() {
@@ -424,10 +522,15 @@ class OverlayRouter {
     // claim at all, because it comes from the page's own world where such a
     // claim would be worth nothing. Its authorization is the same authority,
     // established the same way — `sender.url` — just checked here.
-    if (type === "passkeyGet" || type === "passkeyCreate") {
+    if (
+      type === "passkeyGet" ||
+      type === "passkeyCreate" ||
+      type === "passkeyCancel"
+    ) {
       if (route !== securityModule.CONTENT_SCRIPT_ROUTE) {
         return { ok: false };
       }
+      if (type === "passkeyCancel") return this._passkeyCancel(message, sender);
       return type === "passkeyGet"
         ? this._passkeyGet(message, sender)
         : this._passkeyCreate(message, sender);
@@ -455,6 +558,7 @@ class OverlayRouter {
    * the site — which is exactly what it must not learn.
    */
   async _passkeyGet(message, sender) {
+    const sequence = nextPasskeySequence();
     const senderResult = securityModule.validateContentScriptSender(
       sender,
       this._runtimeId
@@ -464,12 +568,8 @@ class OverlayRouter {
     const rpId = boundedRequestString(message.rpId, 253);
     const challenge = boundedRequestString(message.challenge, 2048);
     if (!rpId || !challenge) return { ok: false };
-    const allowCredentials = Array.isArray(message.allowCredentials)
-      ? message.allowCredentials
-          .slice(0, 32)
-          .map((value) => boundedRequestString(value, 512))
-          .filter((value) => value !== null)
-      : [];
+    const allowCredentials = passkeyCredentialIds(message.allowCredentials);
+    if (allowCredentials === null) return { ok: false };
 
     // The same gate the overlay passes: the global switch must be on and the
     // broad host permission still held. A wrapper left running in a page
@@ -479,11 +579,17 @@ class OverlayRouter {
       runtimeId: this._runtimeId,
     });
     if (!auth.ok) return { ok: false };
+    const frame = passkeyFrame(message, auth.sender);
+    if (frame === null) return { ok: false };
 
     // The origin travels from `sender.url`, never from the message: the page
     // owns the world the request came from and could claim any site.
     const response = await this._native("passkeyAssert", {
       origin: auth.sender.origin,
+      ...frame,
+      sequence,
+      userVerification: passkeyUserVerification(message.userVerification),
+      requestId: passkeyRequestId(message.requestId),
       rpId,
       challenge,
       allowCredentials,
@@ -491,6 +597,7 @@ class OverlayRouter {
     if (response?.ok !== true) return { ok: false };
 
     const data = response.data;
+    if (isNotAllowed(data)) return { ok: false, notAllowed: true };
     const credentialId = boundedRequestString(data?.credentialId, 1024);
     const authenticatorData = boundedRequestString(data?.authenticatorData, 4096);
     const signature = boundedRequestString(data?.signature, 4096);
@@ -512,6 +619,27 @@ class OverlayRouter {
   }
 
   /**
+   * Withdraws a prompt whose page aborted, retried or went away.
+   *
+   * The app drops only the prompt this origin opened under this id, and the id
+   * never reaches the page's world. A host or an app that predates the message
+   * refuses it, and its prompt then runs to its own deadline as before.
+   */
+  async _passkeyCancel(message, sender) {
+    const senderResult = securityModule.validateContentScriptSender(
+      sender,
+      this._runtimeId
+    );
+    const requestId = passkeyRequestId(message.requestId);
+    if (!senderResult.ok || requestId === null) return { ok: false };
+    await this._native("passkeyCancel", {
+      origin: senderResult.origin,
+      requestId,
+    });
+    return { ok: true };
+  }
+
+  /**
    * spec 023 US3 — ask the app to create a passkey for this frame and write it
    * to the vault.
    *
@@ -520,6 +648,7 @@ class OverlayRouter {
    * refusal reason would only tell a hostile page what this vault contains.
    */
   async _passkeyCreate(message, sender) {
+    const sequence = nextPasskeySequence();
     const senderResult = securityModule.validateContentScriptSender(
       sender,
       this._runtimeId
@@ -536,23 +665,35 @@ class OverlayRouter {
     // authenticator that substitutes its own leaves the site unable to resolve
     // a discoverable sign-in back to an account.
     const userHandle = boundedRequestString(message.userHandle, 88) ?? "";
+    const excludeCredentials = passkeyCredentialIds(message.excludeCredentials);
+    if (excludeCredentials === null) return { ok: false };
 
     const auth = await this._lifecycle.authorizePasskeyRequest({
       sender,
       runtimeId: this._runtimeId,
     });
     if (!auth.ok) return { ok: false };
+    const frame = passkeyFrame(message, auth.sender);
+    if (frame === null) return { ok: false };
 
     const response = await this._native("passkeyCreate", {
       origin: auth.sender.origin,
+      ...frame,
+      sequence,
+      userVerification: passkeyUserVerification(message.userVerification),
+      requestId: passkeyRequestId(message.requestId),
       rpId,
       challenge,
       username,
       userHandle,
+      excludeCredentials,
     });
     if (response?.ok !== true) return { ok: false };
 
     const data = response.data;
+    if (isNotAllowed(data)) return { ok: false, notAllowed: true };
+    // The app says so only after the user agreed to tell the site.
+    if (data?.reason === "excluded") return { ok: false, excluded: true };
     const credentialId = boundedRequestString(data?.credentialId, 1024);
     const attestationObject = boundedRequestString(
       data?.attestationObject,
@@ -688,6 +829,8 @@ class OverlayRouter {
     const responseType =
       type === "bootstrap"
         ? "bootstrapResult"
+        : SAVE_ROUTES.has(type)
+          ? SAVE_ROUTES.get(type)
         : type === "requestMatches"
           ? "matchesResult"
           : type === "generate"
@@ -718,9 +861,213 @@ class OverlayRouter {
       return overlayError(responseType, "unsupported_frame", focusNonce);
     }
 
+    if (SAVE_ROUTES.has(type)) {
+      return this._inTurn(auth.sender.tabId, () => this._save(message, auth));
+    }
     if (type === "requestMatches") return this._requestMatches(message, auth);
     if (type === "generate") return this._generate(message, auth);
     return this._fill(message, auth);
+  }
+
+  // -------------------------------------------------------------------------
+  // "Save this account?"
+  //
+  // The password passes through here once, towards the app, and is not kept:
+  // what the worker holds per tab is an opaque id and the origin it came from.
+  // -------------------------------------------------------------------------
+
+  /**
+   * One at a time per tab. The page that loads after a login asks for its
+   * offer while the login is still on its way to the app, and has to wait.
+   */
+  _inTurn(tabId, action) {
+    const turn = (this._saveTurns.get(tabId) ?? Promise.resolve()).then(action);
+    const settled = turn.catch(() => {}).then(() => {
+      if (this._saveTurns.get(tabId) === settled) this._saveTurns.delete(tabId);
+    });
+    this._saveTurns.set(tabId, settled);
+    return turn;
+  }
+
+  async _save(message, auth) {
+    const type = SAVE_ROUTES.get(message.type);
+    const { origin, tabId, frameId } = auth.sender;
+    if (this._session === null || !origin.startsWith("https://")) {
+      return overlayError(type, "unsupported_capability");
+    }
+    if (!(await this._lifecycle.savingAllowed())) return overlayError(type, "disabled");
+    switch (message.type) {
+      case "rememberAccount":
+        if (await this._canSave()) {
+          this._accounts.set(tabId, {
+            origin,
+            account: message.account,
+            at: this._now(),
+          });
+        }
+        return { ok: true, type };
+      case "submitLogin":
+        await this._submitLogin(message, auth.sender);
+        // Whatever the app decided. The top frame asks for it separately.
+        return { ok: true, type };
+      case "requestOffer": {
+        const account = this._rememberedAccount(tabId, origin);
+        return {
+          ok: true,
+          type,
+          ...(account === "" ? {} : { rememberedAccount: account }),
+          // Only the top document shows it: a frame could be drawn anywhere.
+          ...(frameId === 0 ? await this._offerFor(tabId, origin) : {}),
+        };
+      }
+      default: {
+        const offer = (await this._offers())[tabId];
+        if (frameId !== 0 || offer === undefined || offer.id !== message.offerId) {
+          return overlayError(type, "forbidden");
+        }
+        await this._setOffer(tabId, null);
+        const response = await this._native("saveAnswer", {
+          origin: offer.origin,
+          proposalId: offer.id,
+          answer: message.answer,
+        });
+        return response?.ok === true && typeof response.data?.result === "string"
+          ? { ok: true, type, result: response.data.result }
+          : overlayError(type, nativeErrorCode(response));
+      }
+    }
+  }
+
+  /**
+   * Once a host has said so, it is not asked before every login: each call
+   * starts a process. A host or an app that changed since refuses by itself.
+   */
+  async _canSave() {
+    for (let tries = 0; tries < 2 && !this._saveSeen; tries += 1) {
+      const hello = await this._native("hello", {});
+      this._noteCapabilities(hello);
+      if (hello?.error?.code !== "timeout") break;
+    }
+    return this._saveSeen;
+  }
+
+  /** What `hello` lists, or nothing. */
+  _noteCapabilities(hello) {
+    const listed =
+      hello?.ok === true && Array.isArray(hello.data?.capabilities)
+        ? hello.data.capabilities
+        : [];
+    this._saveSeen = listed.includes(securityModule.SAVE_CAPABILITY);
+    return listed;
+  }
+
+  _rememberedAccount(tabId, origin) {
+    const held = this._accounts.get(tabId);
+    if (held === undefined) return "";
+    if (this._now() - held.at >= SAVE_LIFETIME_MS) {
+      this._accounts.delete(tabId);
+      return "";
+    }
+    return held.origin === origin ? held.account : "";
+  }
+
+  async _submitLogin(message, { origin, tabId }) {
+    const account = message.account || this._rememberedAccount(tabId, origin);
+    this._accounts.delete(tabId);
+    if (!(await this._canSave())) return;
+    const previous = (await this._offers())[tabId];
+    const response = await this._native("saveCapture", {
+      origin,
+      username: account,
+      submittedPassword: message.submitted,
+      isNewPassword: message.isNew,
+      ...(previous === undefined ? {} : { proposalId: previous.id }),
+    });
+    const id = response?.ok === true ? response.data?.proposalId : undefined;
+    const offered = typeof id === "string" && id !== "";
+    await this._setOffer(tabId, offered ? { id, origin, isNew: message.isNew } : null);
+    if (offered) {
+      // The page may have changed without a navigation, or sit in a frame.
+      // Not awaited: its question for the offer waits for this turn to end.
+      this._notifyTop(tabId, {
+        channel: securityModule.CHANNEL,
+        type: "offerReady",
+      }).catch(() => {});
+    }
+  }
+
+  /** What the banner needs, if the app still has something to ask here. */
+  async _offerFor(tabId, pageOrigin) {
+    const offer = (await this._offers())[tabId];
+    if (offer === undefined) return {};
+    const response = await this._native("saveOffer", {
+      origin: offer.origin,
+      proposalId: offer.id,
+      pageOrigin,
+    });
+    // Another site, or an app that is not there now: the next page may ask.
+    if (response?.ok !== true) return {};
+    const { kind, username } = response.data ?? {};
+    if (!["save", "update"].includes(kind) || typeof username !== "string") {
+      await this._setOffer(tabId, null);
+      return {};
+    }
+    return {
+      offer: {
+        id: offer.id,
+        kind,
+        host: new URL(offer.origin).host,
+        account: username,
+        isNew: offer.isNew === true,
+      },
+    };
+  }
+
+  async _offers() {
+    const stored = await this._session.get([SAVE_OFFERS_KEY]);
+    return { ...stored?.[SAVE_OFFERS_KEY] };
+  }
+
+  /** Writes take turns across tabs: they all share one stored object. */
+  _setOffer(tabId, offer) {
+    const write = (this._offerWrite ?? Promise.resolve()).then(async () => {
+      const offers = await this._offers();
+      if (offer === null) delete offers[tabId];
+      else offers[tabId] = offer;
+      await this._session.set({ [SAVE_OFFERS_KEY]: offers });
+    });
+    this._offerWrite = write.catch(() => {});
+    return write;
+  }
+
+  /** The tab closed, or with no id, the overlay or saving was turned off. */
+  async forgetSaves(tabId) {
+    if (this._session === null) return;
+    const tabs =
+      tabId === undefined
+        ? [
+            ...new Set([
+              ...Object.keys(await this._offers()).map(Number),
+              ...this._accounts.keys(),
+              ...this._saveTurns.keys(),
+            ]),
+          ]
+        : [tabId];
+    await Promise.all(
+      tabs.map((id) =>
+        this._inTurn(id, async () => {
+          this._accounts.delete(id);
+          const offer = (await this._offers())[id];
+          if (offer === undefined) return;
+          await this._setOffer(id, null);
+          await this._native("saveAnswer", {
+            origin: offer.origin,
+            proposalId: offer.id,
+            answer: "drop",
+          });
+        })
+      )
+    );
   }
 
   /**
@@ -749,11 +1096,7 @@ class OverlayRouter {
         limit: securityModule.LIMITS.ITEMS,
       }),
     ]);
-    const helloCapabilities =
-      helloResponse?.ok === true && Array.isArray(helloResponse.data?.capabilities)
-        ? helloResponse.data.capabilities
-        : [];
-    const generateAvailable = helloCapabilities.includes(
+    const generateAvailable = this._noteCapabilities(helloResponse).includes(
       securityModule.GENERATE_CAPABILITY
     );
     if (response?.ok !== true) {

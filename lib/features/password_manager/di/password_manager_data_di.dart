@@ -31,6 +31,7 @@ import '../data/services/legacy_database_registry_migration.dart';
 import '../data/services/desktop_browser_autofill_cache.dart';
 import '../data/services/desktop_browser_autofill_reveal_bridge_service.dart';
 import '../data/services/desktop_browser_pending_generation_service.dart';
+import '../data/services/desktop_browser_save_service.dart';
 import '../data/services/desktop_passkey_approval_service.dart';
 import '../data/services/drive_auth_service.dart';
 import '../data/services/dropbox_api_service.dart';
@@ -156,6 +157,13 @@ void registerPasswordManagerDataDependencies(
   sl.registerLazySingleton(() => const DesktopBrowserAutofillMetadataMapper());
   sl.registerLazySingleton(() => DesktopBrowserAutofillCacheStore());
   sl.registerLazySingleton(() => DesktopBrowserPendingGenerationService());
+  sl.registerLazySingleton(
+    () => DesktopBrowserSaveService(
+      mapper: sl(),
+      sharedPreferences: sl(),
+      locked: sl<DesktopPasskeyApprovalService>().lockedListenable,
+    ),
+  );
   // spec 023 T502: the bridge has no UI, so its confirmation is delegated
   // here and answered by the vault shell.
   sl.registerLazySingleton(() => DesktopPasskeyApprovalService());
@@ -166,10 +174,14 @@ void registerPasswordManagerDataDependencies(
       settingsRepository: sl(),
       passwordGenerator: sl(),
       pendingGeneration: sl(),
+      saveService: sl(),
       // spec 023: the passkey hooks are bound per vault session by
       // `DesktopBrowserAutofillCoordinator`, which is the only place that
       // knows which database is open. Binding them here would let a write land
       // in a vault the user has switched away from.
+      canVerifyUser: () => sl<BiometricDataSource>().isDeviceAuthSupported(),
+      verifyUser: (reason) => sl<BiometricDataSource>()
+          .authenticateWithDeviceCredential(reason: reason),
     ),
   );
   sl.registerLazySingleton<AppleAutofillV2Client>(

@@ -7,6 +7,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:password_manager/core/widgets/kv_switch.dart';
+import 'package:password_manager/features/password_manager/domain/errors/newer_password_lost.dart';
 import 'package:password_manager/features/password_manager/domain/models/vault_custom_field.dart';
 import 'package:password_manager/features/password_manager/domain/models/vault_entry.dart';
 
@@ -121,6 +122,32 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  for (final replace in [true, false]) {
+    testWidgets('a newer password that would be lost: the user decides, '
+        'replace: $replace', (tester) async {
+      final service = await pump(tester);
+      service.updateFailure = const NewerPasswordLost('Newer-Pass-7q!m');
+      await openEditor(tester, 'Gmail');
+      await editTitle(tester);
+      await save(tester);
+      service.updateFailure = null;
+
+      expect(find.text('Replace the newer password?'), findsOneWidget);
+      expect(find.text('Unable to update entry.'), findsNothing);
+      final typed = service.lastEntryPassword;
+      await tester.tap(find.text(replace ? 'Replace' : 'Keep the newer one'));
+      await tester.pumpAndSettle();
+
+      expect(service.calls.map((call) => call.kind), ['update', 'update']);
+      // Nothing else the user edited is lost, whatever the answer.
+      expect(service.calls.last.fields['title'], 'Renamed');
+      expect(service.lastEntryPassword, replace ? typed : 'Newer-Pass-7q!m');
+      // What the answer was about: a third password asks again.
+      expect(service.lastOpenedPassword, 'Newer-Pass-7q!m');
+      expect(find.text('Replace the newer password?'), findsNothing);
+    });
+  }
+
   testWidgets('a new field starts plain and readable', (tester) async {
     await pump(tester);
     await openEditor(tester, 'Gmail');
@@ -167,6 +194,7 @@ void main() {
 
     final saved = service.calls.last;
     expect(saved.kind, 'update');
+    expect(service.lastOpenedPassword, isNotEmpty);
     expect(
       saved.customFields,
       contains(

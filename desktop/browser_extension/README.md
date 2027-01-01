@@ -2,7 +2,8 @@
 
 MV3 extension for Chrome and Chromium-based Edge. Current scope: safe metadata
 search, pending-association requests, explicit popup-triggered fill for exact
-strong matches, and an in-page overlay the user turns on with a single switch.
+strong matches, an in-page overlay the user turns on with a single switch, and,
+behind the same switch, an offer to save or update the account just used.
 The extension and native host do **not** read `.kdbx`, request the master
 password, cache plaintext passwords, or fill pages silently.
 
@@ -40,9 +41,10 @@ replaces an unusable stream of prompts.
 
 **What it does not mean.**
 
-- The extension does **not** read, collect, transmit or analyse page content.
-  The content script attaches to login-shaped fields, renders a closed-shadow
-  overlay, and talks to nothing but this extension's own service worker.
+- The extension reads login forms, and nothing else of a page. When the user
+  submits one on HTTPS, it passes the user name and password to the Custode app
+  on the same computer (see "Saving an account"). It sends nothing over the
+  network, and its content script talks only to this extension's own worker.
 - Holding the permission is **not** the same as the feature being on. The
   durable opt-in is a separate stored value and is the authorization source of
   truth; a granted permission with the switch off does nothing at all.
@@ -50,8 +52,11 @@ replaces an unusable stream of prompts.
   entries already in the user's vault whose stored site matches the frame's
   exact origin — scheme, host and port — and the app reveals a password only
   after an explicit click on such a match.
-- No page data, browsing history or origin list is persisted. The stored config
-  is `{version, revision, enabled}`; it does not know which sites exist.
+- No page data, browsing history or origin list is written to disk. The stored
+  config is `{version, revision, enabled}`, and the choice about saving logins
+  is one boolean. While an offer to save is open, the
+  browser's in-memory session storage holds its opaque id, its origin and
+  whether the password was a new one; never the user name or the password.
 
 **Turning it off** revokes the host permission, unregisters the content script
 and tears down every live overlay. See below.
@@ -88,12 +93,37 @@ permission is requested.
 **What the site gets back.** An object that passes
 `instanceof PublicKeyCredential` and has `toJSON()`, with
 `authenticatorAttachment: "platform"`. `getPublicKey()` returns DER
-`SubjectPublicKeyInfo`, as WebAuthn requires. If the site aborts a sign-in while
-the app is asking, its promise rejects at once.
+`SubjectPublicKeyInfo`, as WebAuthn requires.
+
+**Abort and retry.** If the site aborts a sign-in while the app is asking, its
+promise rejects at once and the app drops its prompt. An aborted registration
+waits for the app: if the user had just approved it, the passkey is in the vault
+and the site still gets it. A new request from the same page replaces its own
+open prompt, whose promise rejects with `NotAllowedError`; a request from any
+other page is declined while a prompt is open. A prompt that follows another one
+within a second accepts a yes only after 800 ms, and one top page (its frames
+included) may open ten prompts a minute.
+
+**When the extension cannot be reached.** The isolated world acknowledges each
+request at once. Without that within a second (the page used `document.open()`),
+the browser takes over. An update injects open tabs again: the new wrapper takes
+the place of the old one, and the orphaned bridge stays silent so that only the
+live one answers. After changing `passkey_page.js`, raise its `GENERATION`.
+
+**Embedded sites.** A frame needs the `publickey-credentials-get` or
+`publickey-credentials-create` permission from its embedder, as in the browser.
+The prompt names the page around it, and the signed client data says
+`crossOrigin: true` with the `topOrigin` from the browser's own tab record.
 
 **What stays with the browser.** Conditional and silent mediation, for sign-in
 and registration alike: neither may interrupt the user. A registration on a page
-the user has not touched goes to the browser too.
+the user has not touched goes to the browser too. So do a request for a security
+key (`cross-platform`), the `prf` extension, and a credential list with more than
+32 ids or an id over 384 bytes: a shortened list would ask for something else.
+
+**`excludeCredentials`.** When the vault holds a passkey the site excluded, the
+app asks whether to tell it. Only after a yes does the site get
+`InvalidStateError`; a no looks like any other refusal.
 
 **Time to answer.** The app's prompt stays open for 80 seconds, the native host
 waits 90 and the extension 95, for sign-in and registration alike. The order
@@ -103,16 +133,89 @@ passkey the site never heard about.
 **Creating a passkey** works the same way, with two extra rules. Custode
 creates ES256 credentials only, so a site that will not accept ES256 goes
 straight to the browser and you never see a prompt for a registration Custode
-could not have served. And a new passkey is always attached to a record that
-already exists with that site as its website: the app will not invent a record
-while the site is waiting, so if there is no matching record it says so and the
-browser handles the registration instead.
+could not have served. And a new passkey goes on a record of the site's domain,
+or, when there is none, on a new record the app offers to make: the prompt shows
+its title, username and website, and it is saved with the passkey in one write.
+That wider match only offers records to store a passkey on; it fills nothing.
+
+**Relying-party id.** It must be the page's host or a parent that is not a public
+suffix, so `evil.github.io` cannot use `github.io`.
+
+**User verification.** When the site requires or prefers it, the app runs the
+system's own check (Touch ID or the login password on a Mac, Windows Hello) after
+you choose and before anything is signed or saved, once per request. Only then do
+the signed bytes say the user was verified. If you cancel, the site gets
+`NotAllowedError`. On a system without such a check (Linux), a site that requires
+it is left to the browser; one that prefers it gets a passkey whose signed bytes
+say there was no check. `discouraged` never checks. A request from an older
+extension does not say what the site wants and is treated as "preferred", the
+WebAuthn default.
 
 **Windows and Linux.** There, passkeys work in browsers through this extension
 only. Neither platform has a system-level passkey provider for Custode to
 register with: Windows 11's provider API requires MSIX packaging, which Custode
 does not ship, and Linux has no system provider API. Ed25519 passkeys can now
 sign in, alongside ES256. No permission or manifest change is involved.
+
+## Saving an account
+
+After a login, a signup or a change of password, a banner at the top right asks
+whether to save the account in Custode, or to update its password. It shows the
+site, the user name and never the password. Nothing is written without a click
+on **Save** or **Update**.
+
+- **Off until the user says yes.** Turning the overlay on does not turn this on.
+  The popup, and the page shown after the first install, ask once; the toolbar
+  badge says `new` until then. Showing the question stores the no, so closing it
+  is an answer. The choice is `saveConsentV1` in `chrome.storage.local`, the
+  worker checks it on every message, and without it the page script adds no
+  submit listeners. The same row in the popup turns it on or off later, in open
+  pages too. Autofill does not depend on it. At every start the worker closes
+  `chrome.storage.local` to content scripts, so a page that took over its process
+  cannot say yes for the user.
+- **What is read.** The user name and password of a form, when the user submits
+  it with a real click or Enter, on HTTPS, in a frame the overlay supports. On a
+  login in two steps, the user name of the first step is kept in the worker's
+  memory for that tab and origin for at most 5 minutes. Not read: "Forgot
+  password?" and "Cancel" presses, a PIN, a form with card fields, and a form or
+  region with more than 100 inputs.
+- **Who decides.** The app. The page's script gets the same answer whatever the
+  vault holds. Same origin (or its `www.` twin) and user name with the same
+  password: nothing. Another password: an update. No such account: a save.
+  Several matching entries: nothing, since choosing could overwrite the wrong
+  one. An update keeps the old password in the entry's history, as far as the
+  vault's history limits allow; the banner does not promise it.
+- **With the entry open in the editor.** The editor keeps a password updated
+  meanwhile, unless the user typed another one: that is saved, the app says so,
+  and the other one is in the history. If the vault's limits would drop it, the
+  app asks first. An update never replaces a password that
+  changed after the login was submitted.
+- **Where the password is.** In the app's memory, for at most 5 minutes. It is
+  dropped on any answer, on expiry, when the app locks (for inactivity too) or
+  changes vault, when the tab closes and when saving or the overlay is turned
+  off, also by taking the site permission back in the browser. Only removing or
+  disabling the whole extension tells nobody: the 5 minutes apply. While locked the app takes nothing in, and an accept that has not reached
+  the file yet writes nothing. The banner asks the app every 5 seconds and goes
+  away when the offer is gone.
+- **Where the banner shows.** In the top page of the same tab, on the same
+  registrable domain. Not while the login or sign-up form is still there, or the
+  first step of a login is, which is how a failed one looks.
+- **Who can answer.** A trusted click, after the browser has reported the banner
+  uncovered and still for half a second (Intersection Observer v2). **Not now**
+  and **Never for this site** work at once. If something of the page covers them,
+  a press there only puts the banner away.
+- **Never for this site** is stored by the app as the site's origin. Undo it in
+  Settings > Autofill & browsers > the browser setup page.
+- **What the page can see.** That an element was added, its size, and clicks on
+  it. So a page can tell that an offer was made for a login it already knows, but
+  not whether it is a save or an update: both look the same from outside, and the
+  text is drawn by the style sheet, where `window.find()` does not look.
+
+The extension sends a login only when `hello` lists `saveCredentialV1`, which the
+native host copies from the running, unlocked app. Messages: `saveCapture`,
+`saveOffer`, `saveAnswer`. The last `hello` counts, usually the one sent when a
+field got the focus, and one that times out is asked again once. The save messages
+have a long timeout: on a busy computer giving up on one would lose the offer.
 
 ## One global switch, and revoke
 

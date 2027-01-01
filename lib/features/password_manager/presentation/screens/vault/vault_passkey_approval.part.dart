@@ -64,6 +64,13 @@ class _PasskeyApprovalListenerState extends State<_PasskeyApprovalListener> {
     unawaited(_ask(prompt));
   }
 
+  /// A question that replaced the one just closed arrived while its dialog was
+  /// still up, so its own notification was skipped.
+  void _askNext() {
+    _onPendingChanged();
+    _onPendingCreation();
+  }
+
   /// True once [prompt] is no longer the question the service is waiting on —
   /// it expired, the vault locked, or the bridge was torn down.
   ///
@@ -99,35 +106,36 @@ class _PasskeyApprovalListenerState extends State<_PasskeyApprovalListener> {
           context,
           prompt,
           stale: stale,
+          armed: _approvals!.armedListenable,
         );
-        _approvals?.resolve(chosen);
+        _approvals?.resolve(chosen, prompt: prompt);
         return;
       }
       final only = prompt.accounts.single;
-      final account = only.username.trim().isEmpty
-          ? 'the account with no username'
-          : '“${only.username.trim()}”';
-      final record = only.entryTitle.trim().isEmpty
-          ? 'a record in this vault'
-          : '“${only.entryTitle.trim()}”';
+      final account = _passkeyAccountText(only.username);
+      final title = displayText(only.entryTitle);
+      final record = title.isEmpty ? 'a record in this vault' : '“$title”';
       final approved = await showKvConfirmDialog(
         context,
         title: 'Sign in to ${prompt.relyingPartyId}?',
         body:
-            '${prompt.origin} is asking to sign in with the passkey on '
+            'This site is asking to sign in with the passkey on '
             '$record, for $account.\n\n'
             'Approving signs one challenge from that page. It does not give '
             'the page your passkey, your password or anything else from this '
             'vault.',
+        verifiedSite: prompt.requester,
         confirmLabel: 'Sign in',
         closeWhen: stale,
+        confirmEnabled: _approvals!.armedListenable,
       );
-      _approvals?.resolve(approved == true ? 0 : null);
+      _approvals?.resolve(approved == true ? 0 : null, prompt: prompt);
     } finally {
       _detachStale?.call();
       _detachStale = null;
       stale.dispose();
       _isAsking = false;
+      _askNext();
     }
   }
 
@@ -165,18 +173,38 @@ class _PasskeyApprovalListenerState extends State<_PasskeyApprovalListener> {
       prompt,
     );
     try {
+      if (prompt.excludedBy case final record?) {
+        final tell = await _confirmExcluded(prompt, record, stale: stale);
+        _approvals?.resolveCreation(
+          tell == true ? const PasskeyCreationDecision(entryId: null) : null,
+          prompt: prompt,
+        );
+        return;
+      }
+
+      if (prompt.candidateEntries.isEmpty) {
+        final create = await _confirmNewRecord(prompt, stale: stale);
+        _approvals?.resolveCreation(
+          create == true ? const PasskeyCreationDecision(entryId: null) : null,
+          prompt: prompt,
+        );
+        return;
+      }
+
       final target = await _chooseCreationTarget(prompt, stale: stale);
       if (target == null || !mounted) {
-        _approvals?.resolveCreation(null);
+        _approvals?.resolveCreation(null, prompt: prompt);
         return;
       }
 
       if (target.holdsPasskeyForThisSite) {
+        final title = displayText(target.title);
         final replace = await showKvConfirmDialog(
           context,
-          title: 'Replace the passkey on “${target.title}”?',
+          title: 'Replace the passkey on “$title”?',
+          verifiedSite: prompt.requester,
           body:
-              '“${target.title}” already holds a passkey for '
+              '“$title” already holds a passkey for '
               '${prompt.relyingPartyId}. Creating this one replaces it, and '
               'the old passkey cannot be recovered — you would have to remove '
               'it at ${prompt.relyingPartyId} as well.\n\n'
@@ -185,7 +213,7 @@ class _PasskeyApprovalListenerState extends State<_PasskeyApprovalListener> {
           closeWhen: stale,
         );
         if (replace != true) {
-          _approvals?.resolveCreation(null);
+          _approvals?.resolveCreation(null, prompt: prompt);
           return;
         }
       }
@@ -195,64 +223,107 @@ class _PasskeyApprovalListenerState extends State<_PasskeyApprovalListener> {
           entryId: target.entryId,
           replaceExisting: target.holdsPasskeyForThisSite,
         ),
+        prompt: prompt,
       );
     } finally {
       _detachStale?.call();
       _detachStale = null;
       stale.dispose();
       _isAsking = false;
+      _askNext();
     }
   }
 
-  /// The record the passkey lands on.
+  /// The site listed a passkey this vault holds: there is nothing to create.
   ///
-  /// There is deliberately no "create a new record" option: this flow can only
-  /// add a passkey to an entry that already exists, because a brand-new record
-  /// needs a title, a folder and the user's attention, and asking for those
-  /// while a site waits on `navigator.credentials.create` is how a
-  /// half-considered record gets made. With no candidate the request is
-  /// declined and the page falls back to the browser, and the copy says why.
+  /// Saying so to the site confirms that the account is here, so the user
+  /// decides. A no sends the site on to the browser.
+  Future<bool?> _confirmExcluded(
+    PasskeyCreationPrompt prompt,
+    String record, {
+    required ValueListenable<bool> stale,
+  }) => showKvConfirmDialog(
+    context,
+    title: 'You already have a passkey for ${prompt.relyingPartyId}',
+    body:
+        'This site asked to create a passkey, but “${displayText(record)}” already '
+        'holds one for this account. Nothing will be created.\n\n'
+        'Tell the site, so that it can offer you to sign in instead?',
+    verifiedSite: prompt.requester,
+    confirmLabel: 'Tell the site',
+    closeWhen: stale,
+    confirmEnabled: _approvals!.armedListenable,
+  );
+
+  /// No record for the site yet. The new one takes its values from the request
+  /// and the dialog shows them all, so there is nothing to fill in while the
+  /// site waits; everything can be edited afterwards.
+  Future<bool?> _confirmNewRecord(
+    PasskeyCreationPrompt prompt, {
+    required ValueListenable<bool> stale,
+  }) {
+    final username = displayText(prompt.username);
+    return showKvConfirmDialog(
+      context,
+      title: 'No record for ${prompt.relyingPartyId}',
+      body:
+          'This site asked to create a passkey, but this vault has '
+          'no record for it yet. Custode can create one and save the '
+          'passkey in it:\n\n'
+          'Title: ${prompt.relyingPartyId}\n'
+          'Username: ${username.isEmpty ? 'none' : username}\n'
+          'Website: https://${prompt.relyingPartyId}\n\n'
+          'The passkey is protected by your master password — not by hardware '
+          'key isolation.',
+      verifiedSite: prompt.requester,
+      confirmLabel: 'Create new record',
+      closeWhen: stale,
+      confirmEnabled: _approvals!.armedListenable,
+    );
+  }
+
+  /// Which of the matching records the passkey lands on.
   Future<PasskeyCreationCandidate?> _chooseCreationTarget(
     PasskeyCreationPrompt prompt, {
     required ValueListenable<bool> stale,
   }) async {
     final candidates = prompt.candidateEntries;
-    if (candidates.isEmpty) {
-      await showKvConfirmDialog(
-        context,
-        title: 'No record for ${prompt.relyingPartyId}',
-        body:
-            '${prompt.origin} asked to create a passkey, but this vault has no '
-            'record for that site yet. Add one with its website set to '
-            '${prompt.relyingPartyId}, then try again.',
-        confirmLabel: 'OK',
-        cancelLabel: null,
-        closeWhen: stale,
-      );
-      return null;
-    }
     if (candidates.length == 1) {
       final only = candidates.single;
+      final username = displayText(only.username);
       final confirmed = await showKvConfirmDialog(
         context,
         title: 'Create a passkey for ${prompt.relyingPartyId}?',
         body:
-            '${prompt.origin} is asking to create a passkey. It will be saved '
-            'on “${only.title}”'
-            '${only.username.isEmpty ? '' : ' (${only.username})'}, in this '
+            'This site is asking to create a passkey. It will be saved '
+            'on “${displayText(only.title)}”'
+            '${username.isEmpty ? '' : ' ($username)'}, in this '
             'vault, protected by your master password — not by hardware key '
             'isolation.',
+        verifiedSite: prompt.requester,
         confirmLabel: 'Create passkey',
         closeWhen: stale,
+        confirmEnabled: _approvals!.armedListenable,
       );
       return confirmed == true ? only : null;
     }
-    return _showCreationTargetSheet(context, prompt, stale: stale);
+    return _showCreationTargetSheet(
+      context,
+      prompt,
+      stale: stale,
+      armed: _approvals!.armedListenable,
+    );
   }
 
   @override
   Widget build(BuildContext context) => const SizedBox.shrink();
 }
+
+/// A passkey's user name inside a sentence. The site chose it.
+String _passkeyAccountText(String username) => switch (displayText(username)) {
+  '' => 'the account with no username',
+  final name => '“$name”',
+};
 
 /// spec 023 US3 — which of several matching records the new passkey goes on.
 ///
@@ -264,6 +335,7 @@ Future<PasskeyCreationCandidate?> _showCreationTargetSheet(
   BuildContext context,
   PasskeyCreationPrompt prompt, {
   required ValueListenable<bool> stale,
+  required ValueListenable<bool> armed,
 }) {
   return KvBottomSheet.show<PasskeyCreationCandidate>(
     context: context,
@@ -284,8 +356,10 @@ Future<PasskeyCreationCandidate?> _showCreationTargetSheet(
                 ),
               ),
               const SizedBox(height: AppSpacing.s1),
+              KvVerifiedSite(prompt.requester),
+              const SizedBox(height: AppSpacing.s1),
               Text(
-                '${prompt.origin} is asking to create a passkey. Choose the record '
+                'This site is asking to create a passkey. Choose the record '
                 'it should be saved on.',
                 style: AppTextStyles.secondary.copyWith(
                   color: colors.textSecondary,
@@ -293,16 +367,24 @@ Future<PasskeyCreationCandidate?> _showCreationTargetSheet(
               ),
               const SizedBox(height: AppSpacing.s2),
               for (final candidate in prompt.candidateEntries) ...[
-                KvListRow(
-                  title: candidate.title.isEmpty
-                      ? '(Untitled)'
-                      : candidate.title,
-                  subtitle: [
-                    if (candidate.username.isNotEmpty) candidate.username,
-                    if (candidate.holdsPasskeyForThisSite)
-                      'already has a passkey for this site',
-                  ].join(' · '),
-                  onTap: () => Navigator.of(sheetContext).pop(candidate),
+                ValueListenableBuilder<bool>(
+                  valueListenable: armed,
+                  builder: (_, armed, _) => KvListRow(
+                    title: switch (displayText(candidate.title)) {
+                      '' => '(Untitled)',
+                      final title => title,
+                    },
+                    subtitle: [
+                      if (displayText(candidate.username) case final username
+                          when username.isNotEmpty)
+                        username,
+                      if (candidate.holdsPasskeyForThisSite)
+                        'already has a passkey for this site',
+                    ].join(' · '),
+                    onTap: armed
+                        ? () => Navigator.of(sheetContext).pop(candidate)
+                        : null,
+                  ),
                 ),
                 const SizedBox(height: AppSpacing.s1),
               ],
@@ -327,6 +409,7 @@ Future<int?> _showAssertionAccountSheet(
   BuildContext context,
   PasskeyAssertionPrompt prompt, {
   required ValueListenable<bool> stale,
+  required ValueListenable<bool> armed,
 }) {
   return KvBottomSheet.show<int>(
     context: context,
@@ -347,8 +430,10 @@ Future<int?> _showAssertionAccountSheet(
                 ),
               ),
               const SizedBox(height: AppSpacing.s1),
+              KvVerifiedSite(prompt.requester),
+              const SizedBox(height: AppSpacing.s1),
               Text(
-                '${prompt.origin} is asking to sign in with a passkey. Choose '
+                'This site is asking to sign in with a passkey. Choose '
                 'the account: Custode signs in with it straight away.',
                 style: AppTextStyles.secondary.copyWith(
                   color: colors.textSecondary,
@@ -356,14 +441,21 @@ Future<int?> _showAssertionAccountSheet(
               ),
               const SizedBox(height: AppSpacing.s2),
               for (final (index, account) in prompt.accounts.indexed) ...[
-                KvListRow(
-                  title: account.username.trim().isEmpty
-                      ? 'No username'
-                      : account.username.trim(),
-                  subtitle: account.entryTitle.trim().isEmpty
-                      ? '(Untitled)'
-                      : account.entryTitle.trim(),
-                  onTap: () => Navigator.of(sheetContext).pop(index),
+                ValueListenableBuilder<bool>(
+                  valueListenable: armed,
+                  builder: (_, armed, _) => KvListRow(
+                    title: switch (displayText(account.username)) {
+                      '' => 'No username',
+                      final username => username,
+                    },
+                    subtitle: switch (displayText(account.entryTitle)) {
+                      '' => '(Untitled)',
+                      final title => title,
+                    },
+                    onTap: armed
+                        ? () => Navigator.of(sheetContext).pop(index)
+                        : null,
+                  ),
                 ),
                 const SizedBox(height: AppSpacing.s1),
               ],

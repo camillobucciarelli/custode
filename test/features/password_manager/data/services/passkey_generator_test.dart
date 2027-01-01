@@ -22,10 +22,11 @@ void main() {
   // and a fresh key on every run would make a failure hard to reproduce.
   PasskeyGenerator generator() => PasskeyGenerator(random: Random(42));
 
-  GeneratedPasskey generate() => generator().generate(
+  GeneratedPasskey generate({bool userVerified = true}) => generator().generate(
     relyingPartyId: 'webauthn.io',
     username: 'ada@example.com',
     createdAt: DateTime(2026, 3, 4),
+    userVerified: userVerified,
   );
 
   test('the generated key is ES256 and the parser reads it back', () {
@@ -88,6 +89,7 @@ void main() {
       final created = generate();
 
       final assertion = const DesktopPasskeySigner().sign(
+        userVerified: true,
         passkey: created.passkey,
         challenge: 'Y2hhbGxlbmdl',
         origin: 'https://webauthn.io',
@@ -113,6 +115,7 @@ void main() {
   test('a tampered message does not verify', () {
     final created = generate();
     final assertion = const DesktopPasskeySigner().sign(
+      userVerified: true,
       passkey: created.passkey,
       challenge: 'Y2hhbGxlbmdl',
       origin: 'https://webauthn.io',
@@ -140,6 +143,16 @@ void main() {
     expect(cose.sublist(7, 10), [0x21, 0x58, 0x20]); // x: 32 bytes
     expect(cose.sublist(42, 45), [0x22, 0x58, 0x20]); // y: 32 bytes
     expect(cose, hasLength(77));
+  });
+
+  test('UV is in the attestation only for a verified user', () {
+    for (final verified in [true, false]) {
+      final created = generate(userVerified: verified);
+      final attestation = created.attestationObject;
+      final flags =
+          attestation[attestation.length - _authDataLength(created) + 32];
+      expect(flags, verified ? 0x5d : 0x59);
+    }
   });
 
   test('the attestation object is fmt "none" and carries the credential', () {

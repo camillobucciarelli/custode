@@ -8,6 +8,7 @@ import 'package:kdbx/kdbx.dart';
 import 'package:loggy/loggy.dart';
 import 'package:path/path.dart' as p;
 
+import '../../domain/errors/newer_password_lost.dart';
 import '../../domain/errors/passkey_errors.dart';
 import '../../domain/models/vault_attachment.dart';
 import '../../domain/models/vault_custom_field.dart';
@@ -45,6 +46,18 @@ class _OpenVault {
   final KdbxFile file;
   final Uint8List bytes;
 }
+
+/// The `onlyIf` of [VaultKdbxService.createEntryIf] said no.
+class _NotAgreed implements Exception {
+  const _NotAgreed();
+}
+
+/// The fields [VaultKdbxService.patchEntry] sets; a null one is left alone.
+typedef VaultEntryPatch = ({
+  String? password,
+  String? url,
+  List<VaultCustomField>? customFields,
+});
 
 class VaultKdbxService implements PasskeyAdoptionVaultPort {
   VaultKdbxService({
@@ -331,6 +344,38 @@ class VaultKdbxService implements PasskeyAdoptionVaultPort {
     customFields: customFields,
   );
 
+  /// A new entry in the root group, if [onlyIf] agrees with the entries the
+  /// file holds now: asked and written under one lock.
+  ///
+  /// False when it does not agree: nothing is written.
+  Future<bool> createEntryIf({
+    required String databasePath,
+    required String password,
+    String? keyFilePath,
+    required String title,
+    required String username,
+    required String entryPassword,
+    required String url,
+    required bool Function(List<VaultEntry> current) onlyIf,
+  }) async {
+    try {
+      await _createEntry(
+        databasePath: databasePath,
+        password: password,
+        keyFilePath: keyFilePath,
+        title: title,
+        username: username,
+        entryPassword: entryPassword,
+        url: url,
+        notes: '',
+        onlyIf: onlyIf,
+      );
+      return true;
+    } on _NotAgreed {
+      return false;
+    }
+  }
+
   /// Adoption (passkeys on all platforms, T011) — a new entry and its passkey
   /// in ONE save, so the file never holds the entry without the credential.
   ///
@@ -364,7 +409,7 @@ class VaultKdbxService implements PasskeyAdoptionVaultPort {
     required String databasePath,
     required String password,
     String? keyFilePath,
-    required String groupId,
+    String? groupId,
     required String title,
     required String username,
     required String entryPassword,
@@ -372,6 +417,7 @@ class VaultKdbxService implements PasskeyAdoptionVaultPort {
     required String notes,
     List<VaultCustomField> customFields = const [],
     VaultPasskey? passkey,
+    bool Function(List<VaultEntry> current)? onlyIf,
   }) {
     return _mutex.withDatabaseLock([databasePath], () async {
       final file = await _openFile(
@@ -380,7 +426,12 @@ class VaultKdbxService implements PasskeyAdoptionVaultPort {
         keyFilePath: keyFilePath,
       );
       final rootGroup = file.body.rootGroup;
-      final group = _findGroupById(rootGroup.getAllGroups(), groupId);
+      if (onlyIf != null && !onlyIf(_allEntriesOf(file))) {
+        throw const _NotAgreed();
+      }
+      final group = groupId == null
+          ? rootGroup
+          : _findGroupById(rootGroup.getAllGroups(), groupId);
 
       final entry = KdbxEntry.create(file, group);
       entry.setString(KdbxKeyCommon.TITLE, PlainValue(title));
@@ -467,7 +518,13 @@ class VaultKdbxService implements PasskeyAdoptionVaultPort {
     });
   }
 
-  Future<void> updateEntry({
+  /// [openedPassword] is the password the caller's copy of the entry had. When
+  /// the file holds another by now, an [entryPassword] the user left alone does
+  /// not put the old one back. One the user typed is written, and the answer is
+  /// then true: it replaced a newer password, which the history keeps. When the
+  /// vault's history limits would not, throws [NewerPasswordLost] instead and
+  /// writes nothing.
+  Future<bool> updateEntry({
     required String databasePath,
     required String password,
     String? keyFilePath,
@@ -480,6 +537,7 @@ class VaultKdbxService implements PasskeyAdoptionVaultPort {
     List<VaultCustomField> customFields = const [],
     List<String> addedAttachmentPaths = const [],
     List<String> removedAttachmentKeys = const [],
+    String? openedPassword,
   }) {
     return _mutex.withDatabaseLock([databasePath], () async {
       final file = await _openFile(
@@ -501,10 +559,15 @@ class VaultKdbxService implements PasskeyAdoptionVaultPort {
       ];
       entry.setString(KdbxKeyCommon.TITLE, PlainValue(title));
       entry.setString(KdbxKeyCommon.USER_NAME, PlainValue(username));
-      entry.setString(
-        KdbxKeyCommon.PASSWORD,
-        ProtectedValue.fromString(entryPassword),
-      );
+      final current = entry.getString(KdbxKeyCommon.PASSWORD)?.getText() ?? '';
+      final isNewer = openedPassword != null && current != openedPassword;
+      final isTyped = entryPassword != openedPassword;
+      if (!isNewer || isTyped) {
+        entry.setString(
+          KdbxKeyCommon.PASSWORD,
+          ProtectedValue.fromString(entryPassword),
+        );
+      }
       entry.setString(KdbxKeyCommon.URL, PlainValue(url));
       entry.setString(_notesKey, PlainValue(notes));
       _setCustomFields(entry, customFields);
@@ -523,7 +586,67 @@ class VaultKdbxService implements PasskeyAdoptionVaultPort {
         entry.createBinary(isProtected: false, name: name, bytes: bytes);
       }
 
+      final replacesNewer = isNewer && isTyped && entryPassword != current;
+      // Asked of the result, not of the limits: count, size and the dates of
+      // the revisions all decide what the history drops.
+      if (replacesNewer &&
+          !entry.history.any(
+            (revision) =>
+                revision.getString(KdbxKeyCommon.PASSWORD)?.getText() ==
+                current,
+          )) {
+        throw NewerPasswordLost(current);
+      }
       await _save(databasePath, file);
+      return replacesNewer;
+    });
+  }
+
+  /// Edits an entry as it is in the file now, under one lock, for a caller
+  /// whose own copy may be old: [change] gets the current entry and answers
+  /// with the fields to set, or null to leave it as it is.
+  ///
+  /// False when the entry is gone or in the recycle bin: nothing is written.
+  Future<bool> patchEntry({
+    required String databasePath,
+    required String password,
+    String? keyFilePath,
+    required String entryId,
+    required VaultEntryPatch? Function(VaultEntry current) change,
+  }) {
+    return _mutex.withDatabaseLock([databasePath], () async {
+      final file = await _openFile(
+        databasePath: databasePath,
+        password: password,
+        keyFilePath: keyFilePath,
+      );
+      final rootGroup = file.body.rootGroup;
+      final entry = rootGroup
+          .getAllEntries()
+          .where((entry) => entry.uuid.uuid == entryId)
+          .firstOrNull;
+      if (entry == null ||
+          _isInsideRecycleBin(entry, file.recycleBin?.uuid.uuid)) {
+        return false;
+      }
+      final patch = change(
+        _mapEntry(entry.parent?.uuid.uuid ?? rootGroup.uuid.uuid, entry),
+      );
+      if (patch == null) return true;
+      if (patch.password case final value?) {
+        entry.setString(
+          KdbxKeyCommon.PASSWORD,
+          ProtectedValue.fromString(value),
+        );
+      }
+      if (patch.url case final value?) {
+        entry.setString(KdbxKeyCommon.URL, PlainValue(value));
+      }
+      if (patch.customFields case final fields?) {
+        _setCustomFields(entry, fields);
+      }
+      await _save(databasePath, file);
+      return true;
     });
   }
 

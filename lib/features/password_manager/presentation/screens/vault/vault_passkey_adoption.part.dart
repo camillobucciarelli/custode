@@ -72,10 +72,8 @@ class _PasskeyAdoptionListenerState extends State<_PasskeyAdoptionListener> {
     }
   }
 
-  static String _account(PendingPasskeyRef ref) {
-    final user = ref.username.trim();
-    return user.isEmpty ? 'the account with no username' : '“$user”';
-  }
+  static String _account(PendingPasskeyRef ref) =>
+      _passkeyAccountText(ref.username);
 
   Future<void> _askClash(VaultState state, PasskeyClashRequest clash) async {
     _isAsking = true;
@@ -116,7 +114,7 @@ class _PasskeyAdoptionListenerState extends State<_PasskeyAdoptionListener> {
                   child: Text(
                     candidates.length == 1
                         ? 'Replace old passkey'
-                        : 'Replace the one on “${entry.title}”',
+                        : 'Replace the one on “${displayText(entry.title)}”',
                   ),
                 ),
               FilledButton(
@@ -160,11 +158,11 @@ class _PasskeyAdoptionListenerState extends State<_PasskeyAdoptionListener> {
               other.vaultName == null
                   ? 'A passkey for ${other.rpId} belongs to another vault'
                   : 'A passkey for ${other.rpId} belongs to the vault '
-                        '“${other.vaultName}”',
+                        '“${displayText(other.vaultName!)}”',
             ),
             content: Text(
               'The passkey for ${_account(other)} on ${other.rpId} was created '
-              '${other.vaultName == null ? 'for a different vault than this one' : 'for the vault “${other.vaultName}”, not this one'}, '
+              '${other.vaultName == null ? 'for a different vault than this one' : 'for the vault “${displayText(other.vaultName!)}”, not this one'}, '
               'so it was not added here.\n\n'
               'Move it to this vault, or discard it. Until then it stays '
               'waiting on this device.',

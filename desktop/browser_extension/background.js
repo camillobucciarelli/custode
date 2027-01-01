@@ -6,6 +6,14 @@ const overlayLifecycle = new globalThis.CustodeOverlayLifecycle.OverlayLifecycle
   browser: chrome,
 });
 
+// By default content scripts may write `storage.local` too. The user's choices
+// live there, and a page that took over its process could make them. Set at
+// every start; the content scripts ask the worker instead.
+void (async () =>
+  chrome.storage.local.setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" }))().catch(
+  (error) => reportListenerFailure("storage access level", error)
+);
+
 const HOST_NAME = "dev.camillobucciarelli.keyvault_native_host";
 const PROTOCOL_VERSION = 2;
 const NATIVE_TIMEOUT_MS = 3000;
@@ -23,8 +31,17 @@ const PASSKEY_NATIVE_TIMEOUT_MS = 95000;
 // Both passkey calls wait on a person. Registration matters most: if the
 // worker gives up first, the site falls back to the browser while the app
 // still shows its prompt, and an approval then writes a passkey to the vault
-// that the site never heard about.
-const PROMPTING_NATIVE_TYPES = new Set(["passkeyAssert", "passkeyCreate"]);
+// that the site never heard about. Saving a login waits on the vault instead:
+// writing it can take seconds, and the banner has to report how it ended. The
+// other two save types are quick, but on a busy computer giving up on one loses
+// the offer, and the password is not kept here to try again.
+const PROMPTING_NATIVE_TYPES = new Set([
+  "passkeyAssert",
+  "passkeyCreate",
+  "saveCapture",
+  "saveOffer",
+  "saveAnswer",
+]);
 
 function createRequestId() {
   if (globalThis.crypto?.randomUUID) {
@@ -313,7 +330,16 @@ async function refreshBadgeForTab(tabId) {
   }
 
   await applyIconForTab(tabId, null);
-  await applyBadgeForTab(tabId, { text: "" });
+  await applyBadgeForTab(tabId, {
+    text: (await savingIsUnasked()) ? "new" : "",
+    color: BADGE_COLOR_OFF,
+  });
+}
+
+/** The popup holds a question about saving logins that was never shown. */
+async function savingIsUnasked() {
+  const key = globalThis.CustodeOverlaySecurity.SAVE_CONSENT_KEY;
+  return (await chrome.storage.local.get(key))[key] === undefined;
 }
 
 // The overlay is off until the user turns it on, and an off extension looks
@@ -646,6 +672,33 @@ const overlayRouter = new globalThis.CustodeOverlayRoutes.OverlayRouter({
   legacyNative: sendNativeV2,
   reportMatchCount: setTabMatchCount,
   refreshBadge: refreshBadgeForTab,
+  session: chrome.storage.session,
+  notifyTop: (tabId, message) =>
+    chrome.tabs.sendMessage(tabId, message, { frameId: 0 }),
+});
+
+chrome.storage.onChanged?.addListener((changes, area) => {
+  const { OVERLAY_CONFIG_KEY, SAVE_CONSENT_KEY: key } = globalThis.CustodeOverlaySecurity;
+  if (area !== "local") return;
+  // However the overlay went off: every way ends in this write.
+  const config = changes[OVERLAY_CONFIG_KEY];
+  if (config !== undefined && config.newValue?.enabled !== true) {
+    void overlayRouter
+      .forgetSaves()
+      .catch((error) => reportListenerFailure("overlay off save cleanup", error));
+  }
+  if (!(key in changes)) return;
+  void (async () => {
+    await overlayLifecycle.announceSavingChoice();
+    if (changes[key].newValue !== true) await overlayRouter.forgetSaves();
+    await refreshActiveTabBadge();
+  })().catch((error) => reportListenerFailure("saving choice", error));
+});
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  void overlayRouter
+    .forgetSaves(tabId)
+    .catch((error) => reportListenerFailure("tabs.onRemoved save cleanup", error));
 });
 
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {

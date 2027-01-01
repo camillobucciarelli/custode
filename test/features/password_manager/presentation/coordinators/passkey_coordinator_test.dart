@@ -10,6 +10,7 @@ import 'package:password_manager/features/password_manager/data/services/vault_k
 import 'package:password_manager/features/password_manager/data/services/passkey_generator.dart';
 import 'package:password_manager/features/password_manager/domain/errors/passkey_errors.dart';
 import 'package:password_manager/features/password_manager/domain/models/vault_passkey.dart';
+import 'package:password_manager/features/password_manager/domain/models/vault_snapshot.dart';
 import 'package:password_manager/features/password_manager/presentation/coordinators/passkey_coordinator.dart';
 import 'package:password_manager/features/password_manager/presentation/coordinators/session_secret_holder.dart';
 
@@ -54,6 +55,40 @@ class _FakeVaultKdbxService implements VaultKdbxService {
     onCreate?.call();
     if (createError != null) throw createError!;
     creates.add((entryId, passkey, replaceExisting));
+  }
+
+  /// New records, as `(groupId, title, username, url, passkey)`.
+  final List<(String, String, String, String, VaultPasskey)> records = [];
+
+  @override
+  Future<VaultSnapshot> loadVault({
+    required String databasePath,
+    required String password,
+    String? keyFilePath,
+    String? currentGroupId,
+  }) async => const VaultSnapshot(
+    rootGroupId: 'root',
+    currentGroupId: 'root',
+    groups: [],
+    entries: [],
+    allEntries: [],
+  );
+
+  @override
+  Future<String> createEntryWithPasskey({
+    required String databasePath,
+    required String password,
+    String? keyFilePath,
+    required String groupId,
+    required String title,
+    required String username,
+    required String url,
+    required VaultPasskey passkey,
+  }) async {
+    onCreate?.call();
+    if (createError != null) throw createError!;
+    records.add((groupId, title, username, url, passkey));
+    return 'new';
   }
 
   @override
@@ -171,9 +206,10 @@ void main() {
       PasskeyCoordinator coordinator, {
       bool replaceExisting = false,
       String? path,
+      String? entryId = 'e1',
     }) => coordinator.createPasskey(
       databasePath: path ?? databasePath,
-      entryId: 'e1',
+      entryId: entryId,
       relyingPartyId: 'webauthn.io',
       username: 'ada',
       replaceExisting: replaceExisting,
@@ -222,6 +258,51 @@ void main() {
         expect(result.created!.publicKeyCose, hasLength(77));
       },
     );
+
+    test('no entry id → one write with the record and its passkey', () async {
+      final (:coordinator, :service, files: _) = build();
+      var backupsWhenCreateRan = -1;
+      service.onCreate = () => backupsWhenCreateRan = createBackups().length;
+
+      final result = await create(coordinator, entryId: null);
+
+      expect(result.outcome, PasskeyOutcome.done);
+      expect(backupsWhenCreateRan, 1);
+      expect(service.creates, isEmpty);
+      final (group, title, username, url, passkey) = service.records.single;
+      expect(
+        (group, title, username, url),
+        ('root', 'webauthn.io', 'ada', 'https://webauthn.io'),
+      );
+      expect(passkey.credentialId, result.created!.passkey.credentialId);
+    });
+
+    test('a name keeps all it can, less what would break the file', () async {
+      final (:coordinator, :service, files: _) = build();
+
+      await coordinator.createPasskey(
+        databasePath: databasePath,
+        entryId: null,
+        relyingPartyId: 'webauthn.io',
+        username: 'a\u0000\u0001\uD800da\u202e 😀',
+        userHandle: Uint8List.fromList([0, 1, 2]),
+      );
+
+      final (_, _, username, _, passkey) = service.records.single;
+      expect(username, 'ada\u202e 😀');
+      expect(passkey.username, username);
+      expect(passkey.userHandle, isNotEmpty);
+    });
+
+    test('a failed new record returns no credential to report', () async {
+      final (:coordinator, :service, files: _) = build();
+      service.createError = StateError('save failed');
+
+      final result = await create(coordinator, entryId: null);
+
+      expect(result.outcome, PasskeyOutcome.failed);
+      expect(result.created, isNull);
+    });
 
     // FR-020: the site must never be told about a credential the vault does
     // not hold, so a failed write yields no GeneratedPasskey at all.

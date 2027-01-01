@@ -15,16 +15,50 @@
 (() => {
   "use strict";
 
-  // One wrapper per world. A second injection — a re-registration, an
-  // `executeScript` against the same document — must not wrap the wrapper,
-  // or each layer would add another round trip and the innermost would call
-  // a `get` that is itself already wrapped.
-  if (window.__keyvaultPasskeyWrapped) return;
+  // One wrapper per document. Tabs that are already open are injected again,
+  // and a wrapper around the wrapper would add a round trip per layer. Raise
+  // the number with every change to this file, so that an update replaces the
+  // copy an open tab still has; versions up to 1.1.2 left `true` here.
+  const GENERATION = 2;
+  if (window.__keyvaultPasskeyWrapped === GENERATION) return;
+  // A sandboxed document has no origin to sign for, and a message aimed at
+  // its URL's origin would never arrive.
+  if (window.origin === "null") return;
   const credentials = navigator.credentials;
   if (!credentials || typeof credentials.get !== "function") return;
-  window.__keyvaultPasskeyWrapped = true;
+  if (window.__keyvaultPasskeyWrapped) {
+    // An older copy of this file. Both functions sit on top of the browser's
+    // own, so taking them off uncovers those. When the page has put a wrapper
+    // of its own over ours, leave everything: the old copy still works with
+    // the new bridge.
+    const ours = ["get", "create"].filter((name) =>
+      Object.prototype.hasOwnProperty.call(credentials, name)
+    );
+    if (
+      ours.length === 0 ||
+      !ours.every((name) =>
+        Function.prototype.toString
+          .call(credentials[name])
+          .includes("askExtension(")
+      )
+    ) {
+      return;
+    }
+    for (const name of ours) delete credentials[name];
+  }
+  window.__keyvaultPasskeyWrapped = GENERATION;
 
   const CHANNEL = "keyvault-passkey";
+
+  // How long the isolated world has to say it took a request. It answers at
+  // once or never: an extension reloaded under this page, or a page that
+  // called `document.open()`, has nobody listening. Once it has answered there
+  // is no deadline here, because a person is reading a prompt.
+  const ACK_TIMEOUT_MS = 1000;
+  // The most credential ids one request may list, as in the bridge, the
+  // worker, the native host and the app.
+  const MAX_CREDENTIAL_IDS = 32;
+
   const originalGet = credentials.get.bind(credentials);
   const originalCreate =
     typeof credentials.create === "function"
@@ -33,7 +67,9 @@
 
   // Correlates one request with its answer. Not a secret — the page can read
   // it — just a way to keep two concurrent sign-ins apart.
-  let nextRequestId = 1;
+  // It starts anywhere, because an older copy of this file may still be
+  // counting from 1 in the same document.
+  let nextRequestId = 1 + Math.floor(Math.random() * 2 ** 40);
   const pending = new Map();
 
   window.addEventListener("message", (event) => {
@@ -44,14 +80,29 @@
     if (
       !data ||
       data.channel !== CHANNEL ||
-      (data.kind !== "passkey-get-result" && data.kind !== "passkey-create-result")
+      (data.kind !== "passkey-ack" &&
+        data.kind !== "passkey-bridge-ready" &&
+        data.kind !== "passkey-get-result" &&
+        data.kind !== "passkey-create-result")
     ) {
       return;
     }
-    const resolve = pending.get(data.requestId);
-    if (!resolve) return;
+    if (data.kind === "passkey-bridge-ready") {
+      // The extension was updated. Whatever its old copy had taken on will
+      // never be answered, so the browser gets it.
+      for (const [requestId, request] of [...pending]) {
+        clearTimeout(request.ackTimer);
+        pending.delete(requestId);
+        request.resolve({ ok: false });
+      }
+      return;
+    }
+    const request = pending.get(data.requestId);
+    if (!request) return;
+    clearTimeout(request.ackTimer);
+    if (data.kind === "passkey-ack") return;
     pending.delete(data.requestId);
-    resolve(data);
+    request.resolve(data);
   });
 
   function base64UrlFromBuffer(buffer) {
@@ -69,32 +120,80 @@
     return bytes.buffer;
   }
 
-  function askExtension(kind, request) {
-    return new Promise((resolve) => {
+  /**
+   * Asks the app, and takes the question back when [signal] aborts.
+   *
+   * An aborted sign-in rejects at once: its promise belongs to the site. An
+   * aborted registration waits for the app's answer, because the user may have
+   * approved it a moment earlier, and then the passkey is already in the vault
+   * and the site has to hear about it. Otherwise the app drops its prompt,
+   * the answer is a refusal, and the browser rejects with the abort reason.
+   */
+  function askExtension(kind, request, signal) {
+    return new Promise((resolve, reject) => {
       const requestId = nextRequestId++;
-      pending.set(requestId, resolve);
-      window.postMessage(
-        { channel: CHANNEL, kind, requestId, ...request },
-        window.location.origin
-      );
+      const post = (message) =>
+        window.postMessage(
+          { channel: CHANNEL, requestId, ...message },
+          window.location.origin
+        );
+      const onAbort = () => {
+        post({ kind: "passkey-cancel" });
+        if (kind === "passkey-get") {
+          clearTimeout(entry.ackTimer);
+          pending.delete(requestId);
+          reject(signal.reason);
+        }
+      };
+      const entry = {
+        resolve: (result) => {
+          signal?.removeEventListener("abort", onAbort);
+          resolve(result);
+        },
+        ackTimer: setTimeout(() => {
+          pending.delete(requestId);
+          // Nobody should be there, but a bridge that was only slow must not
+          // leave a prompt open for a request the browser now has.
+          post({ kind: "passkey-cancel" });
+          entry.resolve({ ok: false });
+        }, ACK_TIMEOUT_MS),
+      };
+      pending.set(requestId, entry);
+      signal?.addEventListener("abort", onAbort, { once: true });
+      post({ kind, ...request });
     });
   }
 
   /**
-   * Resolves like [request], but rejects as soon as [signal] aborts.
-   *
-   * An aborted sign-in belongs to the site: its promise must settle then, not
-   * when somebody answers a dialog in another window.
+   * The list's credential ids as base64url, or null for a list Custode cannot
+   * honour in full. Dropping what does not fit would change its meaning: an
+   * empty list means "any passkey".
    */
-  function untilAborted(request, signal) {
-    if (!signal) return request;
-    return new Promise((resolve, reject) => {
-      const onAbort = () => reject(signal.reason);
-      signal.addEventListener("abort", onAbort, { once: true });
-      request.then(resolve, reject).finally(() =>
-        signal.removeEventListener("abort", onAbort)
-      );
-    });
+  function credentialIds(list) {
+    if (list === undefined || list === null) return [];
+    if (!Array.isArray(list) || list.length > MAX_CREDENTIAL_IDS) return null;
+    const ids = list.map((entry) =>
+      entry?.id ? base64UrlFromBuffer(entry.id) : ""
+    );
+    return ids.includes("") ? null : ids;
+  }
+
+  /**
+   * The end of a request that must not go on to the browser: a newer one from
+   * this site took its prompt, or the user did not pass the system check.
+   */
+  function throwIfNotAllowed(result, signal) {
+    if (result?.notAllowed !== true) return;
+    if (signal?.aborted) throw signal.reason;
+    throw new DOMException(
+      "The operation either timed out or was not allowed.",
+      "NotAllowedError"
+    );
+  }
+
+  /** WebAuthn reads an absent or unknown value as "preferred". */
+  function userVerification(value) {
+    return value === "required" || value === "discouraged" ? value : "preferred";
   }
 
   /**
@@ -176,27 +275,27 @@
       return originalGet(options);
     }
 
+    // Custode cannot evaluate `prf`. A site that asks for it usually derives
+    // an encryption key from it, so a sign-in without it is worse than none.
+    if (publicKey.extensions?.prf) return originalGet(options);
+
     let request;
     try {
       request = {
         rpId: publicKey.rpId || window.location.hostname,
         challenge: base64UrlFromBuffer(publicKey.challenge),
-        allowCredentials: Array.isArray(publicKey.allowCredentials)
-          ? publicKey.allowCredentials
-              .map((entry) => (entry?.id ? base64UrlFromBuffer(entry.id) : null))
-              .filter((value) => typeof value === "string")
-          : [],
+        allowCredentials: credentialIds(publicKey.allowCredentials),
+        userVerification: userVerification(publicKey.userVerification),
       };
     } catch {
       // A challenge that is not a buffer is the site's bug, not ours: let
       // the browser raise the error it would have raised anyway.
       return originalGet(options);
     }
+    if (request.allowCredentials === null) return originalGet(options);
 
-    const result = await untilAborted(
-      askExtension("passkey-get", request),
-      options.signal
-    );
+    const result = await askExtension("passkey-get", request, options.signal);
+    throwIfNotAllowed(result, options.signal);
     // Every refusal — no passkey here, the user declined, the app is locked,
     // the extension never answered — falls through to the browser's own
     // authenticator. Custode having nothing to offer must never stop a
@@ -238,6 +337,16 @@
         return originalCreate(options);
       }
 
+      // A site asking for a security key, or for `prf`, wants something
+      // Custode is not.
+      if (
+        publicKey.authenticatorSelection?.authenticatorAttachment ===
+          "cross-platform" ||
+        publicKey.extensions?.prf
+      ) {
+        return originalCreate(options);
+      }
+
       let request;
       try {
         request = {
@@ -250,12 +359,31 @@
           userHandle: publicKey.user?.id
             ? base64UrlFromBuffer(publicKey.user.id)
             : "",
+          excludeCredentials: credentialIds(publicKey.excludeCredentials),
+          userVerification: userVerification(
+            publicKey.authenticatorSelection?.userVerification
+          ),
         };
       } catch {
         return originalCreate(options);
       }
+      if (request.excludeCredentials === null) return originalCreate(options);
 
-      const result = await askExtension("passkey-create", request);
+      const result = await askExtension(
+        "passkey-create",
+        request,
+        options.signal
+      );
+      throwIfNotAllowed(result, options.signal);
+      if (result?.excluded === true) {
+        // The user was asked first: without that, any page could probe which
+        // accounts this vault holds.
+        throw new DOMException(
+          "The user attempted to register an authenticator that contains one " +
+            "of the credentials already registered with the relying party.",
+          "InvalidStateError"
+        );
+      }
       if (!result || result.ok !== true) return originalCreate(options);
       try {
         return toRegistrationCredential(result, publicKey);

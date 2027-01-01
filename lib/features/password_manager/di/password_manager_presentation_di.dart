@@ -53,6 +53,9 @@ void registerPasswordManagerPresentationDependencies(GetIt sl) {
         // passkey capability at all.
         passkeyCoordinator: sl(),
         passkeyApprovals: sl(),
+        saveService: sl(),
+        vaultKdbxService: sl(),
+        sessionSecretHolder: sl(),
         refreshNativeHost: BrowserSetupService(cacheStore: sl())
             .refreshInstalledNativeHost,
         // spec 014 FR-8: the same source `VaultBloc` reads, so a browser-side

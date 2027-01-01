@@ -156,6 +156,7 @@ class UpdateVaultEntry extends VaultEvent {
     required this.title,
     required this.username,
     required this.password,
+    this.openedPassword,
     required this.url,
     required this.notes,
     this.customFields = const [],
@@ -167,6 +168,9 @@ class UpdateVaultEntry extends VaultEvent {
   final String title;
   final String username;
   final String password;
+
+  /// The password the record had when the editor opened.
+  final String? openedPassword;
   final String url;
   final String notes;
   final List<VaultCustomField> customFields;
@@ -178,12 +182,28 @@ class UpdateVaultEntry extends VaultEvent {
   /// save.
   final List<String> removedAttachmentKeys;
 
+  /// The same edit with another password, for a record that now has [opened].
+  UpdateVaultEntry withPassword(String password, {required String opened}) =>
+      UpdateVaultEntry(
+        entryId: entryId,
+        title: title,
+        username: username,
+        password: password,
+        openedPassword: opened,
+        url: url,
+        notes: notes,
+        customFields: customFields,
+        attachmentPaths: attachmentPaths,
+        removedAttachmentKeys: removedAttachmentKeys,
+      );
+
   @override
   List<Object?> get props => [
     entryId,
     title,
     username,
     RedactedValue(password),
+    RedactedValue(openedPassword),
     url,
     RedactedValue(notes, redaction: '<redacted notes>'),
     customFields,

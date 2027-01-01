@@ -31,6 +31,7 @@ const LIMITS = Object.freeze({
   TOKEN: 128,
   ENTRY_ID: 256,
   TEXT: 512,
+  SUBMITTED: 1024, // Mirrors `maxSavedPasswordLength` in the app.
   ITEMS: 10,
   GRANTS: 100,
   TOKEN_TTL_MS: 30000, // SR-3: 30 seconds is the hard ceiling, never a default.
@@ -73,6 +74,17 @@ function coversGlobalPermission(patterns) {
 // `desktopBrowserGeneratePendingCapability` in
 // `lib/features/password_manager/data/services/desktop_browser_autofill_cache.dart`.
 const GENERATE_CAPABILITY = "generatePendingEntryV1";
+
+// "Save this account?". Advertised through `hello` only while an unlocked app
+// can answer, so without it a submitted login never leaves the page's frame.
+// Mirrors `desktopBrowserSaveCredentialCapability` in the same Dart file.
+const SAVE_CAPABILITY = "saveCredentialV1";
+
+/**
+ * `chrome.storage.local`: true once the user agreed to logins being read when
+ * they submit them, false for a no, absent until they were asked.
+ */
+const SAVE_CONSENT_KEY = "saveConsentV1";
 
 // SR-5 / A007: keys that may never appear in persisted config or in any
 // metadata message, at any nesting depth. Unknown keys are rejected anyway by
@@ -456,6 +468,36 @@ const MESSAGE_SCHEMAS = Object.freeze({
       focusNonce: { type: "string", maxLength: LIMITS.TOKEN },
       generateToken: { type: "string", maxLength: LIMITS.TOKEN },
       sessionBinding: { type: "sessionBinding" },
+    },
+  },
+  // "Save this account?". `account` is what was typed as the user name;
+  // `submitted` is the password, and only `submitLogin` carries it, one way.
+  rememberAccount: {
+    route: CONTENT_SCRIPT_ROUTE,
+    fields: {
+      origin: { type: "origin" },
+      account: { type: "string", maxLength: LIMITS.TEXT },
+    },
+  },
+  submitLogin: {
+    route: CONTENT_SCRIPT_ROUTE,
+    fields: {
+      origin: { type: "origin" },
+      account: { type: "string", maxLength: LIMITS.TEXT, allowEmpty: true },
+      submitted: { type: "string", maxLength: LIMITS.SUBMITTED },
+      isNew: { type: "bool" },
+    },
+  },
+  requestOffer: {
+    route: CONTENT_SCRIPT_ROUTE,
+    fields: { origin: { type: "origin" } },
+  },
+  answerOffer: {
+    route: CONTENT_SCRIPT_ROUTE,
+    fields: {
+      origin: { type: "origin" },
+      offerId: { type: "string", maxLength: LIMITS.TOKEN },
+      answer: { type: "enum", values: ["save", "update", "dismiss", "never"] },
     },
   },
 });
@@ -1126,6 +1168,8 @@ const API = {
   CHANNEL,
   MESSAGE_VERSION,
   GENERATE_CAPABILITY,
+  SAVE_CAPABILITY,
+  SAVE_CONSENT_KEY,
   FORBIDDEN_KEYS,
   OVERLAY_CONFIG_KEY,
   OVERLAY_LEGACY_CONFIG_KEY,

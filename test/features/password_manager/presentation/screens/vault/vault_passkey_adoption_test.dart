@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:password_manager/features/password_manager/data/services/desktop_passkey_approval_service.dart';
 import 'package:password_manager/features/password_manager/presentation/coordinators/pending_passkey_adoption_coordinator.dart';
 import 'package:password_manager/features/password_manager/presentation/coordinators/vault_session_coordinator.dart';
 
@@ -14,6 +15,8 @@ import '../../bloc/vault/vault_bloc_harness.dart';
 
 import 'package:password_manager/injection_container.dart' as di;
 import 'package:password_manager/features/password_manager/data/datasources/biometric_data_source.dart';
+
+import 'package:password_manager/features/password_manager/presentation/screens/vault_screen.dart';
 
 import 'vault_shell_test_utils.dart';
 
@@ -98,6 +101,7 @@ void main() {
         const PendingPasskeyAdoptionResult(),
     bool locksOnInactivity = false,
     int waiting = 0,
+    DesktopPasskeyApprovalService? approvals,
   }) async {
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1;
@@ -119,6 +123,7 @@ void main() {
         vaultSessionCoordinator: locksOnInactivity
             ? _LockingSessionCoordinator()
             : null,
+        passkeyApprovalService: approvals,
       ),
     );
     await tester.pumpAndSettle();
@@ -200,6 +205,30 @@ void main() {
         expectNothingCalled(coordinator);
       });
     }
+
+    // The browser services ask this flag, not the shell.
+    testWidgets('the browser services hear of every lock', (tester) async {
+      final approvals = DesktopPasskeyApprovalService();
+      await pumpShell(tester, locksOnInactivity: true, approvals: approvals);
+      expect(approvals.locked, isFalse);
+      await lock(tester);
+      expect(approvals.locked, isTrue);
+
+      await tester.pumpWidget(const SizedBox());
+      expect(approvals.locked, isFalse, reason: 'the next vault starts open');
+      await resetVaultShellTestDi();
+
+      await pumpShell(tester, approvals: approvals);
+      debugLockOverlayNowOverride = () => DateTime(2000);
+      addTearDown(() => debugLockOverlayNowOverride = DateTime.now);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      expect(approvals.locked, isFalse);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      expect(approvals.locked, isTrue, reason: 'away for too long');
+      await tester.pumpWidget(const SizedBox());
+    });
 
     testWidgets('a vault that starts locked asks nothing', (tester) async {
       tester.view.physicalSize = const Size(390, 844);

@@ -189,6 +189,7 @@ class _EntriesCardState extends State<_EntriesCard> {
             title: payload.title,
             username: payload.username,
             password: payload.password,
+            openedPassword: entry.password,
             url: payload.url,
             notes: payload.notes,
             customFields: payload.customFields,

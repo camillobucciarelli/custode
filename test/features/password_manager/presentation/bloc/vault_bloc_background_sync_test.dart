@@ -1169,6 +1169,38 @@ void _autoSyncAfterMutationTests() {
       },
     );
 
+    test(
+      'a password changed under the editor is not replaced in silence',
+      () async {
+        bloc.add(const InitializeVault());
+        await _waitUntil(() => bloc.state.currentGroupId == 'root');
+        for (final replaced in [false, true]) {
+          kdbx.updateReplacesNewer = replaced;
+          final updates = kdbx.updateCallCount;
+          bloc.add(
+            UpdateVaultEntry(
+              entryId: 'entry-1',
+              title: 'Renamed $replaced',
+              username: 'user',
+              password: 'typed',
+              openedPassword: 'opened',
+              url: '',
+              notes: '',
+            ),
+          );
+          await _waitUntil(
+            () => kdbx.updateCallCount > updates && !bloc.state.isSaving,
+          );
+          await pumpEventQueue();
+          expect(kdbx.lastOpenedPassword, 'opened');
+          expect(
+            bloc.state.infoMessage,
+            replaced ? contains('history') : isNull,
+          );
+        }
+      },
+    );
+
     test('no auto-sync when autoSyncEnabled is false', () async {
       repo.mapping = _testMapping.copyWith(autoSyncEnabled: false);
       bloc.add(const InitializeVault());
@@ -1448,10 +1480,11 @@ class _FakeVaultKdbxService implements VaultKdbxService {
   }
 
   @override
-  Future<void> updateEntry({
+  Future<bool> updateEntry({
     required String databasePath,
     required String password,
     String? keyFilePath,
+    String? openedPassword,
     required String entryId,
     required String title,
     required String username,
@@ -1480,7 +1513,12 @@ class _FakeVaultKdbxService implements VaultKdbxService {
       notes: notes,
       customFields: customFields,
     );
+    lastOpenedPassword = openedPassword;
+    return updateReplacesNewer;
   }
+
+  String? lastOpenedPassword;
+  bool updateReplacesNewer = false;
 
   @override
   Future<List<VaultEntry>> loadRecycleBinEntries({

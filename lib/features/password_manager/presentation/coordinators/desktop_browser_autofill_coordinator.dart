@@ -7,11 +7,14 @@ import 'package:loggy/loggy.dart';
 import '../../data/services/desktop_browser_autofill_cache.dart';
 import '../../data/services/desktop_browser_autofill_reveal_bridge_service.dart';
 import '../../data/services/desktop_browser_pending_generation_service.dart';
+import '../../data/services/desktop_browser_save_service.dart';
 import '../../data/services/desktop_passkey_approval_service.dart';
+import '../../data/services/vault_kdbx_service.dart';
 import '../../domain/models/apple_autofill_v2_models.dart';
 import '../../domain/models/vault_entry.dart';
 import 'apple_autofill_v2_coordinator.dart';
 import 'passkey_coordinator.dart';
+import 'session_secret_holder.dart';
 
 class DesktopBrowserAutofillCoordinator
     implements AppleAutofillV2CoordinatorContract {
@@ -22,6 +25,9 @@ class DesktopBrowserAutofillCoordinator
     this.pendingGeneration,
     this.passkeyCoordinator,
     this.passkeyApprovals,
+    this.saveService,
+    this.vaultKdbxService,
+    this.sessionSecretHolder,
     this.currentKeyFilePath,
     this.refreshNativeHost,
   });
@@ -43,6 +49,13 @@ class DesktopBrowserAutofillCoordinator
 
   /// spec 023 — where the bridge's confirmations are answered.
   final DesktopPasskeyApprovalService? passkeyApprovals;
+
+  /// Logins submitted in the browser, offered for saving. It works on the open
+  /// vault through [vaultKdbxService] with the secret of the session; without
+  /// either, the bridge never advertises `saveCredentialV1`.
+  final DesktopBrowserSaveService? saveService;
+  final VaultKdbxService? vaultKdbxService;
+  final SessionSecretHolder? sessionSecretHolder;
 
   /// spec 014 FR-8: the active database's key-file path, read from its
   /// security profile at write time — the same source `VaultBloc` reads.
@@ -83,6 +96,7 @@ class DesktopBrowserAutofillCoordinator
       // every publish is what keeps a write from landing in the vault the user
       // just switched away from.
       _bindPasskeyHooks(databasePath);
+      _bindSaves(databasePath, entries);
       await revealBridge.start(databasePath: databasePath, entries: entries);
     } catch (e, st) {
       await _cleanupAfterPublishFailure(metadataPublished: metadataPublished);
@@ -96,6 +110,7 @@ class DesktopBrowserAutofillCoordinator
     try {
       pendingGeneration?.clearAll();
       _unbindPasskeyHooks();
+      saveService?.unbind();
       await revealBridge.stop();
       if (!metadataPublished) {
         await store.clearCredentials();
@@ -114,6 +129,7 @@ class DesktopBrowserAutofillCoordinator
     final approvals = passkeyApprovals;
     final coordinator = passkeyCoordinator;
     revealBridge.confirmPasskeyAssertion = approvals?.request;
+    revealBridge.cancelPasskeyPrompt = approvals?.cancel;
     if (approvals == null || coordinator == null) {
       revealBridge.confirmPasskeyCreation = null;
       revealBridge.writePasskey = null;
@@ -122,11 +138,12 @@ class DesktopBrowserAutofillCoordinator
     revealBridge.confirmPasskeyCreation = approvals.requestCreation;
     revealBridge.writePasskey =
         ({
-          required String entryId,
+          required String? entryId,
           required String relyingPartyId,
           required String username,
           required Uint8List? userHandle,
           required bool replaceExisting,
+          required bool userVerified,
         }) async {
           final result = await coordinator.createPasskey(
             databasePath: databasePath,
@@ -136,6 +153,7 @@ class DesktopBrowserAutofillCoordinator
             username: username,
             userHandle: userHandle,
             replaceExisting: replaceExisting,
+            userVerified: userVerified,
           );
           final created = result.created;
           if (created == null) {
@@ -164,8 +182,67 @@ class DesktopBrowserAutofillCoordinator
         };
   }
 
+  void _bindSaves(String databasePath, List<VaultEntry> entries) {
+    final vault = vaultKdbxService;
+    final session = sessionSecretHolder;
+    if (vault == null || session == null) return;
+    saveService?.bind(
+      databasePath: databasePath,
+      vault: (
+        entries: entries,
+        loadEntries: () async => vault.loadAllEntries(
+          databasePath: databasePath,
+          password: session.read(),
+          keyFilePath: await currentKeyFilePath?.call(),
+        ),
+        write:
+            ({
+              required String? entryId,
+              required String origin,
+              required String username,
+              required String password,
+              required bool Function(List<VaultEntry> now) isAgreed,
+            }) async {
+              final keyFilePath = await currentKeyFilePath?.call();
+              if (entryId == null) {
+                final written = await vault.createEntryIf(
+                  databasePath: databasePath,
+                  password: session.read(),
+                  keyFilePath: keyFilePath,
+                  title: Uri.parse(origin).host,
+                  username: withoutNonXml(username),
+                  entryPassword: password,
+                  url: origin,
+                  onlyIf: isAgreed,
+                );
+                if (!written) return false;
+              } else {
+                var agreed = false;
+                final found = await vault.patchEntry(
+                  databasePath: databasePath,
+                  password: session.read(),
+                  keyFilePath: keyFilePath,
+                  entryId: entryId,
+                  change: (current) {
+                    agreed = isAgreed([current]);
+                    return agreed
+                        ? (password: password, url: null, customFields: null)
+                        : null;
+                  },
+                );
+                if (!found || !agreed) return false;
+              }
+              // As after a passkey: the app window reloads and republishes.
+              passkeyApprovals?.notePasskeyWritten();
+              return true;
+            },
+      ),
+    );
+  }
+
   void _unbindPasskeyHooks() {
     revealBridge.confirmPasskeyAssertion = null;
+    revealBridge.cancelPasskeyPrompt = null;
     revealBridge.confirmPasskeyCreation = null;
     revealBridge.writePasskey = null;
     passkeyApprovals?.declineAll();
@@ -178,6 +255,7 @@ class DesktopBrowserAutofillCoordinator
   Future<void> clearCredentials({String? databasePath}) async {
     pendingGeneration?.clearAll();
     _unbindPasskeyHooks();
+    saveService?.unbind();
     try {
       await revealBridge.stop();
       if (store.directory == null) {

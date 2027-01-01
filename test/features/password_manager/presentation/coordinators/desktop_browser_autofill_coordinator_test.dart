@@ -454,6 +454,7 @@ void _passkeyWriteTests() {
         username: 'ada',
         userHandle: null,
         replaceExisting: false,
+        userVerified: false,
       );
 
       expect(outcome.ok, isTrue);
@@ -471,6 +472,7 @@ void _passkeyWriteTests() {
         username: 'ada',
         userHandle: null,
         replaceExisting: false,
+        userVerified: false,
       );
 
       expect(kdbx.lastKeyFilePath, isNull);
@@ -486,6 +488,7 @@ void _passkeyWriteTests() {
         username: 'ada',
         userHandle: handle,
         replaceExisting: false,
+        userVerified: false,
       );
 
       // Not the credential id: a handle we minted ourselves is one the site
@@ -507,6 +510,7 @@ void _passkeyWriteTests() {
         username: 'ada',
         userHandle: null,
         replaceExisting: false,
+        userVerified: false,
       );
 
       expect(kdbx.lastPasskey!.userHandle, kdbx.lastPasskey!.credentialId);
@@ -525,6 +529,7 @@ void _passkeyWriteTests() {
           username: 'ada',
           userHandle: null,
           replaceExisting: false,
+          userVerified: false,
         );
         expect(
           announcements,
@@ -539,6 +544,7 @@ void _passkeyWriteTests() {
           username: 'ada',
           userHandle: null,
           replaceExisting: false,
+          userVerified: false,
         );
         expect(failed.ok, isFalse);
         expect(announcements, 1);

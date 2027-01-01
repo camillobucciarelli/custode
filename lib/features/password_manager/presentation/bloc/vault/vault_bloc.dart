@@ -12,6 +12,7 @@ import 'package:stream_transform/stream_transform.dart';
 import '../../../data/services/vault_csv_import_service.dart';
 import '../../../data/services/vault_duplicate_service.dart';
 import '../../../data/services/vault_kdbx_service.dart';
+import '../../../domain/errors/newer_password_lost.dart';
 import '../../../domain/models/cloud_storage_error.dart';
 import '../../../domain/models/database_sync_mapping.dart';
 import '../../../domain/models/database_sync_status.dart';
@@ -717,9 +718,16 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
     UpdateVaultEntry event,
     Emitter<VaultState> emit,
   ) async {
-    _safeEmit(emit, state.copyWith(isSaving: true, clearError: true));
+    _safeEmit(
+      emit,
+      state.copyWith(
+        isSaving: true,
+        clearError: true,
+        clearPendingOverwrite: true,
+      ),
+    );
     try {
-      await vaultKdbxService.updateEntry(
+      final replacedNewer = await vaultKdbxService.updateEntry(
         databasePath: state.databasePath,
         password: _password,
         keyFilePath: _keyFilePath,
@@ -727,6 +735,7 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
         title: event.title,
         username: event.username,
         entryPassword: event.password,
+        openedPassword: event.openedPassword,
         url: event.url,
         notes: event.notes,
         customFields: event.customFields,
@@ -742,6 +751,27 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
       );
       await _loadRecycleBinEntries(emit, isInitialLoad: true);
       _scheduleAutoSync();
+      if (replacedNewer) {
+        _safeEmit(
+          emit,
+          state.copyWith(
+            infoMessage:
+                'The password had changed while you were editing. Yours is '
+                'saved, the other one is in the history.',
+          ),
+        );
+      }
+    } on NewerPasswordLost catch (e) {
+      _safeEmit(
+        emit,
+        state.copyWith(
+          isSaving: false,
+          pendingOverwrite: event.withPassword(
+            event.password,
+            opened: e.newerPassword,
+          ),
+        ),
+      );
     } catch (e, st) {
       logError('Failed updating vault entry.', e, st);
       _safeEmit(
@@ -1434,6 +1464,7 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
         title: entry.title,
         username: entry.username,
         entryPassword: entry.password,
+        openedPassword: entry.password,
         url: update.url,
         notes: entry.notes,
         customFields: update.customFields,

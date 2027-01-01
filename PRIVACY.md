@@ -3,7 +3,7 @@
 **Application:** Custode Password Manager
 **Data controller:** Camillo Bucciarelli
 **Contact:** bucciarelli.camillo92@gmail.com
-**Last updated:** 2026-12-26
+**Last updated:** 2027-01-01
 
 ## Summary
 
@@ -25,7 +25,7 @@ Cloudflare: see "Website" below.
 | Master password, only if you enable biometric unlock for a database | Platform keystore (Apple Keychain, Android Keystore, OS secure store on desktop), in an entry scoped to that database | Serving a biometric unlock of that same database. Removed immediately when you disable biometric unlock. Without biometric unlock the master password is never written to the keystore; it exists only in memory while the vault is unlocked. |
 | Google OAuth tokens, only if you enable cloud sync | Platform keystore | Authenticating to your own cloud storage |
 | Dropbox OAuth tokens, only if you connect Dropbox | Platform keystore | Authenticating to your own Dropbox. On mobile devices the same keystore also holds the data of a sign-in waiting for the browser, which is valid for ten minutes. |
-| Preferences (theme, selected database path, update-check setting and the last version seen) | Application preferences storage | Restoring your settings |
+| Preferences (theme, selected database path, update-check setting, the last version seen, and the sites for which you chose "Never for this site" in the browser) | Application preferences storage | Restoring your settings |
 
 This data never leaves your device except through the cloud sync you explicitly
 enable, described below. It is not accessible to the developer.
@@ -157,6 +157,14 @@ desktop browser extension with native messaging host) run locally on your
 device. Credentials are passed from the vault to the requesting application or
 browser through operating system channels. Nothing is sent over the network, and
 no record of autofill usage is transmitted anywhere.
+
+If you turn on the in-page overlay of the browser extension and then agree to let
+it offer to save logins (from version 1.1.2; off until you accept, and you can
+turn it off again in the extension), it reads the user name and password of a login form when you submit it on an
+HTTPS page, and passes them to the Custode application on the same computer, which
+may offer to save or update that account. The application keeps them in memory for
+at most five minutes and writes them to your database only if you choose Save or
+Update. While the database is locked, nothing is passed on.
 
 ## Camera
 

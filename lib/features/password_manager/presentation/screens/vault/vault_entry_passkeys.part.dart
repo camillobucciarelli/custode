@@ -118,9 +118,10 @@ class _PasskeyCard extends StatelessWidget {
             const SizedBox(height: AppSpacing.s2),
             KvFieldRow(
               label: 'Account',
-              value: passkey.username.isEmpty
-                  ? 'No username'
-                  : passkey.username,
+              value: switch (displayText(passkey.username, maxLength: 256)) {
+                '' => 'No username',
+                final username => username,
+              },
               backgroundColor: colors.surfaceNested,
               showCopyButton: false,
             ),

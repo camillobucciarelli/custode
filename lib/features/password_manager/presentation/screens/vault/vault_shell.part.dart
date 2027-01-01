@@ -90,7 +90,9 @@ class _VaultView extends StatefulWidget {
 
 class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
   bool _syncConflictSheetOpen = false;
+  bool _overwriteQuestionOpen = false;
   late final VaultShellRouter _router;
+  DesktopPasskeyApprovalService? _passkeyApprovals;
   // Resolved once, at construction, and held for this State's lifetime.
   // `dispose()` must not reach back into the service locator: a widget's
   // teardown has to stay valid even while the DI graph is being torn down or
@@ -125,7 +127,11 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
     lockAndReauthenticate: _lockAndReauthenticate,
   );
   bool get _isLocked => _session.isLocked;
-  set _isLocked(bool value) => _session.isLocked = value;
+  set _isLocked(bool value) {
+    _session.isLocked = value;
+    _passkeyApprovals?.locked = value;
+  }
+
   // spec-006 T4: when the lock overlay engaged, so it can render "locked
   // for <duration>" (FR-3). Cleared on unlock.
   DateTime? _lockedAt;
@@ -163,6 +169,9 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
+    if (di.sl.isRegistered<DesktopPasskeyApprovalService>()) {
+      _passkeyApprovals = di.sl<DesktopPasskeyApprovalService>();
+    }
     _isLocked = widget.debugInitiallyLocked;
     _isBackground = widget.debugInitiallyBackground;
     if (_isLocked) {
@@ -210,6 +219,7 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
   @override
   void dispose() {
     _isDisposing = true;
+    _passkeyApprovals?.locked = false;
     _router.generatorColumnOpen.removeListener(_onGeneratorColumnChanged);
     _router.dispose();
     _inactivityTimer?.cancel();
@@ -453,6 +463,7 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
     // been replaced: a second request must not navigate again.
     if (_leavingVault) return false;
     _leavingVault = true;
+    _passkeyApprovals?.locked = true;
     // First, so nothing can publish AutoFill credentials after the clear.
     if (mounted) context.read<VaultBloc>().endSession();
     // This shell stays subscribed until a frame disposes it: links arriving
@@ -586,6 +597,42 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
     // Autofill v1 onboarding is intentionally disabled. Milestone 1 keeps the
     // Flutter shell clean while native Android/Apple/Desktop v2 integrations are
     // rebuilt against the new domain contracts.
+  }
+
+  /// The record's password changed while its editor was open, and the vault's
+  /// history would not keep it. Every other field is saved on either answer.
+  Future<void> _maybeAskToOverwrite(
+    BuildContext shellContext,
+    VaultState state,
+  ) async {
+    final edit = state.pendingOverwrite;
+    if (edit == null || _overwriteQuestionOpen) return;
+    final bloc = context.read<VaultBloc>();
+    _overwriteQuestionOpen = true;
+    final ConfirmDecision? decision;
+    try {
+      decision = await _showConfirmation(
+        shellContext,
+        title: 'Replace the newer password?',
+        body:
+            'The password changed while you were editing, and this vault does '
+            'not keep it in the history. If you replace it with yours, it '
+            'is lost.',
+        cancelLabel: 'Keep the newer one',
+        confirmLabel: 'Replace',
+      );
+    } finally {
+      _overwriteQuestionOpen = false;
+    }
+    // The vault was locked meanwhile: nothing was written, the newer one stays.
+    if (!mounted) return;
+    final newer = edit.openedPassword!;
+    bloc.add(
+      edit.withPassword(
+        decision == ConfirmDecision.confirm ? edit.password : newer,
+        opened: newer,
+      ),
+    );
   }
 
   Future<void> _closeCurrentDatabaseAndSelectAnother(
@@ -958,6 +1005,7 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
                       ).whenComplete(() => _syncConflictSheetOpen = false),
                     );
                   }
+                  unawaited(_maybeAskToOverwrite(context, state));
                   _maybeShowAppleAutofillAssociationDialog(state);
                   _maybePullAndroidAutofillCapture(context, state);
                   _maybeShowAndroidAutofillSaveDialog(context, state);

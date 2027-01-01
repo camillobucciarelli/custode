@@ -314,10 +314,11 @@ class _FakeVaultKdbxService implements VaultKdbxService {
   }
 
   @override
-  Future<void> updateEntry({
+  Future<bool> updateEntry({
     required String databasePath,
     required String password,
     String? keyFilePath,
+    String? openedPassword,
     required String entryId,
     required String title,
     required String username,
@@ -331,6 +332,7 @@ class _FakeVaultKdbxService implements VaultKdbxService {
     updatedEntryIds.add(entryId);
     updatedPasswords.add(entryPassword);
     updatedTitles.add(title);
+    return false;
   }
 
   @override
