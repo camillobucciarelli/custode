@@ -141,8 +141,8 @@ void main() {
         find.textContaining('is still open in memory', skipOffstage: false),
         findsOneWidget,
       );
-      expect(_page, findsNothing);
-      expect(find.byType(AlertDialog), findsNothing);
+      expect(_page.hitTestable(), findsNothing);
+      expect(find.byType(AlertDialog).hitTestable(), findsNothing);
     }
 
     void expectNothingCalled(FakePendingPasskeyAdoptionCoordinator c) {
@@ -151,7 +151,9 @@ void main() {
       expect(c.discarded, isEmpty);
     }
 
-    testWidgets('the page closes and the overlay only counts', (tester) async {
+    testWidgets('the page is covered and the overlay only counts', (
+      tester,
+    ) async {
       final coordinator = await pumpShell(
         tester,
         clashes: [_clash],
@@ -166,8 +168,11 @@ void main() {
         find.text('2 items are waiting\nUnlock to review them.'),
         findsOneWidget,
       );
-      expect(find.textContaining('webauthn.io'), findsNothing);
-      expect(find.textContaining('ada@example.com'), findsNothing);
+      expect(find.textContaining('webauthn.io').hitTestable(), findsNothing);
+      expect(
+        find.textContaining('ada@example.com').hitTestable(),
+        findsNothing,
+      );
       expectNothingCalled(coordinator);
     });
 
@@ -175,7 +180,7 @@ void main() {
       ('Replace…', 'Replace the passkey for webauthn.io?'),
       ('Discard…', 'Discard this passkey?'),
     ]) {
-      testWidgets('the "$choice" dialog closes with it', (tester) async {
+      testWidgets('the "$choice" dialog is covered with it', (tester) async {
         final coordinator = await pumpShell(
           tester,
           clashes: [_clash],

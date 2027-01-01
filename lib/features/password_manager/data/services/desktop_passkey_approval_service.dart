@@ -45,6 +45,11 @@ class DesktopPasskeyApprovalService {
   Completer<PasskeyCreationDecision?>? _creationCompleter;
   final ValueNotifier<int> _written = ValueNotifier<int>(0);
 
+  /// Set by the vault shell while its lock is up. No yes is accepted then. A
+  /// request still opens its prompt, which waits, out of reach, for the
+  /// unlock within [promptBudget].
+  bool locked = false;
+
   /// True from the moment a prompt's budget expires until the widget that was
   /// showing it reports back.
   ///
@@ -155,7 +160,7 @@ class DesktopPasskeyApprovalService {
     _creationCompleter = null;
     _pendingCreation.value = null;
     if (completer != null && !completer.isCompleted) {
-      completer.complete(decision);
+      completer.complete(locked ? null : decision);
     }
   }
 
@@ -171,7 +176,7 @@ class DesktopPasskeyApprovalService {
     _completer = null;
     _pending.value = null;
     if (completer != null && !completer.isCompleted) {
-      completer.complete(account);
+      completer.complete(locked ? null : account);
     }
   }
 

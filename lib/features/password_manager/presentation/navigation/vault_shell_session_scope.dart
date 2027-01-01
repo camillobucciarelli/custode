@@ -19,9 +19,9 @@ final class VaultShellSession {
   VoidCallback? _onUserActivity;
   Future<void> Function(String databasePath)? _lockAndReauthenticate;
 
-  /// True while the shell's lock overlay is up. The overlay is a widget in
-  /// the shell's body, so it cannot cover a route: a surface above it watches
-  /// this and dismisses itself.
+  /// True while the shell's lock is up. The lock covers every route; a surface
+  /// watches this only to drop what must not survive it, like a revealed
+  /// secret.
   ValueListenable<bool> get locked => _locked;
   bool get isLocked => _locked.value;
   set isLocked(bool value) => _locked.value = value;

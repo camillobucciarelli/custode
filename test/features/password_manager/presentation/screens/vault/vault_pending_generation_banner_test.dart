@@ -318,6 +318,7 @@ void main() {
       await failSave(tester);
 
       expect(service.pendingCount, 0);
+      expect(find.text('Unable to create entry.'), findsNothing);
     });
 
     testWidgets('database closed and another one opened: only the new '
@@ -360,11 +361,30 @@ void main() {
     testWidgets('inactivity overlay: the session goes on, the password is '
         'kept', (tester) async {
       await holdSave(tester, lockAfter: 60);
+      final unlock = Completer<bool>();
+      di.sl.unregister<BiometricDataSource>();
+      di.sl.registerSingleton<BiometricDataSource>(_Biometric(unlock));
+      di.sl.unregister<DatabaseUnlockBloc>();
+      di.sl.registerFactoryParam<DatabaseUnlockBloc, String, void>(
+        (path, _) => DatabaseUnlockBloc(
+          databasePath: path,
+          biometricDataSource: di.sl<BiometricDataSource>(),
+          databaseSessionCoordinator: _Session(),
+        ),
+      );
       await tester.pump(const Duration(seconds: 61));
       expect(find.textContaining('is still open in memory'), findsOneWidget);
       await failSave(tester);
 
       expect(service.pendingCount, 1);
+      // Longer than a snackbar lasts.
+      await tester.pump(const Duration(seconds: 10));
+      await tester.pumpAndSettle();
+      unlock.complete(true);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Unable to create entry.'), findsOneWidget);
+      expect(find.text("Couldn't save. Nothing was changed."), findsOneWidget);
       service.clearAll();
     });
   });
@@ -444,6 +464,34 @@ class _ClearingSessionCoordinator implements VaultSessionCoordinator {
 class _StubDatabaseSessionCoordinator implements DatabaseSessionCoordinator {
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _Biometric implements BiometricDataSource {
+  _Biometric(this.unlock);
+
+  final Completer<bool> unlock;
+
+  @override
+  Future<bool> isBiometricAvailable() async => true;
+  @override
+  Future<bool> authenticate({required String reason}) => unlock.future;
+  @override
+  dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);
+}
+
+class _Session implements DatabaseSessionCoordinator {
+  @override
+  Future<UnlockBootstrapResult> initializeUnlock({
+    required String databasePath,
+    required bool biometricAvailable,
+  }) async => const UnlockBootstrapResult(
+    keyFilePath: null,
+    biometricRequired: false,
+    biometricAvailable: false,
+  );
+
+  @override
+  dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);
 }
 
 class _CapturingVaultKdbxService implements VaultKdbxService {

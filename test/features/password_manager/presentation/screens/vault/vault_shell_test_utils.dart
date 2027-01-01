@@ -1,3 +1,5 @@
+import 'package:password_manager/core/widgets/app_cover.dart';
+
 // Shared widget-test harness for spec-002 navigation-shell tests.
 //
 // `VaultScreen` resolves several collaborators through the global GetIt
@@ -185,16 +187,19 @@ Future<Widget> pumpableVaultShell({
       builder: (context) {
         final resolvedThemeMode =
             themeMode ?? context.watch<ThemeCubit>().state;
-        return MaterialApp(
-          debugShowCheckedModeBanner: false,
-          locale: const Locale('en', 'US'),
-          theme: AppTheme.lightTheme,
-          darkTheme: AppTheme.darkTheme,
-          themeMode: resolvedThemeMode,
-          home: VaultScreen(
-            databasePath: databasePath,
-            debugInitiallyLocked: debugInitiallyLocked,
-            debugInitiallyBackground: debugInitiallyBackground,
+        return AppCover(
+          child: MaterialApp(
+            builder: AppCover.builder,
+            debugShowCheckedModeBanner: false,
+            locale: const Locale('en', 'US'),
+            theme: AppTheme.lightTheme,
+            darkTheme: AppTheme.darkTheme,
+            themeMode: resolvedThemeMode,
+            home: VaultScreen(
+              databasePath: databasePath,
+              debugInitiallyLocked: debugInitiallyLocked,
+              debugInitiallyBackground: debugInitiallyBackground,
+            ),
           ),
         );
       },

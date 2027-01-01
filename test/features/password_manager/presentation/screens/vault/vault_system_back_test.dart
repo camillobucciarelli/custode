@@ -93,6 +93,28 @@ void main() {
     expect(find.byType(VaultScreen), findsOneWidget, reason: 'not locked');
   }
 
+  /// Under the lock the cover takes the back itself and asks to leave the app,
+  /// so that nothing beneath it can be popped.
+  Future<void> expectLockedExit(WidgetTester tester) async {
+    final calls = <String>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        calls.add(call.method);
+        return null;
+      },
+    );
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        null,
+      ),
+    );
+    expect(await systemBack(tester), isTrue);
+    expect(calls, contains('SystemNavigator.pop'));
+    expect(find.byType(VaultScreen), findsOneWidget, reason: 'not locked');
+  }
+
   Future<void> expectStep(WidgetTester tester) async {
     expect(await disposition(tester), RoutePopDisposition.doNotPop);
     expect(await systemBack(tester), isTrue);
@@ -186,7 +208,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(bloc(tester).state.searchQuery, 'gma');
 
-    await expectExits(tester);
+    await expectLockedExit(tester);
     expect(bloc(tester).state.searchQuery, 'gma');
   });
 
@@ -282,7 +304,7 @@ void main() {
       );
       expect(find.text('Gmail work'), findsOneWidget, reason: 'draft mounted');
 
-      await expectExits(tester);
+      await expectLockedExit(tester);
       expect(find.text('Discard changes?'), findsNothing);
     });
   });

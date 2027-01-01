@@ -91,6 +91,9 @@ class _VaultView extends StatefulWidget {
 class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
   bool _syncConflictSheetOpen = false;
   late final VaultShellRouter _router;
+  // The lock and privacy covers, drawn above the app's Navigator.
+  late final AppCoverController _cover;
+  DesktopPasskeyApprovalService? _passkeyApprovals;
   // Resolved once, at construction, and held for this State's lifetime.
   // `dispose()` must not reach back into the service locator: a widget's
   // teardown has to stay valid even while the DI graph is being torn down or
@@ -115,10 +118,8 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
   bool _isBackground = false;
   // The one lock state of the shell, plus the two hooks a surface outside
   // this subtree needs, published through `VaultShellSessionScope`.
-  // `_LockOverlay` is a widget inside this Scaffold's body, so anything
-  // hosted on the Navigator (a pushed detail, a dialog, a sheet) renders
-  // *above* it and would stay live and tappable while the vault is locked,
-  // and sits outside the pointer `Listener` that feeds the inactivity timer.
+  // The lock is drawn by [AppCover], above the app's Navigator, so that it
+  // covers every route, dialog and menu and they stay alive beneath it.
   // This stays the only definition of "locked" (spec 017 FR-003).
   late final VaultShellSession _session = VaultShellSession(
     onUserActivity: _resetInactivityTimer,
@@ -129,6 +130,9 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
   // spec-006 T4: when the lock overlay engaged, so it can render "locked
   // for <duration>" (FR-3). Cleared on unlock.
   DateTime? _lockedAt;
+  // Failures reported while locked: under the cover a snackbar expires unseen.
+  // A set: the listener can see one failure twice before it is cleared.
+  final Set<String> _heldErrors = {};
   Timer? _inactivityTimer;
   // macOS: closing the window only hides it, so the full lock cannot wait for
   // a resume that may never come.
@@ -166,6 +170,10 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
+    _cover = AppCover.of(context);
+    if (di.sl.isRegistered<DesktopPasskeyApprovalService>()) {
+      _passkeyApprovals = di.sl<DesktopPasskeyApprovalService>();
+    }
     _isLocked = widget.debugInitiallyLocked;
     _isBackground = widget.debugInitiallyBackground;
     if (_isLocked) {
@@ -190,6 +198,7 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
       (_) => _lockFromMenuBar(),
     );
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_isLocked || _isBackground) _syncCover();
       _maybeShowAutofillOnboardingDialog();
       _loadInactivityTimeout();
     });
@@ -213,6 +222,10 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
   @override
   void dispose() {
     _isDisposing = true;
+    _passkeyApprovals?.locked = false;
+    // The tree is locked here, and the cover stays up until this frame ends.
+    final cover = _cover;
+    WidgetsBinding.instance.addPostFrameCallback((_) => cover.clear(this));
     _router.generatorColumnOpen.removeListener(_onGeneratorColumnChanged);
     _router.dispose();
     _inactivityTimer?.cancel();
@@ -365,20 +378,12 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
             'An OTP account for ${otpAuth.title} was received. Review it before saving to this vault.',
         cancelLabel: 'Not now',
         confirmLabel: 'Review',
-        closeWhen: _session.locked,
       );
 
       if (!mounted) return;
-      // Closed by the lock: not an answer, ask again after the unlock.
-      if (_isLocked) {
-        _otpAuthEventQueue.insert(0, event);
-        return;
-      }
       // Any other way out leaves the link in Waiting.
       if (decision != ConfirmDecision.confirm) return;
-      await _reviewOneTimeCode(context, otpAuth, _router, _session.locked);
-      // The lock closed the editor: ask again after the unlock.
-      if (mounted && _isLocked) _otpAuthEventQueue.insert(0, event);
+      await _reviewOneTimeCode(context, otpAuth, _router);
     } finally {
       _handlingOtpUri = null;
       _askNextOtpAuth();
@@ -483,12 +488,57 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
     _lockAndReauthenticate(context.read<VaultBloc>().state.databasePath);
   }
 
+  /// Puts up or takes down what covers the app, from [_isLocked] and
+  /// [_isBackground].
+  void _syncCover() {
+    _passkeyApprovals?.locked = _isLocked;
+    if (_isLocked) {
+      _cover.show(this, _lockCover(), blocks: true);
+    } else if (_isBackground) {
+      _cover.show(this, const PrivacyOverlay(), blocks: false);
+    } else {
+      _cover.clear(this);
+    }
+  }
+
+  Widget _lockCover() {
+    final bloc = context.read<VaultBloc>();
+    final lockedAt = _lockedAt ?? debugLockOverlayNowOverride();
+    return BlocProvider.value(
+      value: bloc,
+      child: VaultShellSessionScope(
+        session: _session,
+        child: VaultShellRouterScope(
+          router: _router,
+          child: Material(
+            type: MaterialType.transparency,
+            child: BlocBuilder<VaultBloc, VaultState>(
+              buildWhen: (previous, current) =>
+                  previous.databasePath != current.databasePath ||
+                  previous.databaseLabel != current.databaseLabel,
+              builder: (lockContext, state) => _LockOverlay(
+                databasePath: state.databasePath,
+                databaseLabel: state.databaseLabel,
+                lockedAt: lockedAt,
+                onUnlocked: _dismissLock,
+                // The lock's context: the confirmation must be above it.
+                onCloseDatabase: () =>
+                    _closeCurrentDatabaseAndSelectAnother(lockContext),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   void _triggerInactivityLock() {
     if (!mounted || _isLocked) return;
     setState(() {
       _isLocked = true;
       _lockedAt = debugLockOverlayNowOverride();
     });
+    _syncCover();
   }
 
   void _dismissLock() {
@@ -497,7 +547,13 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
       _isLocked = false;
       _lockedAt = null;
     });
+    _syncCover();
     _resetInactivityTimer();
+    if (_heldErrors.isNotEmpty) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(_heldErrors.join('\n'))));
+      _heldErrors.clear();
+    }
     // Everything that waited behind the overlay: the state did not change, so
     // no listener will ask again.
     _pickUpPendingActions();
@@ -522,6 +578,7 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
         _inactivityTimer?.cancel();
         if (!_isLocked && mounted) {
           setState(() => _isBackground = true);
+          _syncCover();
         }
         if (!kIsWeb && defaultTargetPlatform == TargetPlatform.macOS) {
           // `??=`: hidden -> paused must not restart the countdown.
@@ -582,6 +639,7 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
         _lockedAt = debugLockOverlayNowOverride();
       }
     });
+    _syncCover();
 
     if (!shouldLock) {
       _resetInactivityTimer();
@@ -721,6 +779,19 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
     final isUpdate = pending.kind == AndroidAutofillSaveKind.update;
     final username = pending.capture.username.trim();
     final target = pending.capture.association ?? 'this app';
+    // A capture that expired behind the lock is not offered after the unlock:
+    // its question, open since before, goes with it.
+    final gone = ValueNotifier<bool>(false);
+    var lockedSince = false;
+    void noteLock() => lockedSince = lockedSince || _session.isLocked;
+    _session.locked.addListener(noteLock);
+    final states = bloc.stream.listen((state) {
+      gone.value =
+          lockedSince &&
+          !state.pendingAndroidAutofillSaves.any(
+            (save) => save.capture.token == pending.capture.token,
+          );
+    });
     try {
       // Name the username in both cases: which account is being written is the
       // thing the user needs to check before saying yes.
@@ -737,14 +808,9 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
             : 'A new entry will be created for $account on $target.',
         cancelLabel: 'Not now',
         confirmLabel: isUpdate ? 'Update' : 'Save',
-        closeWhen: _session.locked,
+        closeWhen: gone,
       );
       if (!mounted) return;
-      // Closed by the lock: not an answer, ask again after the unlock.
-      if (_isLocked) {
-        _promptedCaptureTokens.remove(pending.capture.token);
-        return;
-      }
       // Any other way out leaves the capture in Waiting.
       _isAndroidAutofillSaveDialogOpen = false;
       if (decision == ConfirmDecision.confirm) {
@@ -754,6 +820,10 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
       }
     } finally {
       _isAndroidAutofillSaveDialogOpen = false;
+      unawaited(states.cancel());
+      // The shell's teardown disposes the session and its notifier.
+      if (mounted) _session.locked.removeListener(noteLock);
+      gone.dispose();
     }
   }
 
@@ -840,9 +910,14 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
                   _markOtpAuthVaultAvailableIfReady(state);
                   if (state.errorMessage != null &&
                       state.errorMessage!.isNotEmpty) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(content: Text(state.errorMessage!)),
-                    );
+                    if (_isLocked) {
+                      _heldErrors.add(state.errorMessage!);
+                    } else if (!_leavingVault) {
+                      // Once leaving, a snackbar would surface in what follows.
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text(state.errorMessage!)),
+                      );
+                    }
                     context.read<VaultBloc>().add(const ClearVaultError());
                   }
                   if (state.infoMessage != null &&
@@ -1048,23 +1123,6 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
                             return const _SavingOverlay();
                           },
                         ),
-                        if (_isBackground && !_isLocked) const PrivacyOverlay(),
-                        if (_isLocked)
-                          _LockOverlay(
-                            databasePath: context
-                                .read<VaultBloc>()
-                                .state
-                                .databasePath,
-                            databaseLabel: context
-                                .read<VaultBloc>()
-                                .state
-                                .databaseLabel,
-                            lockedAt:
-                                _lockedAt ?? debugLockOverlayNowOverride(),
-                            onUnlocked: _dismissLock,
-                            onCloseDatabase: () =>
-                                _closeCurrentDatabaseAndSelectAnother(context),
-                          ),
                       ],
                     );
                   },
