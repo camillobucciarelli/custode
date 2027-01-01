@@ -522,6 +522,24 @@ void main() {
     },
   );
 
+  test('an id that is no hostname asks no clash question, but one already '
+      'held is cleared', () async {
+    final record = _record('r1', rpId: '{password}');
+    port.pending = PendingPasskeyRegistrations(records: [record]);
+    vault.accountEntryIds = ['e1'];
+
+    final asked = await adopt();
+    expect(asked.clashes, isEmpty);
+    expect(asked.failures.single.stage, PendingPasskeyFailureStage.invalidSite);
+    expect(port.resolved, isEmpty);
+
+    vault.credentialEntry[vault._key(record.rpId, record.credentialId)] = 'e1';
+    final held = await adopt();
+    expect(held.failures, isEmpty);
+    expect(held.alreadyHeld.single.recordId, 'r1');
+    expect(port.resolved, ['r1']);
+  });
+
   test('localhost and punycode ids are adopted unchanged', () async {
     for (final rpId in ['localhost', 'xn--bcher-kva.example']) {
       port.pending = PendingPasskeyRegistrations(

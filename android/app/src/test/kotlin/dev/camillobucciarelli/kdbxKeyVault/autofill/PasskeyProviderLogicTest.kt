@@ -97,6 +97,21 @@ class PasskeyProviderLogicTest {
     }
 
     @Test
+    fun sameAccountIsSeenInTheStoredFormOfTheName() {
+        fun conflict(name: String, held: String) = PasskeyProviderLogic.conflict(
+            PasskeyProviderLogic.parseCreation(
+                JSONObject().put("rp", JSONObject().put("id", "example.com")).put("challenge", "Y2g")
+                    .put("user", JSONObject().put("name", name)).toString(),
+            )!!,
+            listOf(cached("e1", held, "example.com", "X")),
+            emptyList(),
+        )
+        assertEquals(PasskeyCreationConflict.SameAccount, conflict("{url}\u0007 \uD83D\uDE00", "(URL) \uD83D\uDE00"))
+        assertEquals(PasskeyCreationConflict.SameAccount, conflict("{url}", "{URL}"))
+        assertEquals(PasskeyCreationConflict.None, conflict("{URL}", "URL"))
+    }
+
+    @Test
     fun offersMergeCachedAndPendingWithoutDuplicates() {
         val cachedList = listOf(cached("e1", "alice", "example.com", "Q0lE"))
         val pendingList = listOf(

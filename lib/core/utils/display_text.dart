@@ -32,6 +32,12 @@ final _blank = RegExp(
 String siteFieldText(String value) =>
     value.replaceAll(_notXml, '').replaceAll('{', '(').replaceAll('}', ')');
 
+/// An `otpauth://` URI with no placeholder in it, as [siteFieldText] does for
+/// plain text. Percent-encoded braces mean the same in a URI, so the codes it
+/// gives do not change.
+String otpUriText(String uri) =>
+    uri.replaceAll(_notXml, '').replaceAll('{', '%7B').replaceAll('}', '%7D');
+
 final _notXml = RegExp(
   r'[\u0000-\u0008\u000B\u000C\u000E-\u001F\uD800-\uDFFF\uFFFE\uFFFF]',
   unicode: true,

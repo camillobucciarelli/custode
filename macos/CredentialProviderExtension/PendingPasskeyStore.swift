@@ -490,6 +490,16 @@ enum PasskeyProviderLogic {
     algorithms.isEmpty || algorithms.contains(AutofillPasskeyAlgorithm.es256.coseIdentifier)
   }
 
+  /// How the vault stores a name a site chose. Same rule as `siteFieldText` in
+  /// the app.
+  private static func storedName(_ value: String) -> String {
+    value
+      .replacingOccurrences(
+        of: #"[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]"#, with: "", options: .regularExpression)
+      .replacingOccurrences(of: "{", with: "(")
+      .replacingOccurrences(of: "}", with: ")")
+  }
+
   /// FR-7. An excluded credential id already held for this rp refuses; the
   /// same `(rpId, username)` only warns. Pending records of any vault count:
   /// the credential exists on this device either way.
@@ -506,9 +516,13 @@ enum PasskeyProviderLogic {
       + pendingForRp.map { unpadded($0.credentialId) }
     if heldIds.contains(where: excluded.contains) { return .excludedCredential }
 
-    let name = input.userName
-    if cachedForRp.contains(where: { $0.username.caseInsensitiveCompare(name) == .orderedSame })
-      || pendingForRp.contains(where: { $0.username.caseInsensitiveCompare(name) == .orderedSame }) {
+    // As the site wrote it, or as the vault stores it.
+    let names = [input.userName, storedName(input.userName)]
+    func sameName(_ held: String) -> Bool {
+      names.contains { $0.caseInsensitiveCompare(held) == .orderedSame }
+    }
+    if cachedForRp.contains(where: { sameName($0.username) })
+      || pendingForRp.contains(where: { sameName($0.username) }) {
       return .sameAccount
     }
     return .none
