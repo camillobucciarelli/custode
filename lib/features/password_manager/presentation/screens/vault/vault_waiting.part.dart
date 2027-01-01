@@ -998,21 +998,10 @@ Future<void> _reviewGeneratedPassword(
       attachmentPaths: payload.attachmentPaths,
       onResult: (saved) {
         if (saved || draft == null || bloc.isClosed) return;
-        // The consume was one-shot: hold it again, for the time it had left.
-        final restored = pendingGeneration.create(
-          databaseId: snapshot.databaseId,
-          cacheGeneration: snapshot.cacheGeneration,
-          bridgeGeneration: snapshot.bridgeGeneration,
-          settingsRevision: snapshot.settingsRevision,
-          origin: snapshot.origin,
-          password: draft.password,
-          ttl: Duration(
-            milliseconds:
-                snapshot.expiresAtEpochMs -
-                DateTime.now().millisecondsSinceEpoch,
-          ),
-        );
-        bloc.add(ReportPendingSaveFailed(restored.id));
+        // The consume was one-shot: hold it again, unless the session ended.
+        if (pendingGeneration.restore(snapshot.id, password: draft.password)) {
+          bloc.add(ReportPendingSaveFailed(snapshot.id));
+        }
       },
     ),
   );

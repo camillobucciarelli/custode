@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -697,6 +698,45 @@ void _pendingAssociationsFileTests() {
       }
     });
 
+    group('a delete refused while the file is in use', () {
+      // Windows refuses these for real; elsewhere the refusal is simulated.
+      setUp(() => DesktopBrowserAutofillCacheStore.retryWhileInUse = true);
+      tearDown(
+        () => DesktopBrowserAutofillCacheStore.retryWhileInUse =
+            Platform.isWindows,
+      );
+
+      Future<void> refusing(
+        int times,
+        Future<void> Function(_BusyFile busy) body,
+      ) {
+        final busy = _BusyFile(store.metadataFile!, times);
+        return IOOverrides.runZoned(
+          () => body(busy),
+          createFile: (path) =>
+              path == busy.path ? busy : Zone.root.run(() => File(path)),
+        );
+      }
+
+      test('is tried again', () async {
+        await refusing(2, (busy) async {
+          await store.clearCredentials();
+          expect(busy.deletes, 3);
+        });
+        expect(store.metadataFile!.existsSync(), isFalse);
+      });
+
+      test('never removes what was written after it', () async {
+        final cache = (await store.readMetadataCache())!;
+        await refusing(8, (busy) async {
+          final cleared = store.clearCredentials();
+          await busy.refused.future;
+          await Future.wait([cleared, store.writeMetadataCache(cache)]);
+        });
+        expect(await store.readMetadataCache(), isNotNull);
+      });
+    });
+
     test('a corrupt file is replaced by the next save', () async {
       for (final bytes in [
         utf8.encode('{'),
@@ -722,4 +762,36 @@ void _pendingAssociationsFileTests() {
       expect(await File(path).readAsString(), before);
     }, skip: Platform.isWindows ? 'POSIX permissions' : false);
   });
+}
+
+/// [file], refusing its first [refusals] deletes as Windows does while another
+/// process has it open.
+class _BusyFile implements File {
+  _BusyFile(this.file, this.refusals);
+
+  final File file;
+  final int refusals;
+  final refused = Completer<void>();
+  int deletes = 0;
+
+  @override
+  String get path => file.path;
+
+  @override
+  Directory get parent => file.parent;
+
+  @override
+  Future<bool> exists() => file.exists();
+
+  @override
+  Future<FileSystemEntity> delete({bool recursive = false}) async {
+    if (++deletes <= refusals) {
+      if (!refused.isCompleted) refused.complete();
+      throw FileSystemException('in use', path);
+    }
+    return file.delete();
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

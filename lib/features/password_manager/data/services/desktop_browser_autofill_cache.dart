@@ -625,10 +625,11 @@ class DesktopBrowserAutofillCacheStore {
   /// Pending associations stay: they hold no secret and wait for the user's
   /// answer, which only an unlocked vault can give.
   Future<void> clearCredentials() async {
-    final deleted = [
-      await _deleteFile(metadataFile),
-      await _deleteFile(bridgeDescriptorFile),
-    ];
+    // Both queued now, so neither can remove a file written after this call.
+    final deleted = await Future.wait([
+      _deleteFile(metadataFile),
+      _deleteFile(bridgeDescriptorFile),
+    ]);
     if (deleted.contains(false)) {
       throw const FileSystemException('Unable to delete the Autofill store');
     }
@@ -872,11 +873,14 @@ class DesktopBrowserAutofillCacheStore {
     );
   }
 
-  /// One write per file at a time, in call order: they share the temp file,
-  /// and the last call must win.
-  Future<void> _writeJsonFile(File file, Object? jsonValue) {
+  Future<void> _writeJsonFile(File file, Object? jsonValue) =>
+      _queued(file, () => _replaceJsonFile(file, jsonValue));
+
+  /// One write or delete per file at a time, in call order: writes share the
+  /// temp file, and the last call must win.
+  static Future<T> _queued<T>(File file, Future<T> Function() action) {
     final previous = _writeQueues[file.path] ?? Future<void>.value();
-    final result = previous.then((_) => _replaceJsonFile(file, jsonValue));
+    final result = previous.then((_) => action());
     _writeQueues[file.path] = result.then((_) {}, onError: (_) {});
     return result;
   }
@@ -896,6 +900,9 @@ class DesktopBrowserAutofillCacheStore {
   static Future<void> _renameOver(File temp, File target) =>
       _whileInUse(() => temp.rename(target.path));
 
+  /// Assigned only by tests, to force a retry on any platform.
+  static bool retryWhileInUse = Platform.isWindows;
+
   /// Windows refuses to replace a file another process has open, and to open
   /// one being replaced. Both pass in moments, so neither is an answer yet: a
   /// refused read must not look like an empty or missing file.
@@ -906,7 +913,7 @@ class DesktopBrowserAutofillCacheStore {
       } on PathNotFoundException {
         rethrow;
       } on FileSystemException {
-        if (!Platform.isWindows || attempt == 20) rethrow;
+        if (!retryWhileInUse || attempt == 20) rethrow;
         await Future<void>.delayed(const Duration(milliseconds: 25));
       }
     }
@@ -917,16 +924,18 @@ class DesktopBrowserAutofillCacheStore {
     if (file == null) {
       return true;
     }
-    try {
-      if (await file.exists()) {
-        await _whileInUse(file.delete);
+    return _queued(file, () async {
+      try {
+        if (await file.exists()) {
+          await _whileInUse(file.delete);
+        }
+        return true;
+      } on PathNotFoundException {
+        return true; // Someone else deleted it first.
+      } catch (_) {
+        return false;
       }
-      return true;
-    } on PathNotFoundException {
-      return true; // Someone else deleted it first.
-    } catch (_) {
-      return false;
-    }
+    });
   }
 
   Future<void> _chmodOwnerOnly(String path, {required bool isDirectory}) async {
