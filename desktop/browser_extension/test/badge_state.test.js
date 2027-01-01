@@ -82,7 +82,11 @@ function decodeHexRuns(text) {
  * @param {number[]} options.timers           Collects every timeout requested.
  */
 function bootWorker({ tabs = [{ id: 1 }], status = null, timers = [] } = {}) {
-  const browser = new FakeBrowser({ tabs });
+  const browser = new FakeBrowser({
+    tabs,
+    // Switch on: with it off every badge reads "off" (onboarding.test.js).
+    storage: { overlayConfigV2: { version: 2, revision: 1, enabled: true } },
+  });
   const noopEvent = () => ({ addListener() {} });
 
   /**
@@ -164,6 +168,11 @@ function bootWorker({ tabs = [{ id: 1 }], status = null, timers = [] } = {}) {
     TextDecoder,
   };
   const context = vm.createContext(sandbox);
+
+  // Storage reads must be objects of the worker's own realm, as in Chrome.
+  const parse = vm.runInContext("(s) => JSON.parse(s)", context);
+  const get = browser.storage.local.get.bind(browser.storage.local);
+  browser.storage.local.get = async (key) => parse(JSON.stringify(await get(key)));
   const runFile = (name) =>
     vm.runInContext(fs.readFileSync(path.join(EXTENSION_ROOT, name), "utf8"), context, {
       filename: name,

@@ -53,7 +53,7 @@ const MODES = ["runtime-undefined", "id-undefined"];
 
 /** An approved page whose Generate row is active, focused on the password. */
 async function generatePage() {
-  const ctx = await loginPage();
+  const ctx = await loginPage({ signup: true });
   ctx.handlers.matches = (message) =>
     matchesResult(message, { generateAvailable: true });
   ctx.handlers.generate = (message) => generateResult(message);
@@ -74,6 +74,7 @@ for (const mode of MODES) {
   test(`orphan (${mode}): Enter on a fill row neither throws nor speaks`, async () => {
     const { page, password } = await loginPage();
     await page.focus(password);
+    await page.pressKey("ArrowDown");
     assert.equal(optionRows(page).length, 1, "a fill row is on screen");
 
     const mark = page.sent.length;
@@ -101,6 +102,7 @@ for (const mode of MODES) {
 test("orphan: the fill row's one-shot token is not spent by the refused action", async () => {
   const { page, password } = await loginPage();
   await page.focus(password);
+  await page.pressKey("ArrowDown");
   const mark = page.sent.length;
   page.invalidateExtensionContext();
 
@@ -124,6 +126,11 @@ for (const mode of MODES) {
     // Reproduce the reported navigation first: the arrows kept working, which
     // is why the user read the failure as "keyboard selection is broken".
     await page.pressKey("ArrowDown");
+    await page.pressKey("ArrowDown");
+    assert.equal(
+      page.allElements().find((el) => el.id === "kv-generate").getAttribute("aria-selected"),
+      "true"
+    );
 
     const mark = page.sent.length;
     page.invalidateExtensionContext(mode);
@@ -146,6 +153,7 @@ for (const mode of MODES) {
 test("orphan: the honest state never promises a retry that cannot happen", async () => {
   const { page } = await generatePage();
   page.invalidateExtensionContext();
+  await page.pressKey("ArrowDown");
   await page.pressKey("ArrowDown");
   await page.pressKey("Enter");
 
@@ -322,6 +330,7 @@ for (const mode of MODES) {
 test("orphan WITH a tombstone keeps the guard: no overlay mounts beside the notice", async () => {
   const { page, password } = await loginPage();
   await page.focus(password);
+  await page.pressKey("ArrowDown");
   page.invalidateExtensionContext();
   await page.pressKey("Enter");
 
@@ -356,6 +365,7 @@ test("F2: the tombstone holds no surviving control that looks live", async () =>
   const { page, password } = await generatePage();
   // Arrow onto the Generate row so it is enabled AND selected — the exact
   // state the reviewer measured surviving into the notice.
+  await page.pressKey("ArrowDown");
   await page.pressKey("ArrowDown");
   const generateBefore = page.allElements().find((el) => el.id === "kv-generate");
   assert.notEqual(generateBefore, undefined);
@@ -395,6 +405,7 @@ test("F2: the tombstone holds no surviving control that looks live", async () =>
 test("F2: no interactive element survives inside the tombstone", async () => {
   const { page } = await generatePage();
   await page.pressKey("ArrowDown");
+  await page.pressKey("ArrowDown");
   page.invalidateExtensionContext();
   await page.pressKey("Enter");
 
@@ -413,6 +424,7 @@ test("F2: no interactive element survives inside the tombstone", async () => {
 test("F3: the emptied listbox leaves no dangling aria-activedescendant", async () => {
   const { page, password } = await loginPage();
   await page.focus(password);
+  await page.pressKey("ArrowDown");
   const list = page.allElements().find((el) => el.id === "kv-list");
   assert.notEqual(list, undefined);
   assert.equal(list.getAttribute("aria-activedescendant"), "kv-option-0");
@@ -434,6 +446,7 @@ test("F3: every ordinary state swap also drops the IDREF", async () => {
   // error states, which clear the rows through the same branch.
   const { page, password, username, handlers } = await loginPage();
   await page.focus(password);
+  await page.pressKey("ArrowDown");
   const list = page.allElements().find((el) => el.id === "kv-list");
   assert.equal(list.getAttribute("aria-activedescendant"), "kv-option-0");
 
@@ -503,6 +516,7 @@ test("orphan: the exit path leaves no listener and no timer alive", async () => 
 test("orphan (runtime-undefined): the surviving runtime listener is provably inert", async () => {
   const { page, password } = await generatePage();
   await page.pressKey("ArrowDown");
+  await page.pressKey("ArrowDown");
   // In THIS shape `chrome.runtime.onMessage.removeListener` is gone with the
   // rest of the bridge, so the handle cannot be unregistered — the honest
   // contract is that it is unreachable and does nothing, not that it is
@@ -530,6 +544,7 @@ test("orphan: the anchor's ARIA is restored even though the tombstone stays", as
   const { page, password } = await loginPage();
   // A036 — the anchor is decorated as a combobox for the session's lifetime.
   await page.focus(password);
+  await page.pressKey("ArrowDown");
   assert.equal(password.getAttribute("aria-expanded"), "true");
 
   page.invalidateExtensionContext();
@@ -544,6 +559,7 @@ test("orphan: the anchor's ARIA is restored even though the tombstone stays", as
 test("orphan: the tombstone carries no entry metadata", async () => {
   const { page, password } = await loginPage();
   await page.focus(password);
+  await page.pressKey("ArrowDown");
   assert.equal(optionRows(page).length, 1);
 
   page.invalidateExtensionContext();
@@ -596,6 +612,7 @@ test("orphan mid-flight: a response arriving after invalidation is handled witho
 test("a LIVE context still fills normally — the guard costs the happy path nothing", async () => {
   const { page, password, username } = await loginPage();
   await page.focus(password);
+  await page.pressKey("ArrowDown");
   assert.equal(optionRows(page).length, 1);
 
   const enter = await page.pressKey("Enter");
@@ -609,6 +626,7 @@ test("a LIVE context still fills normally — the guard costs the happy path not
 
 test("a LIVE context still generates normally", async () => {
   const { page, password } = await generatePage();
+  await page.pressKey("ArrowDown");
   await page.pressKey("ArrowDown");
   const enter = await page.pressKey("Enter");
 

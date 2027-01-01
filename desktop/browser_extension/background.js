@@ -281,6 +281,15 @@ async function refreshBadgeForTab(tabId) {
   state.appUnlocked = ping.appUnlocked;
   await saveBadgeState(state);
 
+  if (await overlayIsOff()) {
+    await applyIconForTab(
+      tabId,
+      !state.hostReachable ? "nohost" : !state.appUnlocked ? "locked" : null
+    );
+    await applyBadgeForTab(tabId, { text: "off", color: BADGE_COLOR_OFF });
+    return;
+  }
+
   if (!state.hostReachable) {
     await applyIconForTab(tabId, "nohost");
     await applyBadgeForTab(tabId, { text: " ", color: BADGE_COLOR_HOST_MISSING });
@@ -305,6 +314,36 @@ async function refreshBadgeForTab(tabId) {
 
   await applyIconForTab(tabId, null);
   await applyBadgeForTab(tabId, { text: "" });
+}
+
+// The overlay is off until the user turns it on, and an off extension looks
+// exactly like a broken one. Say so on the toolbar: it replaces the badge
+// text (the icon keeps showing the host/lock state).
+const BADGE_COLOR_OFF = BADGE_COLOR_HOST_MISSING;
+
+async function overlayIsOff() {
+  return (await overlayLifecycle.readCommittedConfig()).enabled !== true;
+}
+
+async function paintOffState(tabIds) {
+  const off = await overlayIsOff();
+  const text = off ? "off" : "";
+  const title = off
+    ? "Custode Autofill: in-page autofill is off"
+    : "Custode Autofill";
+  // The global default (no tabId) covers tabs nothing has painted yet.
+  for (const target of [{}, ...tabIds.map((tabId) => ({ tabId }))]) {
+    await ignoreTabGone(() => chrome.action.setBadgeText({ ...target, text }));
+    await ignoreTabGone(() => chrome.action.setTitle?.({ ...target, title }));
+    if (off) {
+      await ignoreTabGone(() =>
+        chrome.action.setBadgeBackgroundColor({
+          ...target,
+          color: BADGE_COLOR_OFF,
+        })
+      );
+    }
+  }
 }
 
 async function setTabMatchCount(tabId, count) {
@@ -521,9 +560,31 @@ chrome.runtime.onStartup.addListener(() => {
       reportListenerFailure("runtime.onStartup overlay reconcile", error)
     );
 });
+// First install only: an existing user updating gets the badge, not a tab.
+chrome.runtime.onInstalled.addListener((details) => {
+  if (details?.reason !== "install") return;
+  void chrome.tabs
+    .create({ url: chrome.runtime.getURL("popup.html#welcome") })
+    .catch((error) => reportListenerFailure("onboarding page", error));
+});
+chrome.storage.onChanged?.addListener((changes, area) => {
+  if (area !== "local" || !("overlayConfigV2" in changes)) return;
+  void chrome.tabs
+    .query({})
+    .then((tabs) => paintOffState(tabs.map((tab) => tab.id)))
+    .then(refreshActiveTabBadge)
+    .catch((error) => reportListenerFailure("overlay off badge", error));
+});
 chrome.runtime.onInstalled.addListener(() => {
+  void paintOffState([]).catch((error) =>
+    reportListenerFailure("overlay off badge", error)
+  );
+});
+chrome.runtime.onInstalled.addListener((details) => {
+  // An update orphans the content scripts in every open tab; re-inject so
+  // they keep working without a reload. A no-op while the switch is off.
   void overlayLifecycle
-    .ready()
+    .injectOpenTabs({ afterUpdate: details?.reason === "update" })
     .catch((error) =>
       reportListenerFailure("runtime.onInstalled overlay reconcile", error)
     );
@@ -558,6 +619,13 @@ chrome.permissions.onRemoved.addListener(() => {
       reportListenerFailure("permissions.onRemoved overlay reconcile", error)
     );
 });
+
+// Dynamic registrations can be lost (an update, a disable/enable cycle), and
+// with no content script nothing would ever message this worker to restore
+// them. So every worker start repairs them.
+void overlayLifecycle
+  .repairRegistrations()
+  .catch((error) => reportListenerFailure("worker start overlay repair", error));
 
 // ---------------------------------------------------------------------------
 // 009 Slice A3 — one explicit route table for every message the worker serves.

@@ -115,9 +115,11 @@ function errorResult(type, code, message) {
  * may be swapped at any point; both receive the structured-cloned request.
  */
 async function loginPage({
-  url = PAGE_URL,
+  url,
   withUsername = true,
   bootstrap = APPROVED,
+  // A signup field: the only kind Generate is offered on.
+  signup = false,
 } = {}) {
   const handlers = {
     matches: (message) => matchesResult(message),
@@ -125,7 +127,7 @@ async function loginPage({
     generate: (message) => generateResult(message),
   };
   const page = new FakePage({
-    url,
+    url: url ?? (signup ? `${ORIGIN}/register` : PAGE_URL),
     respond: async (message) => {
       if (message.type === "bootstrap") return bootstrap;
       if (message.type === "requestMatches") return handlers.matches(message);
@@ -138,6 +140,7 @@ async function loginPage({
   const form = doc.createElement("form");
   const password = doc.createElement("input");
   password.setAttribute("type", "password");
+  if (signup) password.setAttribute("autocomplete", "new-password");
   form.appendChild(password);
   let username = null;
   if (withUsername) {
