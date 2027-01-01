@@ -21,7 +21,8 @@ import '../utils/sync_provider_presentation.dart';
 /// calling `VaultSessionCoordinator.updateDatabaseSettings` with
 /// `changePassword: true` — the same coordinator method the legacy dialog
 /// used, which now also writes the constitution-VII dated pre-rekey backup
-/// (see `VaultSessionCoordinator._writeDatedPreRekeyBackup`).
+/// (see `VaultSessionCoordinator._writeDatedPreRekeyBackup`). Pops `true`
+/// when the password changed.
 class ChangeMasterPasswordScreen extends StatefulWidget {
   const ChangeMasterPasswordScreen({
     super.key,
@@ -147,7 +148,7 @@ class _ChangeMasterPasswordScreenState
           newPassword: _newCtrl.text,
         ),
       );
-      if (mounted) Navigator.of(context).pop();
+      if (mounted) Navigator.of(context).pop(true);
     } catch (e) {
       if (mounted) {
         setState(() {

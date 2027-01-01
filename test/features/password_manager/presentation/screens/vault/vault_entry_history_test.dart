@@ -275,9 +275,21 @@ void main() {
     );
   });
 
+  // SC-002: however long the history is, opening the record does not read it.
+  testWidgets('opening a record reads no history', (tester) async {
+    final service = await pumpVault(tester);
+
+    await tester.tap(find.text('Gmail').first);
+    await tester.pumpAndSettle();
+
+    expect(find.text('View history'), findsOneWidget);
+    expect(service.historyReads, isEmpty);
+  });
+
   testWidgets('a masked revision renders no character of the secret', (
     tester,
   ) async {
+    final semantics = tester.ensureSemantics();
     final service = await pumpVault(tester);
     service.histories[NavigationFixtureVaultKdbxService.gmail.id] =
         _gmailHistory();
@@ -292,6 +304,13 @@ void main() {
       // Not merely "not the whole string": no fragment of it either.
       expect(data, isNot(contains('Fixture-Old')));
     }
+    // FR-004: nor does the accessibility tree announce it.
+    final secret = RegExp('fixture-old', caseSensitive: false);
+    expect(find.semantics.byLabel(secret), findsNothing);
+    expect(find.semantics.byValue(secret), findsNothing);
+    expect(find.semantics.byHint(secret), findsNothing);
+    expect(find.semantics.byLabel(RegExp('Password history')), findsWidgets);
+    semantics.dispose();
     // One masked row per revision, inside the history dialog — the record's
     // own masked password sits behind it and is not counted here.
     expect(
