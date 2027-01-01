@@ -477,6 +477,43 @@ void main() {
       );
     });
 
+    testWidgets('a hidden character in the id shows nowhere', (tester) async {
+      await pumpShell(
+        tester,
+        clashes: const [
+          PasskeyClashRequest(
+            recordId: 'r-clash',
+            rpId: 'clash\u202e.io',
+            username: 'ada',
+            candidateEntryIds: ['e-root'],
+          ),
+        ],
+        otherVault: const [
+          PendingPasskeyOtherVault(
+            recordId: 'r-other',
+            rpId: 'other\u202e.io',
+            username: 'ada',
+            databaseId: 'db-other',
+          ),
+        ],
+      );
+      expect(find.text('clash.io'), findsOneWidget);
+      expect(find.text('other.io'), findsOneWidget);
+
+      for (final (button, text) in [
+        ('Replace…', 'Replace the passkey for clash.io?'),
+        ('Discard…', 'other.io already uses this passkey.'),
+      ]) {
+        await tester.ensureVisible(find.text(button));
+        await tester.tap(find.text(button));
+        await tester.pumpAndSettle();
+        expect(find.textContaining(text), findsOneWidget);
+        expect(find.textContaining('\u202e'), findsNothing);
+        await tester.tap(find.text('Cancel'));
+        await tester.pumpAndSettle();
+      }
+    });
+
     testWidgets('an id that is no address says so', (tester) async {
       await pumpShell(
         tester,

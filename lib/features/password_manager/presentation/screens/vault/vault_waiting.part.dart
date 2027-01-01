@@ -633,7 +633,7 @@ class _WaitingPageState extends State<_WaitingPage> {
             state,
             id: item.recordId,
             title: 'This account already has a passkey in your vault',
-            lines: [item.rpId, _user(item)],
+            lines: [displayText(item.rpId), _user(item)],
             label: 'Keep both',
             semantics: 'Keep both passkeys for ${_passkeyName(item)}',
             onPrimary: () => bloc.add(
@@ -652,7 +652,7 @@ class _WaitingPageState extends State<_WaitingPage> {
             title: item.vaultName == null
                 ? 'Created for another vault'
                 : 'Created for the vault “${displayText(item.vaultName!)}”',
-            lines: [item.rpId, _user(item)],
+            lines: [displayText(item.rpId), _user(item)],
             label: 'Move to this vault',
             semantics:
                 'Move the passkey for ${_passkeyName(item)} to this vault',
@@ -867,6 +867,7 @@ Future<void> _replacePasskey(
         if (entry.id == id) entry,
   ];
   final account = _passkeyAccountText(clash.username);
+  final site = displayText(clash.rpId);
   final entryId = await showDialog<String>(
     context: context,
     useRootNavigator: true,
@@ -874,12 +875,12 @@ Future<void> _replacePasskey(
       closeWhen: session?.locked,
       child: AlertDialog(
         scrollable: true,
-        title: Text('Replace the passkey for ${clash.rpId}?'),
+        title: Text('Replace the passkey for $site?'),
         content: Text(
-          'A new passkey for $account on ${clash.rpId} is waiting, but this '
+          'A new passkey for $account on $site is waiting, but this '
           'vault already holds a passkey for that account.\n\n'
           'Replace removes the old passkey, and it cannot be recovered: '
-          'remove it at ${clash.rpId} as well.\n\n'
+          'remove it at $site as well.\n\n'
           'A dated backup of the vault is saved first.',
         ),
         actions: [
@@ -927,7 +928,7 @@ Future<void> _discardPasskey(
         scrollable: true,
         title: const Text('Discard this passkey?'),
         content: Text(
-          '${passkey.rpId} already uses this passkey. If you discard it, you '
+          '${displayText(passkey.rpId)} already uses this passkey. If you discard it, you '
           'may be locked out of that account. Make sure you can sign in '
           "another way first. This can't be undone.",
         ),

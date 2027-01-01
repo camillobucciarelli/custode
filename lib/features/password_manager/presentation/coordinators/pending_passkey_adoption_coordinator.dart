@@ -419,6 +419,8 @@ class PendingPasskeyAdoptionCoordinator {
       await _resolve(record, out, alreadyHeld: true);
       return;
     }
+    // Before the clash question: no answer to it could be carried out.
+    if (_refusedSite(record, out)) return;
     if (holders.accountEntryIds.isNotEmpty) {
       out.clashes.add(_clash(record, holders.accountEntryIds));
       return;
@@ -439,6 +441,20 @@ class PendingPasskeyAdoptionCoordinator {
       entryId: target,
       newEntry: target == null,
     );
+  }
+
+  /// Queued by a version that took any id. It would become the title and the
+  /// website of a record, so it stays in the queue and the user is told.
+  bool _refusedSite(PendingPasskeyRegistration record, _Builder out) {
+    if (host_identity.isPlainHostname(record.rpId)) return false;
+    out.failures.add(
+      _failure(
+        record,
+        PendingPasskeyFailureStage.invalidSite,
+        const FormatException('relying party id'),
+      ),
+    );
+    return true;
   }
 
   Future<({String? credentialEntryId, List<String> accountEntryIds})> _holders(
@@ -487,18 +503,7 @@ class PendingPasskeyAdoptionCoordinator {
     bool newEntry = false,
     bool replace = false,
   }) async {
-    // Queued by a version that took any id. It would become the title and the
-    // website of a record, so it stays in the queue and the user is told.
-    if (!host_identity.isPlainHostname(record.rpId)) {
-      out.failures.add(
-        _failure(
-          record,
-          PendingPasskeyFailureStage.invalidSite,
-          const FormatException('relying party id'),
-        ),
-      );
-      return;
-    }
+    if (_refusedSite(record, out)) return;
     final backupPath = datedBackupPath(
       databasePath,
       suffix: 'pre-adopt-passkey',
