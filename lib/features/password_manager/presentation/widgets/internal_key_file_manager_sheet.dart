@@ -143,6 +143,18 @@ class _InternalKeyFileManagerSheetState
   }
 
   Future<void> _exportKeyFile(AppStorageFileEntry entry) async {
+    // Before the picker: nothing may be awaited between the lock check on its
+    // answer and the copy.
+    final exists = await File(entry.path).exists();
+    if (!mounted) return;
+    if (!exists) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Selected key file was not found.')),
+      );
+      await _reloadEntries();
+      return;
+    }
+
     final savePath = await AppCover.unlessLocked(
       context,
       FilePicker.saveFile(
@@ -153,16 +165,6 @@ class _InternalKeyFileManagerSheetState
       notice: 'Vault locked: nothing was exported.',
     );
     if (!mounted || savePath == null || savePath.trim().isEmpty) return;
-
-    final source = File(entry.path);
-    if (!await source.exists()) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Selected key file was not found.')),
-      );
-      await _reloadEntries();
-      return;
-    }
 
     // spec 008 T102: exports go through the domain port, never dart:io.
     await di.sl<DatabaseFileRepository>().copyFile(

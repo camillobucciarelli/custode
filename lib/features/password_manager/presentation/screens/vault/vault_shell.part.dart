@@ -172,7 +172,7 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
-    _cover = AppCover.of(context);
+    _cover = AppCover.of(context)..lockCheck = _lockedNow;
     if (di.sl.isRegistered<DesktopPasskeyApprovalService>()) {
       _passkeyApprovals = di.sl<DesktopPasskeyApprovalService>()
         ..lockCheck = _lockedNow;
@@ -234,7 +234,9 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
     _isDisposing = true;
     _passkeyApprovals?.locked = false;
     // The tree is locked here, and the cover stays up until this frame ends.
-    final cover = _cover;
+    final cover = _cover..noteLock();
+    // A newer shell may have set its own.
+    if (cover.lockCheck == _lockedNow) cover.lockCheck = null;
     WidgetsBinding.instance.addPostFrameCallback((_) => cover.clear(this));
     _router.generatorColumnOpen.removeListener(_onGeneratorColumnChanged);
     _router.dispose();
@@ -473,7 +475,14 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
   bool _lockedNow() {
     if (!mounted) return true;
     _lockIfOverdue();
-    return _isLocked || _leavingVault;
+    // A phone can hand over a picker's answer before it says it is back; the
+    // lock itself is raised on resume.
+    final away = _isDesktop ? null : _backgroundedAt;
+    return _isLocked ||
+        _leavingVault ||
+        (away != null &&
+            debugLockOverlayNowOverride().difference(away) >=
+                _backgroundLockCeiling);
   }
 
   /// Lock now and send the user to the unlock screen, replacing *this*
@@ -517,6 +526,7 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
     // been replaced: a second request must not navigate again.
     if (_leavingVault) return false;
     _leavingVault = true;
+    _cover.noteLock();
     // A lock of the shell that is leaving would cover what replaces it.
     _stopInactivityTimer();
     // First, so nothing can publish AutoFill credentials after the clear.

@@ -36,26 +36,23 @@ class AppCover extends StatefulWidget {
     final cover = maybeOf(context);
     if (cover == null) return ask;
     final messenger = ScaffoldMessenger.maybeOf(context);
-    var locked = cover.blocks;
-    void note() => locked = locked || cover.blocks;
-    cover.addListener(note);
-    try {
-      final answer = await ask;
-      if (!locked) return answer;
-      if (notice != null && answer != null) {
-        // Stays: it may be raised behind the lock.
-        messenger?.showSnackBar(
-          SnackBar(
-            content: Text(notice),
-            showCloseIcon: true,
-            duration: const Duration(minutes: 5),
-          ),
-        );
-      }
-      return null;
-    } finally {
-      cover.removeListener(note);
+    final startedLocked = cover.blocks;
+    final locks = cover._locks;
+    final answer = await ask;
+    // Asked first: it raises a lock that is due but has not ticked yet.
+    final due = cover.lockCheck?.call() ?? false;
+    if (!due && !startedLocked && locks == cover._locks) return answer;
+    if (notice != null && answer != null) {
+      // Stays: it may be raised behind the lock.
+      messenger?.showSnackBar(
+        SnackBar(
+          content: Text(notice),
+          showCloseIcon: true,
+          duration: const Duration(minutes: 5),
+        ),
+      );
     }
+    return null;
   }
 
   @override
@@ -66,14 +63,24 @@ class AppCoverController extends ChangeNotifier {
   Object? _owner;
   Widget? _cover;
   bool _blocks = false;
+  int _locks = 0;
   final _navigator = GlobalKey<NavigatorState>();
 
   /// True while the app beneath takes no input at all.
   bool get blocks => _blocks;
 
+  /// Whether the vault must not give an answer now, locking it first if that
+  /// is due. Set by whoever can lock.
+  bool Function()? lockCheck;
+
+  /// A lock happened. A blocking [show] counts by itself; leaving the vault
+  /// raises no cover, so it says so here.
+  void noteLock() => _locks++;
+
   /// Puts [cover] over the app. With [blocks], nothing beneath can be touched,
   /// typed into, read by assistive technology or popped.
   void show(Object owner, Widget cover, {required bool blocks}) {
+    if (blocks && !_blocks) noteLock();
     _owner = owner;
     _cover = cover;
     _blocks = blocks;
