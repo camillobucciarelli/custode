@@ -494,7 +494,7 @@ test("B010: without the capability the row stays disabled with the honest app-di
     (message) => matchesResult(message, { generateAvailable: false }),
   ];
   for (const matches of variants) {
-    const { page, password, handlers } = await loginPage();
+    const { page, password, handlers } = await loginPage({ signup: true });
     handlers.matches = matches;
     await page.focus(password);
     const row = generateRow(page);
@@ -512,7 +512,7 @@ test("B010: generateAvailable without a token is a legal shape that keeps the ro
   // store refusal) sends generateAvailable:true with NO generateToken. The
   // validator accepts it, and the row must require BOTH — the capability flag
   // alone can never activate it.
-  const { page, password, handlers } = await loginPage();
+  const { page, password, handlers } = await loginPage({ signup: true });
   handlers.matches = (message) => {
     const result = matchesResult(message, { generateAvailable: true });
     // The helper mints gen-token-1 alongside the flag; strip it explicitly.
@@ -535,7 +535,7 @@ test("B010: generateAvailable without a token is a legal shape that keeps the ro
 });
 
 test("B011: an explicit click generates, fills the password input once through the shipped path, never submits, and tears down", async () => {
-  const { page, password, username, handlers } = await loginPage();
+  const { page, password, username, handlers } = await loginPage({ signup: true });
   handlers.matches = (message) =>
     matchesResult(message, { generateAvailable: true });
   handlers.generate = (message) =>
@@ -571,13 +571,14 @@ test("B011: an explicit click generates, fills the password input once through t
 });
 
 test("B011: Enter generates only after the row is explicitly arrow-selected", async () => {
-  const { page, password, handlers } = await loginPage();
+  const { page, password, handlers } = await loginPage({ signup: true });
   handlers.matches = (message) =>
     matchesResult(message, { generateAvailable: true });
   handlers.generate = (message) =>
     generateResult(message, { generated: GENERATED_SECRET });
 
   await page.focus(password);
+  await page.pressKey("ArrowDown");
   // One item + the generate row: ArrowDown moves onto the virtual last option.
   await page.pressKey("ArrowDown");
   const enter = await page.pressKey("Enter");
@@ -588,7 +589,7 @@ test("B011: Enter generates only after the row is explicitly arrow-selected", as
 });
 
 test("B011: with no matches the row is active but Enter passes through until the user arrows onto it", async () => {
-  const { page, password, handlers } = await loginPage();
+  const { page, password, handlers } = await loginPage({ signup: true });
   handlers.matches = (message) =>
     matchesResult(message, { items: [], generateAvailable: true });
   handlers.generate = (message) =>
@@ -611,7 +612,7 @@ test("B011: with no matches the row is active but Enter passes through until the
 });
 
 test("B011: a second activation while the first is in flight sends nothing (content-side one-shot)", async () => {
-  const { page, password, handlers } = await loginPage();
+  const { page, password, handlers } = await loginPage({ signup: true });
   handlers.matches = (message) =>
     matchesResult(message, { generateAvailable: true });
   let release;
@@ -625,6 +626,7 @@ test("B011: a second activation while the first is in flight sends nothing (cont
 
   await page.focus(password);
   await page.pressKey("ArrowDown");
+  await page.pressKey("ArrowDown");
   // Two rapid Enters: the token dies on the first send.
   const first = page.pressKey("Enter");
   const second = page.pressKey("Enter");
@@ -637,7 +639,7 @@ test("B011: a second activation while the first is in flight sends nothing (cont
 });
 
 test("B012: teardown during an in-flight generate (navigation) discards the late response — nothing fills", async () => {
-  const { page, password, handlers } = await loginPage();
+  const { page, password, handlers } = await loginPage({ signup: true });
   handlers.matches = (message) =>
     matchesResult(message, { generateAvailable: true });
   let release;
@@ -663,7 +665,7 @@ test("B012: teardown during an in-flight generate (navigation) discards the late
 });
 
 test("B012: a generate answer for a previous session (stale nonce via refocus) is ignored", async () => {
-  const { page, password, handlers } = await loginPage();
+  const { page, password, handlers } = await loginPage({ signup: true });
   handlers.matches = (message) =>
     matchesResult(message, { generateAvailable: true });
   let release;
@@ -702,7 +704,7 @@ test("B012: a generate answer for a previous session (stale nonce via refocus) i
 });
 
 test("B012: renderable generate failures show the honest state; stale_session offers retry that re-mints", async () => {
-  const { page, password, handlers } = await loginPage();
+  const { page, password, handlers } = await loginPage({ signup: true });
   handlers.matches = (message) =>
     matchesResult(message, { generateAvailable: true });
   handlers.generate = (message) =>
@@ -716,7 +718,7 @@ test("B012: renderable generate failures show the honest state; stale_session of
 
   handlers.generate = (message) =>
     errorResult("generateResult", "stale_session", message);
-  const { page: page2, password: password2, handlers: handlers2 } = await loginPage();
+  const { page: page2, password: password2, handlers: handlers2 } = await loginPage({ signup: true });
   handlers2.matches = (message) =>
     matchesResult(message, { generateAvailable: true });
   handlers2.generate = (message) =>
@@ -734,6 +736,7 @@ test("B012: renderable generate failures show the honest state; stale_session of
 
 test("B012: the generate row never renders in unsupported-frame (hint) sessions", async () => {
   const { page, password, handlers } = await loginPage({
+    signup: true,
     bootstrap: {
       ok: true,
       type: "bootstrapResult",

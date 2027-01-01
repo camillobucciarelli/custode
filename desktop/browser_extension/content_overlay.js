@@ -50,8 +50,16 @@
   // It is NOT released by ordinary session teardown, which ends a focus
   // session and leaves this instance live and serving.
   const GUARD = "__keyVaultOverlayBootstrapV1";
-  if (globalThis[GUARD] === true) return;
+  // An update or reload leaves the old instance, and its guard, in this same
+  // world. It answers to the runtime handle it was born with, so ask it: a
+  // dead one is retired and replaced, or the tab stays dead until reloaded.
+  const PREVIOUS = "__keyVaultOverlayInstanceV1";
+  if (globalThis[GUARD] === true) {
+    if (globalThis[PREVIOUS]?.alive() !== false) return;
+    globalThis[PREVIOUS].retire();
+  }
   globalThis[GUARD] = true;
+  const ownRuntime = typeof chrome === "undefined" ? undefined : chrome.runtime;
 
   const clearGuard = () => {
     globalThis[GUARD] = false;
@@ -164,6 +172,7 @@
     // an old app (B007 advertises generation only when the app declares it).
     unsupported_capability: "Update Custode to use this feature.",
     stale_session: "Custode session changed.",
+    error: "Custode couldn't load suggestions.",
     // MV3 orphan (see extensionContextLost). Deliberately cause-neutral: a
     // reload, an update and a disable/enable cycle all produce it, and this
     // world cannot tell which. It promises NO automatic retry, because there
@@ -184,9 +193,9 @@
   const GENERATE_ACTIVE_TEXT =
     "Generate a password — confirm the save in Custode.";
 
-  // Codes that render an A030 state. Anything else — disabled, forbidden,
-  // invalid_request, internal_error, an unknown code — is an authorization or
-  // contract failure and tears the session down instead of rendering.
+  // Codes that render their own A030 state. The authorization refusals below
+  // tear the session down; every other code (rate_limited, internal_error,
+  // unknown) renders the generic `error` state rather than vanishing.
   //
   // `extension_lost` is deliberately ABSENT: it is a locally-derived state,
   // never a worker verdict. Listing it here would let a compromised or
@@ -198,6 +207,14 @@
     "unsupported_frame",
     "unsupported_capability",
     "stale_session",
+  ]);
+
+  /** The worker says this frame may not be served: show nothing at all. */
+  const REFUSALS = new Set([
+    "disabled",
+    "forbidden",
+    "permission_missing",
+    "invalid_request",
   ]);
 
   /** The single live focus session for this frame, or null. */
@@ -219,55 +236,260 @@
   const isVisible = (el) =>
     typeof el.getClientRects === "function" && el.getClientRects().length > 0;
 
-  const isWritablePasswordInput = (el) =>
+  const isWritableInput = (el) =>
     el != null &&
     el.tagName === "INPUT" &&
-    el.type === "password" &&
     el.disabled !== true &&
     el.readOnly !== true &&
     isVisible(el);
 
-  const hasUsernameAutocomplete = (el) => {
-    const tokens = String(el.getAttribute("autocomplete") ?? "")
+  const autocompleteTokens = (el) =>
+    String(el.getAttribute("autocomplete") ?? "")
       .toLowerCase()
       .split(/\s+/);
-    return tokens.includes("username") || tokens.includes("email");
+
+  const attributesText = (el, names) =>
+    names
+      .map((name) => el.getAttribute(name) ?? "")
+      .join(" ")
+      .toLowerCase();
+
+  /** Everything the page says about one field, lower-cased. Never stored. */
+  const fieldText = (el) =>
+    `${attributesText(el, ["name", "id", "autocomplete", "aria-label", "placeholder"])} ${Array.from(
+      el.labels ?? [],
+      (label) => label.textContent
+    )
+      .join(" ")
+      .toLowerCase()}`;
+
+  // A one-time code or card code is neither a password nor a username,
+  // whatever input type the page gave it.
+  const ONE_TIME_CODE =
+    /one.?time|(?<![a-z])otp|otp(?![a-z])|totp|(?<![a-z0-9])2fa|2fa(?![a-f0-9])|mfa|(verification|security|auth|sms).?code|codice.?(di )?(verifica|sicurezza)|(?<![a-z])cv[vc]|card.?(number|code)/;
+  const NOT_A_LOGIN = /search|cerca|ricerca|newsletter|subscri|iscriviti|mailing|contact|contatt|comment|feedback/;
+  const PERSON_NAME = /(first|last|full|middle|display).?name|surname|cognome|nome e cognome/;
+  const USERNAME_WORDS =
+    /user.?(name|id)|(?<![a-z])user(?![a-z])|log.?in|identifier|identifiant|nome utente|(?<![a-z])utente|account.?(name|id)/;
+  /** A `name`/`id` that is unambiguous even without a login-looking form. */
+  const EXPLICIT_USERNAME = /^(user_?name|user_?id|user_?login|login(fmt|_?id|name)?|identifier(id)?)$/i;
+  const LOGIN_CONTEXT = /log.?in|sign.?in|(?<![a-z])auth|(?<![a-z])sso(?![a-z])|acced|accesso|session|identif/;
+
+  const isOneTimeCode = (el) =>
+    autocompleteTokens(el).includes("one-time-code") || ONE_TIME_CODE.test(fieldText(el));
+
+  const isWritablePasswordInput = (el) =>
+    isWritableInput(el) && el.type === "password" && !isOneTimeCode(el);
+
+  /** A text-like field that could take a username, by shape alone. */
+  const isTextCandidate = (el) =>
+    isWritableInput(el) &&
+    ["text", "email", "tel"].includes(el.type) &&
+    !isOneTimeCode(el) &&
+    !NOT_A_LOGIN.test(fieldText(el)) &&
+    el.getAttribute("role") !== "searchbox" &&
+    !["q", "query", "s"].includes(el.getAttribute("name"));
+
+  /** 0 = nothing says this is a username. */
+  const usernameScore = (el) => {
+    if (autocompleteTokens(el).includes("username")) return 100;
+    const text = fieldText(el);
+    if (USERNAME_WORDS.test(text)) return 50;
+    if (PERSON_NAME.test(text)) return 0;
+    if (autocompleteTokens(el).includes("email")) return 40;
+    return el.type === "email" || /e-?mail/.test(text) ? 30 : 0;
   };
 
-  const isUsernameInput = (el) =>
-    el != null &&
-    el.tagName === "INPUT" &&
-    (el.type === "text" || el.type === "email") &&
-    el.disabled !== true &&
-    el.readOnly !== true &&
-    isVisible(el) &&
-    hasUsernameAutocomplete(el);
+  const descendants = (node, found = []) => {
+    for (const child of node.childNodes ?? []) {
+      if (child.tagName === undefined) continue;
+      found.push(child);
+      descendants(child, found);
+    }
+    return found;
+  };
 
-  const formInputs = (el) => {
-    const form = el.form;
-    if (!form || !form.elements) return [];
-    return Array.from(form.elements);
+  /**
+   * The inputs that form one credential block: the `<form>`, or for formless
+   * markup the nearest ancestor (a few levels at most) holding a password.
+   */
+  const credentialScope = (el) => {
+    if (el.form) return Array.from(el.form.elements ?? []);
+    // Fields often sit in separate wrappers: keep climbing past a level that
+    // holds only the password.
+    let passwordOnly = [];
+    let node = el.parentNode;
+    for (let level = 0; node && level < 5; level += 1, node = node.parentNode) {
+      const inputs = descendants(node).filter(
+        (child) => child.tagName === "INPUT" && !child.form
+      );
+      if (inputs.some(isWritablePasswordInput)) {
+        if (inputs.some(isTextCandidate)) return inputs;
+        passwordOnly = inputs;
+      }
+      if (node.tagName === "BODY") break;
+    }
+    return passwordOnly;
+  };
+
+  const CURRENT_PASSWORD =
+    /current|(?<![a-z])old|old.?(pass|pwd|pw)|existing|attuale|vecchi|actual|aktuell/;
+  const CONFIRM_PASSWORD = /confirm|conferma|repeat|ripeti|retype|re.?enter|again|verify|2(?![a-z0-9])/;
+  // Narrow on purpose: "registered-user" or "Create new password" say nothing.
+  const NEW_ACCOUNT =
+    /sign.?up|regist(er(?!ed)|ration|razione|rati)|(?<![a-z])join|(create|crea).?((an?|your|un|il tuo).?)?((new|nuovo).?)?account|new.?account|nuovo.?account|iscri(viti|zione)/;
+
+  /** The form (or nearby ancestors) around a lone field. */
+  const surroundings = (el) => {
+    const found = [];
+    let node = el.parentNode;
+    for (let level = 0; node?.tagName !== undefined && level < 4; level += 1) {
+      if (node.tagName === "BODY" || node.tagName === "HTML") break;
+      found.push(node);
+      if (node.tagName === "FORM") break;
+      node = node.parentNode;
+    }
+    return found;
+  };
+
+  /** What the markup around a field, and the address, say it is for. */
+  const contextText = (el) => {
+    const around = surroundings(el);
+    const block = around.length > 0 ? around[around.length - 1] : null;
+    const buttons = (block === null ? [] : descendants(block))
+      .filter((node) => node.tagName === "BUTTON" || node.type === "submit")
+      .map((node) => `${node.textContent} ${node.getAttribute("value") ?? ""}`);
+    let path = "";
+    try {
+      path = new URL(location.href).pathname;
+    } catch (_) {
+      // No path, no evidence.
+    }
+    const attributes = around.map((node) =>
+      attributesText(node, ["id", "class", "name", "action", "role", "aria-label"])
+    );
+    return [...attributes, ...buttons, path].join(" ").toLowerCase();
+  };
+
+  /** The password fields sharing a form (or, formless, a close ancestor). */
+  const passwordGroup = (el) => {
+    if (el.form) return credentialScope(el).filter(isWritablePasswordInput);
+    let node = el.parentNode;
+    for (let level = 0; node && level < 5; level += 1, node = node.parentNode) {
+      const found = descendants(node).filter(
+        (child) => !child.form && isWritablePasswordInput(child)
+      );
+      if (found.length > 1) return found;
+      if (node.tagName === "BODY") break;
+    }
+    return [el];
+  };
+
+  /**
+   * The fields a generated password goes into on a signup or change-password
+   * form, the confirmation included; empty on a login. The current password is
+   * never among them. When nothing says what two fields are, only the focused
+   * one is offered, and never the first, which may be the current one.
+   */
+  const newPasswordFields = (el) => {
+    const group = passwordGroup(el);
+    const tokens = (field) => autocompleteTokens(field);
+    const isNew = (field) => tokens(field).includes("new-password");
+    const isConfirm = (field) => CONFIRM_PASSWORD.test(fieldText(field));
+    const isCurrent = (field) =>
+      tokens(field).includes("current-password") ||
+      (!isNew(field) && CURRENT_PASSWORD.test(fieldText(field)));
+    const others = group.filter((field) => !isCurrent(field));
+    if (group.some(isNew)) {
+      // Many logins say new-password only to keep the browser from filling.
+      const context = group.length === 1 ? contextText(el) : "";
+      if (LOGIN_CONTEXT.test(context) && !NEW_ACCOUNT.test(context)) return [];
+      return others.filter((field) => isNew(field) || isConfirm(field));
+    }
+    if (group.length < 2) return [];
+    if (others.length < group.length) return others;
+    if (group.length > 2) return group.slice(1);
+    if (isConfirm(group[1]) || NEW_ACCOUNT.test(contextText(el))) return group;
+    return el === group[1] ? [el] : [];
+  };
+
+  /**
+   * Username-first pages: a lone field, so the evidence has to be stronger.
+   * An email alone is a newsletter box as often as a login, and counts only
+   * inside something that says it signs the user in.
+   */
+  const isLoneUsernameInput = (el) => {
+    if (!isTextCandidate(el)) return false;
+    const around = surroundings(el);
+    const aroundText = around
+      .map((node) => attributesText(node, ["id", "class", "name", "action", "role", "aria-label"]))
+      .join(" ");
+    if (NOT_A_LOGIN.test(aroundText)) return false;
+    const block = around.length > 0 ? around[around.length - 1] : null;
+    const inside = block === null ? [] : descendants(block);
+    if (inside.some((node) => node.tagName === "TEXTAREA")) return false;
+    if (autocompleteTokens(el).includes("username")) return true;
+    if (EXPLICIT_USERNAME.test(el.getAttribute("name") ?? "")) return true;
+    if (EXPLICIT_USERNAME.test(el.id ?? "")) return true;
+    if (usernameScore(el) === 0) return false;
+    return LOGIN_CONTEXT.test(contextText(el));
+  };
+
+  /** The username field that goes with `passwordEl`, or null. */
+  const companionUsername = (passwordEl) => {
+    const scope = credentialScope(passwordEl);
+    const candidates = scope.filter(isTextCandidate);
+    let best = null;
+    let bestScore = 0;
+    for (const el of candidates) {
+      const score = usernameScore(el);
+      // Ties go to the later field before the password, the usual position.
+      if (score > 0 && (score > bestScore ||
+          (score === bestScore && scope.indexOf(el) < scope.indexOf(passwordEl)))) {
+        best = el;
+        bestScore = score;
+      }
+    }
+    if (best !== null) return best;
+    // One unlabelled text field beside a password is the username.
+    return candidates.length === 1 && !PERSON_NAME.test(fieldText(candidates[0]))
+      ? candidates[0]
+      : null;
   };
 
   /**
    * @returns {{fieldKind: "password"|"username", passwordEl, usernameEl}|null}
    *
-   * A password field is eligible on its own. A username/email-autocomplete
-   * field is eligible ONLY when its form also contains an eligible password
-   * field (A028) — a lone email field is not a credential form.
+   * `passwordEl` is null on a username-first page: only the username is filled.
    */
   const classifyField = (el) => {
     if (el == null || typeof el.tagName !== "string") return null;
     if (isWritablePasswordInput(el)) {
-      const usernameEl = formInputs(el).find(isUsernameInput) ?? null;
-      return { fieldKind: "password", passwordEl: el, usernameEl };
+      return { fieldKind: "password", passwordEl: el, usernameEl: companionUsername(el) };
     }
-    if (isUsernameInput(el)) {
-      const passwordEl = formInputs(el).find(isWritablePasswordInput) ?? null;
-      if (passwordEl === null) return null;
-      return { fieldKind: "username", passwordEl, usernameEl: el };
+    if (!isTextCandidate(el)) return null;
+    const passwordEl = credentialScope(el).find(isWritablePasswordInput) ?? null;
+    if (passwordEl !== null) {
+      return companionUsername(passwordEl) === el
+        ? { fieldKind: "username", passwordEl, usernameEl: el }
+        : null;
     }
-    return null;
+    return isLoneUsernameInput(el)
+      ? { fieldKind: "username", passwordEl: null, usernameEl: el }
+      : null;
+  };
+
+  // -------------------------------------------------------------------------
+  // Shadow DOM: open roots retarget events and `document.activeElement` to
+  // the host; these two read through them. Closed roots stay unsupported.
+  // -------------------------------------------------------------------------
+
+  const eventTarget = (event) => event.composedPath?.()[0] ?? event.target;
+
+  const focusedElement = () => {
+    let el = document.activeElement;
+    while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
+    return el;
   };
 
   /**
@@ -612,6 +834,14 @@
   /** A press delivered to an option element: Enter/Space, click semantics. */
   const isPressKey = (event) => event.key === "Enter" || event.key === " ";
 
+  /** A trusted click, Tab or arrow on the field: offer the light options. */
+  const engage = () => {
+    if (session === null || session.engaged) return;
+    session.engaged = true;
+    renderLightOptions();
+    updateSelection({ announce: false });
+  };
+
   /**
    * A040 — (re)build the GENERIC light-DOM options. SECURITY INVARIANT: the
    * text and attributes written here are static labels and indices ONLY —
@@ -626,6 +856,9 @@
     clearChildren(listEl);
     const items = session.items ?? [];
     const count = items.length;
+    // A page can focus a field by script: until the user does something a
+    // script cannot, these page-readable options say nothing.
+    if (!session.engaged) return;
     const addOption = (index, label, enabled, activate) => {
       const opt = document.createElement("button");
       opt.id = `kv-light-option-${index}`;
@@ -807,6 +1040,11 @@
     session.statusEl = statusEl;
     session.listEl = listEl;
     session.generateEl = generateEl;
+    // Generation belongs to signup and change-password forms, not to logins.
+    if (session.kind === "fill" && !session.offersGenerate) {
+      generateEl.remove();
+      session.generateEl = null;
+    }
 
     updatePosition();
     // Re-anchor while the session lives. Scroll is capture-phase so inner
@@ -853,7 +1091,7 @@
       session.generateEl = null;
     }
 
-    const wantRetry = code === "stale_session";
+    const wantRetry = code === "stale_session" || code === "error";
     if (wantRetry && session.retryEl === null) {
       const retryEl = document.createElement("button");
       retryEl.id = "kv-retry";
@@ -874,6 +1112,11 @@
       session.retryEl.remove();
       session.retryEl = null;
     }
+  };
+
+  const renderError = (code) => {
+    if (REFUSALS.has(code)) teardownSession();
+    else renderState(RENDERABLE_ERRORS.has(code) ? code : "error");
   };
 
   /**
@@ -992,7 +1235,8 @@
       listEl.appendChild(row);
     });
     renderLightOptions();
-    session.selectedIndex = 0;
+    // Nothing preselected: Enter is the page's until the user arrows in.
+    session.selectedIndex = -1;
     updateSelection({ announce: false });
     updatePosition();
   };
@@ -1059,8 +1303,7 @@
   const handleMatches = (response) => {
     if (response?.ok !== true) {
       const code = response?.error?.code;
-      if (RENDERABLE_ERRORS.has(code)) renderState(code);
-      else teardownSession();
+      renderError(code);
       return;
     }
     // The worker already validated the outbound message, but this world only
@@ -1090,12 +1333,14 @@
       typeof response.fillToken === "string" ? response.fillToken : null;
     // B010 — the row is active ONLY on an affirmative capability plus its
     // one-shot token. Absent, false, or token-less: disabled with the copy
-    // that directs the user to the app.
+    // that directs the user to the app. A username-first page has no field a
+    // generated password could go into.
     session.generateToken =
       response.generateAvailable === true &&
       typeof response.generateToken === "string"
         ? response.generateToken
         : null;
+    if (!session.offersGenerate) session.generateToken = null;
     setGenerateState(session.generateToken !== null);
     if (
       Number.isInteger(response.expiresAtEpochMs) &&
@@ -1153,6 +1398,8 @@
   };
 
   const dispatchFieldValue = (el, value) => {
+    // A username-first step has no password field.
+    if (el === null) return;
     setNativeValue(el, value);
     el.dispatchEvent(new Event("input", { bubbles: true }));
     el.dispatchEvent(new Event("change", { bubbles: true }));
@@ -1207,8 +1454,7 @@
     if (response?.ok !== true) {
       session.filling = false;
       const code = response?.error?.code;
-      if (RENDERABLE_ERRORS.has(code)) renderState(code);
-      else teardownSession();
+      renderError(code);
       return;
     }
     // A031 — verify the response against the CURRENT session before any
@@ -1230,8 +1476,7 @@
     if (
       anchor == null ||
       anchor.isConnected !== true ||
-      (document.activeElement !== anchor &&
-        !isOverlayNode(document.activeElement))
+      (focusedElement() !== anchor && !isOverlayNode(focusedElement()))
     ) {
       teardownSession();
       return;
@@ -1239,7 +1484,11 @@
     // A039 — the page can have made the field read-only, disabled, or hidden
     // between the query and the reveal. Never write into a field that would
     // no longer be eligible; fail closed instead.
-    if (!isWritablePasswordInput(session.passwordEl)) {
+    if (
+      session.passwordEl !== null
+        ? !isWritablePasswordInput(session.passwordEl)
+        : !isTextCandidate(session.usernameEl)
+    ) {
       teardownSession();
       return;
     }
@@ -1268,19 +1517,24 @@
       // Frozen/exotic clone: the references still die with this scope.
     }
 
-    if (
-      session.usernameEl != null &&
+    // Every target is taken and checked before the first write: a page handler
+    // can move focus and replace the session, and its fields are not ours.
+    const filled = session;
+    const { usernameEl, passwordEl } = session;
+    const fillUsername =
+      usernameEl != null &&
       username.length > 0 &&
-      isUsernameInput(session.usernameEl)
-    ) {
-      dispatchFieldValue(session.usernameEl, username);
-    }
-    dispatchFieldValue(session.passwordEl, password);
+      isTextCandidate(usernameEl) &&
+      // From the password field, what the companion holds is the user's.
+      (usernameEl === anchor || usernameEl.value === "");
+    if (fillUsername) dispatchFieldValue(usernameEl, username);
+    // Null on a username-only step.
+    dispatchFieldValue(passwordEl, password);
     // A031: never submit — no submit() call, no submit event, ever.
 
     username = null;
     password = null;
-    teardownSession();
+    if (session === filled) teardownSession();
   };
 
   // -------------------------------------------------------------------------
@@ -1349,8 +1603,7 @@
     session.generating = false;
     if (response?.ok !== true) {
       const code = response?.error?.code;
-      if (RENDERABLE_ERRORS.has(code)) renderState(code);
-      else teardownSession();
+      renderError(code);
       return;
     }
     // B011 — verify against the CURRENT session before the secret is used:
@@ -1369,8 +1622,7 @@
     if (
       anchor == null ||
       anchor.isConnected !== true ||
-      (document.activeElement !== anchor &&
-        !isOverlayNode(document.activeElement))
+      (focusedElement() !== anchor && !isOverlayNode(focusedElement()))
     ) {
       teardownSession();
       return;
@@ -1400,11 +1652,26 @@
       // Frozen/exotic clone: the references still die with this scope.
     }
 
-    dispatchFieldValue(session.passwordEl, generated);
+    // Recomputed now: the form may have changed while the app answered. All
+    // targets are taken before the first write (see handleFill), and a field
+    // the user is not in is written only while it is empty.
+    const generating = session;
+    const focused = session.passwordEl;
+    const targets = newPasswordFields(focused).filter(
+      (field) => field === focused || field.value === ""
+    );
+    if (!targets.includes(focused)) {
+      teardownSession();
+      return;
+    }
+    for (const target of targets) {
+      if (target !== focused) dispatchFieldValue(target, generated);
+    }
+    dispatchFieldValue(focused, generated);
     // B011: never submit — the app owns the save; the user confirms it there.
 
     generated = null;
-    teardownSession();
+    if (session === generating) teardownSession();
   };
 
   // -------------------------------------------------------------------------
@@ -1427,7 +1694,9 @@
     // VO/user key press is always trusted, so the AT path is unaffected.
     if (event.isTrusted !== true) return;
     if (session === null) return;
-    if (event.target !== session.anchorEl) return;
+    if (eventTarget(event) !== session.anchorEl) return;
+    // An IME owns these keys while composing (229 where isComposing lags).
+    if (event.isComposing === true || event.keyCode === 229) return;
     if (event.key === "Escape") {
       // Dismisses the current focus session. Not prevented: only the fill
       // action may swallow a key.
@@ -1440,6 +1709,7 @@
       return;
     }
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      engage();
       const itemCount = session.items === null ? 0 : session.items.length;
       // B010 — the active Generate row is one extra, LAST option.
       const maxIndex =
@@ -1482,6 +1752,15 @@
   };
 
   /**
+   * The user is typing their own value: the suggestions are over. Trusted
+   * events only, so our own fill (and page scripts) change nothing.
+   */
+  const onSessionTyping = (event) => {
+    if (event.isTrusted !== true || session === null) return;
+    if (eventTarget(event) === session.anchorEl) teardownSession();
+  };
+
+  /**
    * @param {"fill"|"hint"} kind  `fill` is the normal query/fill session.
    *        `hint` renders the unsupported-frame state only (A035): sessions
    *        started for an unsupported frame classification, or anchored to a
@@ -1489,16 +1768,20 @@
    *        session sends NO `requestMatches`, mints no fill path, and sets no
    *        combobox ARIA on its anchor (an iframe is not a combobox).
    */
-  const startSession = (anchorEl, fieldInfo, kind = "fill") => {
+  const startSession = (anchorEl, fieldInfo, kind = "fill", engaged = false) => {
     session = {
       origin,
       kind,
+      engaged,
       // SR-3: cryptographically random, one per eligible focus.
       focusNonce: security.randomToken(),
       fieldKind: fieldInfo === null ? null : fieldInfo.fieldKind,
       anchorEl,
       usernameEl: fieldInfo === null ? null : fieldInfo.usernameEl,
       passwordEl: fieldInfo === null ? null : fieldInfo.passwordEl,
+      offersGenerate:
+        fieldInfo?.fieldKind === "password" &&
+        newPasswordFields(anchorEl).includes(anchorEl),
       overlayHost: null,
       lightListboxEl: null,
       shadowRoot: null,
@@ -1507,7 +1790,7 @@
       retryEl: null,
       generateEl: null,
       items: [],
-      selectedIndex: 0,
+      selectedIndex: -1,
       fillToken: null,
       generateToken: null,
       sessionBinding: null,
@@ -1548,6 +1831,22 @@
       capture: true,
       signal: session.teardownController.signal,
     });
+    if (kind === "fill") {
+      document.addEventListener(
+        "keyup",
+        (event) => {
+          if (event.isTrusted !== true || event.key !== "Tab") return;
+          if (eventTarget(event) === session?.anchorEl) engage();
+        },
+        { capture: true, signal: session.teardownController.signal }
+      );
+      for (const type of ["input", "compositionstart"]) {
+        document.addEventListener(type, onSessionTyping, {
+          capture: true,
+          signal: session.teardownController.signal,
+        });
+      }
+    }
     buildOverlay();
     if (kind === "hint" || instanceMode === "unsupported") {
       // A035 — fail closed with an honest state: no query, no fill, manual
@@ -1559,8 +1858,91 @@
     requestMatches();
   };
 
+  /**
+   * A focus move inside one shadow tree never reaches the document, so the
+   * roots on the way to a focused field get their own listeners. The same
+   * function on the same node registers once.
+   */
+  const watchShadowRoots = (nodes) => {
+    if (instanceAbort === null) return;
+    const options = { capture: true, signal: instanceAbort.signal };
+    for (const node of nodes) {
+      if (node?.nodeType !== 11 || node.host === undefined) continue;
+      node.addEventListener("focusin", onFocusIn, options);
+      node.addEventListener("focusout", onFocusOut, options);
+    }
+  };
+
+  /** Start a session on `target` if it is a credential field. */
+  const openFor = (target, engaged = false) => {
+    const fieldInfo = classifyField(target);
+    if (fieldInfo === null) return;
+    teardownSession();
+    startSession(target, fieldInfo, "fill", engaged);
+  };
+
+  /**
+   * A field that was focused before this instance could listen (autofocus,
+   * or the user clicked first). A hidden tab waits until it is shown, so
+   * injecting into every open tab queries nothing for the ones not in view.
+   */
+  let initialCheckPending = false;
+
+  const checkFocusedField = () => {
+    if (document.visibilityState === "hidden") return;
+    if (document.hasFocus?.() === false) return;
+    initialCheckPending = false;
+    const el = focusedElement();
+    if (el == null || session !== null) return;
+    const roots = [];
+    for (let node = el; node; node = node.parentNode) roots.push(node);
+    watchShadowRoots(roots);
+    openFor(el);
+  };
+
+  /**
+   * A click reopens what focus alone cannot: the field is already focused
+   * (after Escape, a fill, or the session TTL). Real clicks only.
+   */
+  const onClick = (event) => {
+    if (event.isTrusted !== true) return;
+    const target = eventTarget(event);
+    if (session !== null && (session.anchorEl === target || isOverlayNode(target))) {
+      if (session.anchorEl === target) engage();
+      return;
+    }
+    watchShadowRoots(event.composedPath?.() ?? []);
+    openFor(target, true);
+  };
+
+  /**
+   * ArrowDown asks for the suggestions back on a field where typing or Escape
+   * closed them. It observes only: nothing is prevented or swallowed.
+   */
+  const onReopenKey = (event) => {
+    if (event.isTrusted !== true || session !== null) return;
+    if (event.key !== "ArrowDown" || event.isComposing === true) return;
+    // The page used the key, or the field has suggestions of its own.
+    const target = eventTarget(event);
+    if (
+      event.defaultPrevented ||
+      target?.getAttribute?.("list") != null ||
+      target?.getAttribute?.("aria-expanded") === "true"
+    ) {
+      return;
+    }
+    openFor(target, true);
+  };
+
   const onFocusIn = (event) => {
-    const target = event.target;
+    // A page can dispatch `focusin` at any field of its own. An orphan takes
+    // one as its cue to leave quietly: see retireOrphanedOverlay.
+    if (event.isTrusted !== true) {
+      if (extensionContextLost()) goInert();
+      return;
+    }
+    watchShadowRoots(event.composedPath?.() ?? []);
+    const target = eventTarget(event);
     if (
       session !== null &&
       (session.anchorEl === target || isOverlayNode(target))
@@ -1577,10 +1959,7 @@
     }
     // A028: a new focus always tears down the previous session first.
     teardownSession();
-    const fieldInfo = classifyField(target);
-    if (fieldInfo !== null) {
-      startSession(target, fieldInfo, "fill");
-    }
+    openFor(target);
     // NOTE (M7): no iframe branch here. Focus entering a child browsing
     // context does NOT fire `focusin` in the parent document in real Chrome
     // (measured live — 6th fake/real divergence); the cross-origin hint is
@@ -1666,7 +2045,8 @@
     // A040 — focus leaving the overlay surface itself (a focused row or
     // light option) is a departure too; focus HOPPING between anchor and
     // overlay is rescued by the focusin handler cancelling this timer.
-    if (event.target !== session.anchorEl && !isOverlayNode(event.target)) {
+    const target = eventTarget(event);
+    if (target !== session.anchorEl && !isOverlayNode(target)) {
       return;
     }
     if (session.pendingAction === true) return;
@@ -1688,6 +2068,7 @@
 
   const onVisibilityChange = () => {
     if (document.visibilityState === "hidden") teardownSession();
+    else if (initialCheckPending) checkFocusedField();
   };
 
   const onPageHide = () => {
@@ -1698,13 +2079,27 @@
     if (instanceAbort !== null) return;
     instanceAbort = new AbortController();
     const signal = instanceAbort.signal;
-    document.addEventListener("focusin", onFocusIn, { signal });
-    document.addEventListener("focusout", onFocusOut, { signal });
+    // Capture: a page that stops propagation at its form must not hide focus.
+    document.addEventListener("focusin", onFocusIn, { capture: true, signal });
+    document.addEventListener("focusout", onFocusOut, { capture: true, signal });
+    document.addEventListener("click", onClick, { capture: true, signal });
+    // Bubble phase: the session's capture listener has already run, so the
+    // press that closes an overlay cannot reopen it.
+    document.addEventListener("keydown", onReopenKey, { signal });
     document.addEventListener("visibilitychange", onVisibilityChange, { signal });
     window.addEventListener("pagehide", onPageHide, { signal });
     // M7 — the only reliable parent-side signal for focus entering a child
     // browsing context (see maybeStartFrameHint).
     window.addEventListener("blur", onWindowBlur, { signal });
+    window.addEventListener(
+      "focus",
+      () => {
+        if (initialCheckPending) checkFocusedField();
+      },
+      { signal }
+    );
+    initialCheckPending = true;
+    checkFocusedField();
   };
 
   const deactivate = ({ keepHost = false } = {}) => {
@@ -1806,6 +2201,14 @@
   // Bootstrap handshake (Slice A2, unchanged in substance).
   // =========================================================================
 
+  globalThis[PREVIOUS] = {
+    alive: () => ownRuntime?.id != null,
+    retire: () => {
+      inert = true;
+      deactivate();
+    },
+  };
+
   // Orphan guard at the very entrance. An instance evaluated into a world
   // whose bridge is already gone must not speak and must not build: no
   // handshake, no listeners, no overlay. Unlike goInert this DOES clear the
@@ -1816,15 +2219,42 @@
     return;
   }
 
-  chrome.runtime.sendMessage(bootstrap, (response) => {
+  /**
+   * One retry, on the next real focus or click, for a handshake that never got
+   * an answer (worker asleep or mid-update). A refusal is an answer and is not
+   * retried. The guard is free meanwhile, so a re-injection may take over.
+   */
+  let retried = false;
+  const retryOnce = () => {
+    clearGuard();
+    if (retried) return;
+    retried = true;
+    const pending = new AbortController();
+    const retry = (event) => {
+      if (event.isTrusted !== true) return;
+      pending.abort();
+      if (globalThis[GUARD] === true || extensionContextLost()) return;
+      globalThis[GUARD] = true;
+      handshake();
+    };
+    const options = { capture: true, signal: pending.signal };
+    document.addEventListener("focusin", retry, options);
+    document.addEventListener("click", retry, options);
+  };
+
+  const onBootstrap = (response) => {
     // Reading lastError is what suppresses the "unchecked runtime.lastError"
     // console noise when the worker is gone.
     if (extensionContextLost()) {
       clearGuard();
       return;
     }
-    if (chrome.runtime.lastError) {
-      clearGuard();
+    if (
+      chrome.runtime.lastError ||
+      response === undefined ||
+      response?.error?.code === "stale_session"
+    ) {
+      retryOnce();
       return;
     }
     if (approved(response)) {
@@ -1893,5 +2323,8 @@
     };
     workerListener = onMessage;
     chrome.runtime.onMessage.addListener(onMessage);
-  });
+  };
+
+  const handshake = () => chrome.runtime.sendMessage(bootstrap, onBootstrap);
+  handshake();
 })();

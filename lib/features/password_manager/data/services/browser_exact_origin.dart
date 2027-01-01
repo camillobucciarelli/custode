@@ -19,6 +19,7 @@ library;
 
 import 'dart:io';
 
+import '../../../../core/utils/public_suffix_list.dart';
 import 'desktop_browser_autofill_cache.dart';
 
 /// Service identifier type that may authorize an origin-bound overlay fill.
@@ -268,6 +269,64 @@ bool isExactOriginAuthorized({
     }
   }
   return false;
+}
+
+/// Why the overlay may fill an entry on a page. Exact ranks first.
+enum OverlayOriginMatch { exact, wwwPair }
+
+/// The overlay's authorization decision, shared by listing and reveal.
+///
+/// Exact origin, plus one product exception: `www.X` and `X` are the same site
+/// over HTTPS (both page and entry) on the same port. It is deliberately not
+/// part of [isExactOriginAuthorized], which passkey creation also uses.
+OverlayOriginMatch? overlayOriginMatch({
+  required List<DesktopBrowserAutofillServiceIdentifier> serviceIdentifiers,
+  required String origin,
+}) {
+  if (isExactOriginAuthorized(
+    serviceIdentifiers: serviceIdentifiers,
+    origin: origin,
+  )) {
+    return OverlayOriginMatch.exact;
+  }
+  final page = canonicalizeBrowserExactOrigin(origin).origin;
+  if (page == null) {
+    return null;
+  }
+  final written = serviceIdentifiers.where(
+    (identifier) => identifier.type == exactOriginServiceIdentifierType,
+  );
+  for (final identifier in written) {
+    final stored = canonicalizeBrowserExactOrigin(identifier.value).origin;
+    if (stored != null && _isWwwPair(stored, page)) {
+      return OverlayOriginMatch.wwwPair;
+    }
+  }
+  return null;
+}
+
+bool _isWwwPair(BrowserExactOrigin stored, BrowserExactOrigin page) {
+  if (stored.scheme != 'https' ||
+      page.scheme != 'https' ||
+      stored.effectivePort != page.effectivePort) {
+    return false;
+  }
+  final a = stored.asciiHost;
+  final b = page.asciiHost;
+  final bare = a == 'www.$b' ? b : (b == 'www.$a' ? a : null);
+  return bare != null && _mayHaveWwwAlias(bare);
+}
+
+/// A `www` alias exists only under a registrable domain, so never for a
+/// public or shared suffix, where `www` would be somebody else's site. IP
+/// literals and `localhost` have none; `www.www.` chains are refused too.
+/// `www.X` must belong to the same registrable domain: under a wildcard rule
+/// it can be a suffix of its own.
+bool _mayHaveWwwAlias(String host) {
+  final domain = registrableDomain(host);
+  return !host.startsWith('www.') &&
+      domain != null &&
+      domain == registrableDomain('www.$host');
 }
 
 String _stripTrailingDots(String host) {

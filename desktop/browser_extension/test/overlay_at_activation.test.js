@@ -47,7 +47,7 @@ const FILL_VALUE_AT = ["canary", "at", "press"].join("-");
 const GEN_VALUE_AT = ["canary", "at", "generated"].join("-");
 
 async function pageWithRows(count = 2, extra = {}) {
-  const ctx = await loginPage();
+  const ctx = await loginPage({ signup: extra.generateAvailable !== undefined });
   ctx.handlers.matches = (m) =>
     matchesResult(m, {
       items: Array.from({ length: count }, (_, index) =>
@@ -212,7 +212,7 @@ test("A040: without the generate capability the light listbox offers NO generate
 });
 
 test("A040: zero matches with an active capability still exposes the light Generate option", async () => {
-  const { page, password: pwInput, handlers } = await loginPage();
+  const { page, password: pwInput, handlers } = await loginPage({ signup: true });
   handlers.matches = (m) =>
     matchesResult(m, { items: [], generateAvailable: true });
   handlers.generate = (m) => generateResult(m, { generated: GEN_VALUE_AT });
@@ -298,6 +298,8 @@ test("A040: the anchor's aria-activedescendant names an existing LIGHT option an
 
   const idsInLightDom = () => lightOptions(page).map((o) => o.id);
   assert.equal(pwInput.getAttribute("aria-controls"), "kv-light-listbox");
+  assert.equal(pwInput.getAttribute("aria-activedescendant"), null);
+  await page.pressKey("ArrowDown");
   assert.equal(pwInput.getAttribute("aria-activedescendant"), "kv-light-option-0");
   assert.ok(idsInLightDom().includes("kv-light-option-0"), "IDREF must resolve in the same root");
   assert.equal(lightOptions(page)[0].getAttribute("aria-selected"), "true");

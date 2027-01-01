@@ -116,8 +116,11 @@ sign in, alongside ES256. No permission or manifest change is involved.
 
 ## One global switch, and revoke
 
-- The overlay is **off by default**. The user turns it on from the popup, which
-  requests both optional host patterns in the same user gesture.
+- The overlay is **off by default**. The user turns it on from the popup or
+  from the page opened on first install (`popup.html#welcome`), which request
+  both optional host patterns in the same user gesture. While it is off the
+  toolbar badge reads "off"; if Chrome took the permission back, the popup says
+  so. Updating never opens the page.
 - Turning it off commits the durable `enabled: false` first, then tears down:
   live documents are told to remove themselves, the content script is
   unregistered, and the host permission is handed back. The commit precedes
@@ -160,6 +163,48 @@ a closed-shadow host that renders **metadata only** (title + display service),
 and tears down on Escape, focus loss, navigation, page hide, visibility
 change, timeout, disable, permission removal, and stale config revision —
 removing the host, aborting listeners/observers/timers, and restoring ARIA.
+
+## When the overlay appears
+
+- On a real focus or click of a credential field, and on a field that was
+  already focused when the script started (autofocus). Open shadow roots are
+  followed; closed ones are not.
+- Password fields, and username fields recognised from type, `name`, `id`,
+  `autocomplete` and label, with or without a `<form>`. On username-first pages
+  only the username is filled and Generate is not offered.
+- Never on search, newsletter, contact or comment fields, or on one-time and
+  card codes.
+- Tabs already open when the switch goes on, or when the extension updates, are
+  injected; no reload needed.
+
+- No row is preselected: Enter stays with the page until the user arrows into
+  the list. Typing or IME composition closes the overlay; ArrowDown, a click or
+  a new focus brings it back.
+
+## Where Generate is offered
+
+Only on a signup or change-password form: a password field marked
+`autocomplete="new-password"`, or two or more password fields. The generated
+value goes into the focused field and into other empty new or confirmation
+fields, never into the current password. After a `new-password` hint only
+hinted or confirm-named fields are filled. With two fields and nothing saying
+what they are, only the second is offered, and only it is filled. A lone
+`new-password` field on a page that says it is a login is ignored.
+
+A page can focus a field by script, so the page-readable rows for assistive
+technology appear only after a click, Tab or arrow key on the field. The
+visible overlay still has a size the page can measure, which hints at whether
+there are matches and how many.
+
+## Matching hosts
+
+Exact origin (scheme, host, port), with one exception: `www.X` and `X` are
+fillable for each other when both page and entry are HTTPS on the same port.
+IP addresses, `localhost` and shared suffixes (`co.uk`, `github.io`, ...) are
+excluded, using the Public Suffix List bundled in
+`lib/core/utils/public_suffix_list_data.dart` (refresh it with
+`python3 tool/update_public_suffix_list.py`). The rule lives in `browser_exact_origin.dart`, so it needs the
+matching native host and app, not just a new extension. Passkeys are unchanged.
 
 ## Frame and restricted-page limits
 

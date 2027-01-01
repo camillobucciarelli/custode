@@ -1121,13 +1121,15 @@ Future<Map<String, Object?>> _overlayQueryCredentialsResponse({
     target,
   );
   final exact = <DesktopBrowserAutofillCredentialMetadata>[];
+  final wwwPair = <DesktopBrowserAutofillCredentialMetadata>[];
   final possible = <DesktopBrowserAutofillCredentialMetadata>[];
   for (final entry in cache.entries) {
-    if (isExactOriginAuthorized(
+    final match = overlayOriginMatch(
       serviceIdentifiers: entry.serviceIdentifiers,
       origin: target,
-    )) {
-      exact.add(entry);
+    );
+    if (match != null) {
+      (match == OverlayOriginMatch.exact ? exact : wwwPair).add(entry);
       continue;
     }
     if (targetHost != null && _isPossibleHostMatch(entry, targetHost)) {
@@ -1135,10 +1137,13 @@ Future<Map<String, Object?>> _overlayQueryCredentialsResponse({
     }
   }
   exact.sort(_compareMetadataByDisplay);
+  wwwPair.sort(_compareMetadataByDisplay);
   possible.sort(_compareMetadataByDisplay);
 
   final items = <Map<String, Object?>>[
-    for (final entry in exact)
+    // The wire has two match types; a www pair is fillable like an exact one
+    // and differs only in rank.
+    for (final entry in [...exact, ...wwwPair])
       _overlayItem(
         entry,
         matchType: 'exact-origin',
@@ -1255,10 +1260,11 @@ Future<Map<String, Object?>> _overlayRevealForFillResponse({
       .where((candidate) => candidate.id == entryId.trim())
       .firstOrNull;
   if (entry == null ||
-      !isExactOriginAuthorized(
-        serviceIdentifiers: entry.serviceIdentifiers,
-        origin: origin,
-      )) {
+      overlayOriginMatch(
+            serviceIdentifiers: entry.serviceIdentifiers,
+            origin: origin,
+          ) ==
+          null) {
     // Uniform refusal: it must not disclose whether the entry exists in this
     // vault, nor which component of the origin failed to match.
     return nativeHostErrorResponse(

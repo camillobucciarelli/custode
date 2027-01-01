@@ -555,10 +555,11 @@ class DesktopBrowserAutofillRevealBridgeService {
     // exists in this vault at all.
     if (credential == null ||
         credential.password.isEmpty ||
-        !isExactOriginAuthorized(
-          serviceIdentifiers: credential.serviceIdentifiers,
-          origin: origin,
-        )) {
+        overlayOriginMatch(
+              serviceIdentifiers: credential.serviceIdentifiers,
+              origin: origin,
+            ) ==
+            null) {
       await _writeError(request, HttpStatus.forbidden, 'forbidden');
       return;
     }

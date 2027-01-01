@@ -390,6 +390,8 @@ test("A037: arrows move the selection, clamp at both ends, and are never swallow
   const selected = () =>
     optionRows(page).findIndex((row) => row.getAttribute("aria-selected") === "true");
 
+  assert.equal(selected(), -1, "nothing preselected");
+  await page.pressKey("ArrowDown");
   assert.equal(selected(), 0);
   let event = await page.pressKey("ArrowDown");
   assert.equal(selected(), 1);
@@ -418,6 +420,7 @@ test("A037: Enter fills the CURRENT row and consumes only that keystroke", async
     pageSawKeys.push([event.key, event.defaultPrevented]);
   });
 
+  await page.pressKey("ArrowDown");
   await page.pressKey("ArrowDown"); // select Row2
   const enter = await page.pressKey("Enter");
 
@@ -426,7 +429,7 @@ test("A037: Enter fills the CURRENT row and consumes only that keystroke", async
   assert.equal(enter.defaultPrevented, true, "the fill Enter is consumed");
   // Propagation stopped for the fill Enter ONLY: the page saw the arrow but
   // never the Enter, and nothing became a submit.
-  assert.deepEqual(pageSawKeys, [["ArrowDown", false]]);
+  assert.deepEqual(pageSawKeys, [["ArrowDown", false], ["ArrowDown", false]]);
   assert.equal(page.submitCount, 0);
   assert.equal(overlayCount(page), 0, "fill ends with teardown");
 });
@@ -459,6 +462,7 @@ test("A037: ArrowDown + Enter beats page interception and implicit form submit",
   });
 
   await page.focus(pwInput);
+  await page.pressKey("ArrowDown");
   await page.pressKey("ArrowDown");
   const enter = await page.pressKey("Enter");
 
@@ -539,6 +543,7 @@ test("A037: Enter on a non-eligible row does nothing and passes through", async 
       ],
     });
   await page.focus(pwInput);
+  await page.pressKey("ArrowDown");
   await page.pressKey("ArrowDown"); // select the non-eligible row
   const enter = await page.pressKey("Enter");
 
@@ -582,7 +587,9 @@ test("A037: a closed overlay captures no page keys", async () => {
   pageSaw.length = 0;
   const sentBefore = page.sent.length;
 
-  for (const key of ["Enter", "ArrowDown", "ArrowUp", "Escape", "a"]) {
+  // ArrowDown is the one key the instance observes, to reopen on request
+  // (overlay_enter.test.js); every other key is not even looked at.
+  for (const key of ["Enter", "ArrowUp", "Escape", "a"]) {
     await page.pressKey(key);
   }
 
@@ -591,7 +598,6 @@ test("A037: a closed overlay captures no page keys", async () => {
   // overlay holds no keydown listener at all.
   assert.deepEqual(pageSaw, [
     ["Enter", false],
-    ["ArrowDown", false],
     ["ArrowUp", false],
     ["Escape", false],
     ["a", false],

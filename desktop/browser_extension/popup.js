@@ -653,6 +653,12 @@ function overlayControlCopy(state) {
         meta: "On for all sites, passkeys included. Only exact matches are shown.",
         action: "Turn off",
       };
+    case "permission-lost":
+      return {
+        title: OVERLAY_TITLE,
+        meta: "Off: Chrome no longer lets Custode access sites, so autofill stopped. Turn it on to allow access again.",
+        action: "Turn on again",
+      };
     case "denied":
       return {
         title: OVERLAY_TITLE,
@@ -677,7 +683,8 @@ const OVERLAY_SCOPE_NOTE =
   "The overlay needs access to every http(s) site because Chrome cannot grant " +
   "it site by site as you browse. It does not read page content: it shows a " +
   "suggestion box next to a login field, and only for entries already saved " +
-  "in your vault that match the exact site, scheme and port. The same switch " +
+  "in your vault that match the exact site, scheme and port (over HTTPS, www " +
+  "and non-www count as one site). The same switch " +
   "lets sites use the passkeys in your vault; Custode asks you every time.";
 
 function renderOverlayControl(state, onToggle) {
@@ -916,8 +923,58 @@ async function renderPopupState() {
   await renderMatchesState(tab, origin, queryResponse);
 }
 
+// ---------- first-install page (popup.html#welcome, opened in a tab) ----------
+//
+// A tab is not the popup to the worker's sender check, and stays that way: this
+// page sends no message. It writes the same enable intent the popup writes and
+// asks for the permission; the worker's `permissions.onAdded` listener does the
+// rest, and the page reads the committed switch back.
+
+async function overlayIsOn() {
+  const stored = await chrome.storage.local.get(overlaySecurity.OVERLAY_CONFIG_KEY);
+  return stored[overlaySecurity.OVERLAY_CONFIG_KEY]?.enabled === true;
+}
+
+async function renderWelcome() {
+  document.body.classList.add("welcome");
+  document.title = "Set up Custode Autofill";
+  clearBody();
+  bodyElement.appendChild(el("h1", "welcome-title", "Turn on in-page autofill"));
+  bodyElement.appendChild(el("p", "welcome-text", OVERLAY_SCOPE_NOTE));
+  const button = el("button", "primary-pill-btn", "Turn on autofill");
+  button.type = "button";
+  const status = renderStatusMessage("");
+  status.setAttribute("role", "status");
+  bodyElement.appendChild(button);
+  bodyElement.appendChild(status);
+
+  const showOn = () => {
+    button.hidden = true;
+    status.textContent = "Autofill is on. You can close this tab.";
+  };
+  chrome.storage.onChanged.addListener(async () => {
+    if (await overlayIsOn()) {
+      showOn();
+    } else if (button.hidden) {
+      button.hidden = false;
+      status.textContent = "Autofill is off.";
+    }
+  });
+  button.addEventListener("click", async () => {
+    void writeEnableIntent(null);
+    if ((await requestOverlayPermission()) !== true) {
+      void clearEnableIntent();
+      status.textContent = "Access was declined. Nothing was turned on.";
+    }
+  });
+  if (await overlayIsOn()) showOn();
+}
+
+const start = () =>
+  void (location.hash === "#welcome" ? renderWelcome() : initializePopup());
+
 if (document.readyState === "loading") {
-  document.addEventListener("DOMContentLoaded", () => void initializePopup(), { once: true });
+  document.addEventListener("DOMContentLoaded", start, { once: true });
 } else {
-  void initializePopup();
+  start();
 }

@@ -12,6 +12,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:password_manager/core/utils/mobile_file_storage.dart';
 import 'package:password_manager/core/utils/portable_path.dart';
+import 'package:password_manager/features/password_manager/data/datasources/metadata_cipher.dart';
+import 'package:password_manager/features/password_manager/data/datasources/secure_data_source.dart';
 import 'package:password_manager/features/password_manager/data/repositories/database_registry_repository_impl.dart';
 import 'package:password_manager/features/password_manager/domain/models/database_selection_item.dart';
 import 'package:password_manager/features/password_manager/domain/repositories/database_registry_repository.dart';
@@ -89,11 +91,23 @@ void expectPortable(
   );
 }
 
-Future<Map<String, dynamic>> readJsonFile(String path) async {
+/// Reads a metadata file through the app's own encrypted store (spec 014
+/// FR-4); the plain `qa_state.json` breadcrumb is read directly.
+Future<Map<String, dynamic>> readJsonFile(
+  String path, {
+  bool encrypted = true,
+}) async {
   final f = File(path);
   if (!await f.exists()) return {};
-  final raw = await f.readAsString();
-  if (raw.trim().isEmpty) return {};
+  final raw = encrypted
+      ? await EncryptedMetadataStore(
+          secureDataSource: di.sl<SecureDataSource>(),
+        ).readString(f)
+      : await f.readAsString();
+  if (raw == null || raw.trim().isEmpty) {
+    // Present but unreadable: never report that as "no paths stored".
+    fail('${p.basename(path)} exists but could not be read');
+  }
   final decoded = jsonDecode(raw);
   return decoded is Map ? decoded.cast<String, dynamic>() : {'_list': decoded};
 }
@@ -179,30 +193,6 @@ void main() {
         diskKey == null ? 'NULL' : shape(diskKey, docsRoot),
       );
 
-      final state = await readJsonFile(p.join(metadataDir, 'local_state.json'));
-      final diskCachedKey = state['cachedKeyFilePath'] as String?;
-      say(
-        'DISK_local_state.cachedKeyFilePath',
-        diskCachedKey == null ? 'NULL' : shape(diskCachedKey, docsRoot),
-      );
-      // #42 removed the cached-database-path accessor, so this key must no
-      // longer be written at all. The probe asserts its *absence*: it is a
-      // regression guard, not a value check, and it is read straight out of
-      // the JSON precisely because no Dart symbol reads it any more. If a
-      // future change reintroduces the writer, this fails here rather than
-      // silently re-freezing an absolute path into local_state.json.
-      final diskCachedDb = state['cachedDatabasePath'] as String?;
-      say(
-        'DISK_local_state.cachedDatabasePath',
-        diskCachedDb == null ? 'NULL' : shape(diskCachedDb, docsRoot),
-      );
-      expect(
-        diskCachedDb,
-        isNull,
-        reason:
-            'cachedDatabasePath is back in local_state.json; #42 removed it',
-      );
-
       // Leave a breadcrumb so the verify phase can prove the root moved.
       await File(p.join(metadataDir, 'qa_state.json'))
           .writeAsString(jsonEncode({'docsRoot': docsRoot}), flush: true);
@@ -218,20 +208,13 @@ void main() {
         regRow['canonicalPath'] as String?,
         docsRoot,
       );
-      if (diskKey != null) {
-        expectPortable('security.keyFilePath', diskKey, docsRoot);
-      }
-      if (diskCachedKey != null) {
-        expectPortable(
-          'local_state.cachedKeyFilePath',
-          diskCachedKey,
-          docsRoot,
-        );
-      }
+      // A key file was requested, so a null here is a failure, not a skip.
+      expectPortable('security.keyFilePath', diskKey, docsRoot);
     } else {
       // ---------- AFTER RELOCATION ----------
       final breadcrumb = await readJsonFile(
         p.join(metadataDir, 'qa_state.json'),
+        encrypted: false,
       );
       final previousRoot = breadcrumb['docsRoot'] as String?;
       expect(
@@ -340,25 +323,15 @@ void main() {
         extra: 'Locate re-froze an absolute path: the original iOS bug is back',
       );
 
-      // P2.4b -- cache fallback in local_state.json, for a path that is NOT
-      // in the registry (the only branch that reads the cached key file).
+      // P2.4b -- spec 014 FR-8: the per-database profile is the only key-file
+      // source, so a path that is NOT in the registry borrows no key.
       final ghost = p.join(docsRoot, 'databases', 'not-registered.kdbx');
       final fallback = await coordinator.initializeUnlock(
         databasePath: ghost,
         biometricAvailable: false,
       );
-      say(
-        'FALLBACK_CACHED_KEYFILE_SHAPE',
-        fallback.keyFilePath == null
-            ? 'NULL'
-            : shape(fallback.keyFilePath!, docsRoot),
-      );
-      expect(
-        fallback.keyFilePath,
-        isNotNull,
-        reason: 'local_state.json cached key file did not survive relocation',
-      );
-      expect(await File(fallback.keyFilePath!).exists(), isTrue);
+      say('UNREGISTERED_HAS_KEYFILE', fallback.keyFilePath != null);
+      expect(fallback.keyFilePath == null, isTrue);
 
       // P2.5 -- the delete guard, exercised the way the key-file sheet does.
       final managed = await MobileFileStorage.listFilesInAppDirectory(

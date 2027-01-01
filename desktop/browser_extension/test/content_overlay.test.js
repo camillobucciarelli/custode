@@ -638,16 +638,17 @@ test("exposes listbox/options/live state and restores ARIA", async () => {
   const rows = optionRows(page);
   assert.equal(rows.length, 2);
   assert.deepEqual(rows.map((row) => row.id), ["kv-option-0", "kv-option-1"]);
-  assert.deepEqual(rows.map((row) => row.getAttribute("aria-selected")), ["true", "false"]);
-  const active = list.getAttribute("aria-activedescendant");
-  assert.ok(rows.some((row) => row.id === active), "activedescendant must reference a real row");
-
+  assert.deepEqual(rows.map((row) => row.getAttribute("aria-selected")), ["false", "false"]);
+  assert.equal(list.getAttribute("aria-activedescendant"), null);
   // Live region: polite status, count first, then selected label + position
   // on arrow move (the closed-shadow IDREF fallback the spec mandates).
   const status = page.allElements().find((el) => el.id === "kv-status");
   assert.equal(status.getAttribute("role"), "status");
   assert.equal(status.getAttribute("aria-live"), "polite");
   assert.equal(status.textContent, "2 Custode suggestions");
+  await page.pressKey("ArrowDown");
+  const active = listboxEl(page).getAttribute("aria-activedescendant");
+  assert.ok(rows.some((row) => row.id === active), "activedescendant must reference a real row");
   await page.pressKey("ArrowDown");
   assert.equal(status.textContent, "Second, 2 of 2");
   assert.deepEqual(optionRows(page).map((row) => row.getAttribute("aria-selected")), ["false", "true"]);
@@ -674,6 +675,7 @@ test("teardown removes host/listeners and never submits", async () => {
   const { page, form, password: pwInput, handlers } = await loginPage();
   handlers.fill = (m) => fillResult(m, { password: FILL_VALUE_G });
   await page.focus(pwInput);
+  await page.pressKey("ArrowDown");
   assert.equal(overlayCount(page), 1);
   assert.ok(
     page.document.listenerTypes.includes("keydown"),
@@ -688,12 +690,13 @@ test("teardown removes host/listeners and never submits", async () => {
   // Fill ends with teardown: host gone, session listeners gone, instance
   // listeners (focusin/focusout/visibility) still owned by the instance.
   assert.equal(overlayCount(page), 0, "host must be removed");
-  assert.ok(
-    !page.document.listenerTypes.includes("keydown"),
-    "session keydown must be aborted"
+  assert.equal(
+    page.document.listenerTypes.filter((type) => type === "keydown").length,
+    1,
+    "session keydown must be aborted; only the reopen observer stays"
   );
-  assert.equal(page.document.listenerTypes.length, documentListenersBefore - 3,
-    "session-scoped document listeners (keydown, scroll, mouseup) must be aborted");
+  assert.equal(page.document.listenerTypes.length, documentListenersBefore - 6,
+    "session-scoped document listeners (keydown, keyup, input, compositionstart, scroll, mouseup) must be aborted");
   assert.equal(page._intervals.size, 0, "watchdog must be stopped");
   assert.equal(page._timeouts.size, 0, "no deferred timer may survive");
   assert.equal(page.submitCount, 0, "the overlay must never submit");

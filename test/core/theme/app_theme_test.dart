@@ -57,6 +57,10 @@ void main() {
     expect(fonts.single.paragraphs.length, greaterThan(0));
     expect(icons, hasLength(1));
     expect(icons.single.paragraphs.length, greaterThan(0));
+    expect(
+      licenses.where((e) => e.packages.contains('Public Suffix List')),
+      hasLength(1),
+    );
   });
 
   test('Organic ramps expose exact implementation values', () {

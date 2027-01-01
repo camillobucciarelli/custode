@@ -132,7 +132,8 @@ async function fullStack() {
     now: () => Date.now(),
   });
 
-  const page = new FakePage({ url: PAGE_URL });
+  // A signup page, so the same stack can fill and generate.
+  const page = new FakePage({ url: new URL("/register", PAGE_URL).href });
   page.respond = (message) =>
     router.dispatch(message, {
       id: RUNTIME_ID,
@@ -148,6 +149,7 @@ async function fullStack() {
   username.setAttribute("autocomplete", "username");
   const password = doc.createElement("input");
   password.setAttribute("type", "password");
+  password.setAttribute("autocomplete", "new-password");
   form.appendChild(username);
   form.appendChild(password);
   doc.body.appendChild(form);
