@@ -34,6 +34,8 @@ internal data class PasskeyOffer(
 
 internal object PasskeyProviderLogic {
     private const val COSE_ES256 = -7
+    private val NOT_XML =
+        Regex("[\\x00-\\x08\\x0B\\x0C\\x0E-\\x1F\\uD800-\\uDFFF\\uFFFE\\uFFFF]")
     private val HOSTNAME = Regex("[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+)*")
 
     /**
@@ -103,6 +105,10 @@ internal object PasskeyProviderLogic {
         }
     }
 
+    /** How the vault stores a name a site chose. Same rule as `siteFieldText` in the app. */
+    private fun storedName(value: String): String =
+        value.replace(NOT_XML, "").replace('{', '(').replace('}', ')')
+
     /**
      * FR-7. An excluded credential id the user already holds for this rp
      * refuses; the same `(rpId, username)` only warns. Pending records of any
@@ -127,10 +133,10 @@ internal object PasskeyProviderLogic {
             return PasskeyCreationConflict.ExcludedCredential
         }
 
-        val name = options.userName
-        if (cachedForRp.any { it.first.username.equals(name, ignoreCase = true) } ||
-            pendingForRp.any { it.username.equals(name, ignoreCase = true) }
-        ) {
+        // As the site wrote it, or as the vault stores it.
+        val names = listOf(options.userName, storedName(options.userName))
+        fun sameName(held: String) = names.any { it.equals(held, ignoreCase = true) }
+        if (cachedForRp.any { sameName(it.first.username) } || pendingForRp.any { sameName(it.username) }) {
             return PasskeyCreationConflict.SameAccount
         }
         return PasskeyCreationConflict.None

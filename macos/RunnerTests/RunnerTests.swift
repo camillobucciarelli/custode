@@ -986,6 +986,15 @@ final class PasskeyProviderLogicTests: XCTestCase {
 
     XCTAssertEqual(PasskeyProviderLogic.conflict(input(userName: "ALICE"), cached: cache, pending: []), .sameAccount)
     XCTAssertEqual(PasskeyProviderLogic.conflict(input(userName: "bob"), cached: [], pending: queue), .sameAccount)
+    for held in ["(URL)", "{URL}"] {
+      XCTAssertEqual(PasskeyProviderLogic.conflict(
+        input(userName: "{url}"),
+        cached: [cached("e9", credential: Self.credentialA, username: held)], pending: []), .sameAccount,
+        "the vault stores braces as parentheses")
+    }
+    XCTAssertEqual(PasskeyProviderLogic.conflict(
+      input(userName: "{url}\u{7}"),
+      cached: [cached("e9", credential: Self.credentialA, username: "(URL)")], pending: []), .sameAccount)
     XCTAssertEqual(PasskeyProviderLogic.conflict(
       input(rpId: "other.example"), cached: cache, pending: queue), .none)
   }
