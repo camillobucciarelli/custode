@@ -160,8 +160,7 @@ class DesktopBrowserSaveService {
     if (vault == null || isLocked || !_mayAsk(origin, username)) return null;
     final save = _PendingSave(
       origin: origin,
-      // A page chose it, and it ends up in the vault.
-      username: siteFieldText(username),
+      username: username,
       password: password,
       isNewPassword: isNewPassword,
       expiresAt: _clock().add(lifetime),
@@ -317,11 +316,16 @@ class DesktopBrowserSaveService {
               ) !=
               null;
     }).toList();
-    var same = [
+    List<VaultEntry> named(String name) => [
       for (final entry in here)
-        if (_sameUser(entry.username, save.username)) entry,
+        if (_sameUser(entry.username, name)) entry,
     ];
-    if (save.username.isEmpty && same.isEmpty && here.isNotEmpty) {
+    // A page chose it, and it ends up in the vault.
+    final storedName = siteFieldText(save.username);
+    // The name as submitted comes first: "a{b}" and "a(b)" are two accounts.
+    var same = named(save.username);
+    if (same.isEmpty) same = named(storedName);
+    if (storedName.isEmpty && same.isEmpty && here.isNotEmpty) {
       // A change-password form names nobody: with one account it is that one,
       // and the banner says which.
       if (!save.isNewPassword || here.length > 1) return null;
@@ -338,7 +342,7 @@ class DesktopBrowserSaveService {
             kind: BrowserSaveKind.save,
             entryId: null,
             replaced: null,
-            username: save.username,
+            username: storedName,
           )
         : (
             kind: BrowserSaveKind.update,
@@ -349,8 +353,7 @@ class DesktopBrowserSaveService {
   }
 
   static bool _sameUser(String a, String b) =>
-      siteFieldText(a).trim().toLowerCase() ==
-      siteFieldText(b).trim().toLowerCase();
+      a.trim().toLowerCase() == b.trim().toLowerCase();
 
   /// A suspended computer stalls timers, so the age is checked on use too.
   _PendingSave? _live(String id, String origin) {

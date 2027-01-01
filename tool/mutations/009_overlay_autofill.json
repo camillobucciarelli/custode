@@ -3063,8 +3063,23 @@
       "property": "a user name cannot make another KeePass app paste a secret",
       "edits": [
         {
-          "find": "username: siteFieldText(username),",
-          "replace": "username: username,"
+          "find": "final storedName = siteFieldText(save.username);",
+          "replace": "final storedName = save.username;"
+        }
+      ]
+    },
+    {
+      "id": "S1-M39",
+      "expectedKills": 1,
+      "slice": "S1",
+      "suite": "flutter-save-account",
+      "file": "lib/features/password_manager/data/services/desktop_browser_save_service.dart",
+      "title": "the stored form of a name is as good as the name itself",
+      "property": "another account of the site is never overwritten",
+      "edits": [
+        {
+          "find": "var same = named(save.username);",
+          "replace": "var same = named(storedName);"
         }
       ]
     }

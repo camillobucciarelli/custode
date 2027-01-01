@@ -183,6 +183,34 @@ void main() {
     }
   });
 
+  test('the name as submitted wins over its stored form, in any order, and '
+      'never the other way round', () async {
+    final exact = _entry(id: 'exact', username: 'a{b}');
+    final stored = _entry(id: 'stored', username: 'a(b)');
+    for (final entries in [
+      [exact, stored],
+      [stored, exact],
+    ]) {
+      for (final (username, id) in [('a{b}', 'exact'), ('a(b)', 'stored')]) {
+        open(entries);
+        final save = capture(username: username)!;
+        expect(service.offer(save, origin: _origin)!.entryId, id);
+        await service.accept(
+          save,
+          origin: _origin,
+          kind: BrowserSaveKind.update,
+        );
+        expect(writes.removeLast().entryId, id);
+      }
+    }
+    // Another account, not a brace record under its stored name.
+    open([exact]);
+    expect(
+      service.offer(capture(username: 'a(b)')!, origin: _origin)!.kind,
+      BrowserSaveKind.save,
+    );
+  });
+
   test('accept writes once, and only what was agreed to', () async {
     open([_entry()]);
     final id = capture()!;

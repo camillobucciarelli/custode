@@ -260,7 +260,8 @@ class AndroidAutofillSaveCoordinator {
     required List<VaultEntry> entries,
   }) {
     final association = capture.association?.trim().toLowerCase();
-    // As submitted, or as a new entry stores it.
+    // As submitted, then as a new entry stores it: with a record for each,
+    // the exact name is the account.
     final usernames = {
       for (final name in [capture.username, siteFieldText(capture.username)])
         name.trim().toLowerCase(),
@@ -275,23 +276,21 @@ class AndroidAutofillSaveCoordinator {
       );
     }
 
-    for (final entry in entries) {
-      if (!usernames.contains(entry.username.trim().toLowerCase())) {
-        continue;
-      }
-      final credential = mapper.mapEntry(entry);
-      if (credential == null) {
-        continue;
-      }
-      final matches = credential.serviceIdentifiers.any(
-        (identifier) => identifier.value.trim().toLowerCase() == association,
-      );
-      if (matches) {
-        return AndroidAutofillPendingSave(
-          capture: capture,
-          kind: AndroidAutofillSaveKind.update,
-          existingEntry: entry,
+    for (final username in usernames) {
+      for (final entry in entries) {
+        if (entry.username.trim().toLowerCase() != username) continue;
+        final credential = mapper.mapEntry(entry);
+        if (credential == null) continue;
+        final matches = credential.serviceIdentifiers.any(
+          (identifier) => identifier.value.trim().toLowerCase() == association,
         );
+        if (matches) {
+          return AndroidAutofillPendingSave(
+            capture: capture,
+            kind: AndroidAutofillSaveKind.update,
+            existingEntry: entry,
+          );
+        }
       }
     }
 

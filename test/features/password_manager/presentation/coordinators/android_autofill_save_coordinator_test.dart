@@ -126,6 +126,35 @@ void main() {
       }
     });
 
+    test('the name as submitted wins over its stored form, in any order', () {
+      final exact = entry(
+        id: 'exact',
+        username: 'a{b}',
+        url: 'https://example.com',
+      );
+      final stored = entry(
+        id: 'stored',
+        username: 'a(b)',
+        url: 'https://example.com',
+      );
+      for (final entries in [
+        [exact, stored],
+        [stored, exact],
+      ]) {
+        for (final (username, id) in [('a{b}', 'exact'), ('a(b)', 'stored')]) {
+          final pending = coordinator.decide(
+            capture: capture(
+              username: username,
+              packageName: null,
+              webDomain: 'example.com',
+            ),
+            entries: entries,
+          );
+          expect(pending.existingEntry?.id, id);
+        }
+      }
+    });
+
     test('a site that is no hostname matches nothing, not even its app', () {
       final pending = coordinator.decide(
         capture: capture(webDomain: '{password}.evil.example'),
