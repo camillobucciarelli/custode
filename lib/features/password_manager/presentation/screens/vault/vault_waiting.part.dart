@@ -612,7 +612,8 @@ class _WaitingPageState extends State<_WaitingPage> {
 
   static String _passkeyName(PendingPasskeyRef ref) {
     final user = displayText(ref.username);
-    return user.isEmpty ? ref.rpId : '$user on ${ref.rpId}';
+    final site = displayText(ref.rpId);
+    return user.isEmpty ? site : '$user on $site';
   }
 
   /// Oldest first.
@@ -667,9 +668,14 @@ class _WaitingPageState extends State<_WaitingPage> {
           _ => _card(
             state,
             id: item.recordId,
-            title: item.rpId,
+            title: displayText(item.rpId),
             lines: [_user(item)],
-            status: "Couldn't be added. It is still waiting.",
+            status:
+                item is PendingPasskeyFailure &&
+                    item.stage == PendingPasskeyFailureStage.invalidSite
+                ? "Can't be added: its site isn't a valid address. It is "
+                      'still waiting.'
+                : "Couldn't be added. It is still waiting.",
             label: 'Try again',
             semantics: 'Try again to add the passkey for ${_passkeyName(item)}',
             onPrimary: () => bloc.add(const AdoptPendingPasskeys()),

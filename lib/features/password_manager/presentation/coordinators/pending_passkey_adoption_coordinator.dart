@@ -30,7 +30,7 @@ enum PendingPasskeyAdoptionStatus {
 
 /// Where in the sequence a record failed. The record always stays in the queue
 /// (FR-9); only [resolve] means the vault write itself succeeded.
-enum PendingPasskeyFailureStage { backup, write, verify, resolve }
+enum PendingPasskeyFailureStage { invalidSite, backup, write, verify, resolve }
 
 enum PasskeyClashDecision { replace, keepBoth }
 
@@ -487,6 +487,18 @@ class PendingPasskeyAdoptionCoordinator {
     bool newEntry = false,
     bool replace = false,
   }) async {
+    // Queued by a version that took any id. It would become the title and the
+    // website of a record, so it stays in the queue and the user is told.
+    if (!host_identity.isPlainHostname(record.rpId)) {
+      out.failures.add(
+        _failure(
+          record,
+          PendingPasskeyFailureStage.invalidSite,
+          const FormatException('relying party id'),
+        ),
+      );
+      return;
+    }
     final backupPath = datedBackupPath(
       databasePath,
       suffix: 'pre-adopt-passkey',

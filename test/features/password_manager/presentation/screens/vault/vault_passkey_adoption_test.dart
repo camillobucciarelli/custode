@@ -477,6 +477,26 @@ void main() {
       );
     });
 
+    testWidgets('an id that is no address says so', (tester) async {
+      await pumpShell(
+        tester,
+        failures: const [
+          PendingPasskeyFailure(
+            recordId: 'r-bad',
+            rpId: '{password}\u202e',
+            username: 'ada',
+            stage: PendingPasskeyFailureStage.invalidSite,
+            errorType: 'FormatException',
+          ),
+        ],
+      );
+      expect(find.text('{password}'), findsOneWidget);
+      expect(
+        find.textContaining("its site isn't a valid address"),
+        findsOneWidget,
+      );
+    });
+
     testWidgets('a failed automatic write offers another try', (tester) async {
       final coordinator = await pumpShell(tester, failures: [failed]);
 

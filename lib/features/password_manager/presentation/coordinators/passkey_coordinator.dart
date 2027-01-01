@@ -5,6 +5,7 @@ import '../../data/services/passkey_generator.dart';
 import '../../data/services/vault_kdbx_service.dart';
 import '../../domain/errors/passkey_errors.dart';
 import '../../domain/repositories/database_file_repository.dart';
+import '../../domain/services/host_identity.dart' show isPlainHostname;
 import 'dated_backup_path.dart';
 import 'session_secret_holder.dart';
 
@@ -92,6 +93,9 @@ class PasskeyCoordinator {
   }) async {
     if (!sessionSecretHolder.hasSecret) {
       return const PasskeyCreateResult(PasskeyOutcome.vaultLocked);
+    }
+    if (!isPlainHostname(relyingPartyId)) {
+      return const PasskeyCreateResult(PasskeyOutcome.failed);
     }
     username = siteFieldText(username);
     final backupPath = datedBackupPath(

@@ -322,6 +322,25 @@ void main() {
       },
     );
 
+    test(
+      'an id that is no hostname writes nothing, not even a backup',
+      () async {
+        for (final entryId in [null, 'e1']) {
+          final (:coordinator, :service, files: _) = build();
+          final result = await coordinator.createPasskey(
+            databasePath: databasePath,
+            entryId: entryId,
+            relyingPartyId: 'example.com/{password}',
+            username: 'ada',
+          );
+          expect(result.outcome, PasskeyOutcome.failed);
+          expect(service.records, isEmpty);
+          expect(service.creates, isEmpty);
+          expect(createBackups(), isEmpty);
+        }
+      },
+    );
+
     test('a failed new record returns no credential to report', () async {
       final (:coordinator, :service, files: _) = build();
       service.createError = StateError('save failed');

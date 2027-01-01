@@ -209,7 +209,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     let clientDataHash = request.clientDataHash
     log.info("prepareInterface(forPasskeyRegistration) rpId=\(input.rpId, privacy: .private(mask: .hash))")
 
-    guard !input.rpId.isEmpty else {
+    guard PasskeyProviderLogic.isHostname(input.rpId) else {
       cancelWithError(.failed)
       return
     }

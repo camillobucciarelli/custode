@@ -475,6 +475,15 @@ enum PasskeyProviderLogic {
     return id
   }
 
+  /// A hostname and nothing more: adoption makes the relying party id the title
+  /// and website of a vault record. Same rule as `isPlainHostname` in the app,
+  /// which would refuse to adopt anything else.
+  static func isHostname(_ value: String) -> Bool {
+    value.utf8.count <= 253
+      && value.range(
+        of: #"\A[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*\z"#, options: .regularExpression) != nil
+  }
+
   /// FR-4. An empty list is the WebAuthn default set (ES256 and RS256), as on
   /// Android.
   static func offersES256(_ algorithms: [Int]) -> Bool {
