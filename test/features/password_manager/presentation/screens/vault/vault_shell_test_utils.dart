@@ -98,6 +98,8 @@ Future<Widget> pumpableVaultShell({
   PendingPasskeyAdoptionCoordinator? pendingPasskeyAdoptionCoordinator,
   // Lets a caller tell the session's password from a dropped (blank) one.
   String sessionPassword = '',
+  // Lets a caller change the session's credentials while the vault is open.
+  SessionSecretHolder? sessionSecretHolder,
   AndroidAutofillSaveCoordinator? androidAutofillSaveCoordinator,
 }) async {
   SharedPreferences.setMockInitialValues({});
@@ -155,8 +157,10 @@ Future<Widget> pumpableVaultShell({
   di.sl.registerFactoryParam<VaultBloc, String, void>(
     (path, _) => VaultBloc(
       databasePath: path,
-      getSelectedKeyFilePath: () async => null,
-      sessionSecretHolder: SessionSecretHolder()..set(sessionPassword),
+      getSelectedKeyFilePath:
+          vaultSessionCoordinator?.getSelectedKeyFilePath ?? () async => null,
+      sessionSecretHolder:
+          sessionSecretHolder ?? (SessionSecretHolder()..set(sessionPassword)),
       vaultKdbxService: vaultKdbxService ?? _FakeVaultKdbxService(),
       vaultCsvImportService: VaultCsvImportService(),
       vaultDuplicateService: VaultDuplicateService(),

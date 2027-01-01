@@ -4,6 +4,8 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:password_manager/core/utils/mobile_file_storage.dart';
+import 'package:password_manager/features/password_manager/data/services/vault_kdbx_service.dart';
+import 'package:password_manager/features/password_manager/domain/models/vault_snapshot.dart';
 import 'package:password_manager/features/password_manager/domain/usecases/create_database_usecase.dart';
 import 'package:password_manager/features/password_manager/domain/usecases/get_active_database_usecase.dart';
 import 'package:password_manager/features/password_manager/domain/usecases/link_database_to_remote_usecase.dart';
@@ -15,6 +17,7 @@ import 'package:password_manager/features/password_manager/presentation/widgets/
 import 'package:password_manager/injection_container.dart' as di;
 
 import '../../coordinators/fake_database_ports.dart';
+import 'vault_navigation_fixture.dart';
 import 'vault_shell_test_utils.dart';
 
 const _keyPath = '/managed/keys/personal.key';
@@ -29,10 +32,13 @@ void main() {
     WidgetTester tester, {
     String? persistedKey,
     bool refuse = false,
+    VaultKdbxService? vault,
   }) async {
     final coordinator = _RecordingCoordinator(persistedKey, refuse: refuse);
     final widget = await pumpableVaultShell(
       vaultSessionCoordinator: coordinator,
+      vaultKdbxService: vault,
+      sessionSecretHolder: coordinator.secrets,
     );
     // The shared picker asks this coordinator which keys are in use.
     final registry = FakeDatabaseRegistryRepository();
@@ -119,6 +125,48 @@ void main() {
     expect(find.text('Add a key file'), findsOneWidget);
   });
 
+  // spec 017 quickstart C5: the open vault keeps working after a re-key.
+  testWidgets('a new master password is the one the open vault uses', (
+    tester,
+  ) async {
+    final vault = _CredentialRecordingVault();
+    await openSettings(tester, vault: vault);
+    expect(vault.opened.last.password, 'old-master');
+
+    final row = find.text('Change master password');
+    await tester.ensureVisible(row);
+    await tester.tap(row);
+    await tester.pumpAndSettle();
+    final fields = find.byType(TextField);
+    await tester.enterText(fields.at(0), 'old-master');
+    await tester.enterText(fields.at(1), 'New-Master-7-long!');
+    await tester.enterText(fields.at(2), 'New-Master-7-long!');
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Save changes'));
+    await tester.tap(find.text('Save changes'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Confirm and apply'));
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    expect(find.text('Confirm new password'), findsNothing);
+    expect(vault.opened.last.password, 'New-Master-7-long!');
+  });
+
+  testWidgets('a new key file is the one the open vault uses', (tester) async {
+    final vault = _CredentialRecordingVault();
+    await openSettings(tester, vault: vault);
+    final row = find.text('Add a key file');
+    await tester.ensureVisible(row);
+
+    await tester.tap(row);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Select'));
+    await tester.pumpAndSettle();
+
+    expect(vault.opened.last.keyFilePath, _keyPath);
+  });
+
   testWidgets('a refused removal (last credential) restores the row', (
     tester,
   ) async {
@@ -141,19 +189,41 @@ void main() {
   });
 }
 
+class _CredentialRecordingVault extends NavigationFixtureVaultKdbxService {
+  final opened = <({String password, String? keyFilePath})>[];
+
+  @override
+  Future<VaultSnapshot> loadVault({
+    required String databasePath,
+    required String password,
+    String? keyFilePath,
+    String? currentGroupId,
+  }) {
+    opened.add((password: password, keyFilePath: keyFilePath));
+    return super.loadVault(
+      databasePath: databasePath,
+      password: password,
+      keyFilePath: keyFilePath,
+      currentGroupId: currentGroupId,
+    );
+  }
+}
+
 class _RecordingCoordinator implements VaultSessionCoordinator {
   _RecordingCoordinator(this._persistedKey, {required this.refuse});
 
   final String? _persistedKey;
   final bool refuse;
   final requests = <DatabaseSettingsUpdateRequest>[];
+  final secrets = SessionSecretHolder()..set('old-master');
 
   @override
   Future<String?> getPersistedKeyFilePath(String databasePath) async =>
       _persistedKey;
 
   @override
-  Future<String?> getSelectedKeyFilePath() async => null;
+  Future<String?> getSelectedKeyFilePath() async =>
+      requests.isEmpty || refuse ? null : requests.last.keyFilePath;
 
   @override
   Future<bool> getBiometricProtectionEnabledForPath({
@@ -172,6 +242,10 @@ class _RecordingCoordinator implements VaultSessionCoordinator {
     requests.add(request);
     if (refuse) {
       throw Exception('At least one unlock credential is required.');
+    }
+    // As the real coordinator does.
+    if (request.changePassword) {
+      secrets.set(request.newPassword!);
     }
     return DatabaseSettingsUpdateResult(
       databasePath: request.currentDatabasePath,
