@@ -424,7 +424,7 @@
     },
     {
       "id": "A1-M2",
-      "expectedKills": 12,
+      "expectedKills": 13,
       "slice": "A1",
       "suite": "flutter-overlay-contract",
       "file": "lib/features/password_manager/data/services/browser_exact_origin.dart",
@@ -490,7 +490,7 @@
     },
     {
       "id": "A2-M2",
-      "expectedKills": 32,
+      "expectedKills": 33,
       "slice": "A2",
       "suite": "node-extension",
       "file": "desktop/browser_extension/overlay_lifecycle.js",
@@ -661,7 +661,7 @@
     },
     {
       "id": "A2-M9",
-      "expectedKills": 77,
+      "expectedKills": 78,
       "slice": "A2",
       "suite": "node-extension",
       "file": "desktop/browser_extension/overlay_lifecycle.js",
@@ -1183,7 +1183,7 @@
     },
     {
       "id": "A2-M16",
-      "expectedKills": 93,
+      "expectedKills": 94,
       "slice": "A2",
       "suite": "node-extension",
       "file": "desktop/browser_extension/overlay_lifecycle.js",

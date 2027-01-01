@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:password_manager/core/utils/public_suffix_list_data.dart';
 import 'package:password_manager/features/password_manager/data/services/browser_exact_origin.dart';
 import 'package:password_manager/features/password_manager/data/services/desktop_browser_autofill_cache.dart';
 import 'package:password_manager/features/password_manager/domain/models/vault_entry.dart';
@@ -358,6 +359,47 @@ void main() {
           match(pair.$2, pair.$1),
           isNot(OverlayOriginMatch.wwwPair),
           reason: '$pair reversed',
+        );
+      }
+    });
+
+    // `*.eth.limo` leaves `eth.limo` registrable while `www.eth.limo` is a
+    // public suffix of its own, possibly somebody else's.
+    test('no wildcard parent in the list pairs with its www name', () {
+      final rules = publicSuffixListData.split('\n');
+      final parents = [
+        for (final rule in rules)
+          if (rule.startsWith('*.') && !rules.contains('!www.${rule.substring(2)}'))
+            rule.substring(2),
+      ];
+      expect(parents, contains('eth.limo'));
+      for (final parent in parents) {
+        expect(
+          match('https://$parent', 'https://www.$parent'),
+          isNull,
+          reason: parent,
+        );
+        expect(
+          match('https://www.$parent', 'https://$parent'),
+          isNull,
+          reason: parent,
+        );
+      }
+    });
+
+    test('exception rules, domains and subdomains still pair', () {
+      final hosts = [
+        'example.com',
+        'app.example.com',
+        for (final rule in publicSuffixListData.split('\n'))
+          if (rule.startsWith('!') && !rule.startsWith('!www.'))
+            rule.substring(1),
+      ];
+      for (final host in hosts) {
+        expect(
+          match('https://$host', 'https://www.$host'),
+          OverlayOriginMatch.wwwPair,
+          reason: host,
         );
       }
     });

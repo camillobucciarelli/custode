@@ -566,11 +566,11 @@ class OverlayLifecycle {
     };
     for (const tab of tabs) {
       if (typeof tab?.id !== "number") continue;
-      try {
-        await this._browser.tabs.sendMessage(tab.id, message);
-      } catch (_) {
-        // No injected receiver in that tab, or the tab is gone. Both fine.
-      }
+      // Sent, not awaited: this runs under the config lock, and a hung page
+      // never answers. No receiver or a gone tab are both fine.
+      void (async () => this._browser.tabs.sendMessage(tab.id, message))().catch(
+        () => {}
+      );
     }
   }
 
@@ -699,7 +699,7 @@ class OverlayLifecycle {
    * revoked grant can never leave the overlay durably enabled.
    */
   async enable({ tabId } = {}) {
-    return this._withLock(async () => {
+    const result = await this._withLock(async () => {
       if (!(await this._hasGlobalGrant())) {
         return { ok: false, error: "permission_missing" };
       }
@@ -717,10 +717,13 @@ class OverlayLifecycle {
 
       await this._setPermissionLost(false);
       await this._reconcileRegistrations(config);
-      // Registration only affects documents loaded from now on.
-      await this._injectTabs(tabId);
       return { ok: true, revision: config.revision };
     });
+    // Registration only affects documents loaded from now on. Outside the
+    // lock and not awaited: a stalled page must not block a later disable. A
+    // script that lands after one is refused at bootstrap.
+    if (result.ok) void this._injectTabs(tabId);
+    return result;
   }
 
   /**
@@ -742,11 +745,11 @@ class OverlayLifecycle {
    */
   async injectOpenTabs({ afterUpdate = false } = {}) {
     await this.ready();
-    return this._withLock(async () => {
+    const on = await this._withLock(async () => {
       const config = await this.readCommittedConfig();
-      if (config.enabled !== true || !(await this._hasGlobalGrant())) return;
-      await this._injectTabs(undefined, afterUpdate);
+      return config.enabled === true && (await this._hasGlobalGrant());
     });
+    if (on) void this._injectTabs(undefined, afterUpdate);
   }
 
   async _injectTabs(firstTabId, afterUpdate = false) {

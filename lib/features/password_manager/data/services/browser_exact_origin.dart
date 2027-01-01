@@ -320,8 +320,14 @@ bool _isWwwPair(BrowserExactOrigin stored, BrowserExactOrigin page) {
 /// A `www` alias exists only under a registrable domain, so never for a
 /// public or shared suffix, where `www` would be somebody else's site. IP
 /// literals and `localhost` have none; `www.www.` chains are refused too.
-bool _mayHaveWwwAlias(String host) =>
-    !host.startsWith('www.') && registrableDomain(host) != null;
+/// `www.X` must belong to the same registrable domain: under a wildcard rule
+/// it can be a suffix of its own.
+bool _mayHaveWwwAlias(String host) {
+  final domain = registrableDomain(host);
+  return !host.startsWith('www.') &&
+      domain != null &&
+      domain == registrableDomain('www.$host');
+}
 
 String _stripTrailingDots(String host) {
   var out = host;

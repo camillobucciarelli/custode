@@ -372,3 +372,25 @@ test("a worker start restores dropped registrations, only while switched on", as
   await worker.repairRegistrations();
   assert.equal(browser.registrationIds().length, 3);
 });
+
+test("a page that stalls injection or teardown cannot block enable or disable", async () => {
+  const browser = new FakeBrowser({ tabs: [{ id: 1 }], granted: [...security.GLOBAL_PERMISSION_PATTERNS] });
+  const never = () => new Promise(() => {});
+  let injections = 0;
+  browser.scripting.executeScript = () => {
+    injections += 1;
+    return never();
+  };
+  browser.tabs.sendMessage = never;
+  const worker = new OverlayLifecycle({ browser });
+  const within = (promise) =>
+    Promise.race([
+      promise,
+      new Promise((_, reject) => setTimeout(() => reject(new Error("blocked")), 500)),
+    ]);
+  assert.equal((await within(worker.enable({}))).ok, true);
+  await within(worker.injectOpenTabs({ afterUpdate: true }));
+  assert.ok(injections >= 2, "injection was still attempted");
+  await within(worker.disable());
+  assert.equal((await worker.readCommittedConfig()).enabled, false);
+});
