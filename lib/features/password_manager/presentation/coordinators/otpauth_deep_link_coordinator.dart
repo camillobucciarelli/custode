@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import '../../../../core/utils/display_text.dart';
+
 class OtpAuthDeepLinkCoordinator {
   OtpAuthDeepLinkCoordinator({MethodChannel? channel})
     : _channel = channel ?? const MethodChannel(_channelName);
@@ -157,8 +159,8 @@ class OtpAuthPayload {
     return OtpAuthPayload(
       uri: trimmed,
       label: label,
-      title: title.isEmpty ? 'OTP account' : title,
-      username: username,
+      title: title.isEmpty ? 'OTP account' : siteFieldText(title),
+      username: siteFieldText(username),
       issuer: issuer?.isEmpty == true ? null : issuer,
     );
   }
