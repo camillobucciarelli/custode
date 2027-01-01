@@ -74,6 +74,29 @@ class EntryHistoryCoordinator {
     }
   }
 
+  /// Whether [restore] leaves the current version in the history, for the
+  /// confirmation to say so. False when it cannot tell: never a promise.
+  Future<bool> keepsCurrent({
+    required String databasePath,
+    String? keyFilePath,
+    required String entryId,
+    required DateTime replacedAt,
+    int ordinal = 0,
+  }) async {
+    try {
+      return await vaultKdbxService.keepsCurrentOnRestore(
+        databasePath: databasePath,
+        password: sessionSecretHolder.read(),
+        keyFilePath: keyFilePath,
+        entryId: entryId,
+        replacedAt: replacedAt,
+        ordinal: ordinal,
+      );
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// Refuses on a locked session, as above. Otherwise writes a dated backup
   /// of the `.kdbx` **before** touching it (FR-010, Constitution VII), then
   /// clears. A backup that cannot be written stops the clear: without the

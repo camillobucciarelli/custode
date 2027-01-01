@@ -129,6 +129,17 @@ class _FixtureVaultSessionCoordinator implements VaultSessionCoordinator {
 /// once, with this revision", not the file's contents (T301 covers those).
 class _RecordingEntryHistoryCoordinator implements EntryHistoryCoordinator {
   final List<(String, DateTime)> restores = [];
+  bool keeps = true;
+
+  @override
+  Future<bool> keepsCurrent({
+    required String databasePath,
+    String? keyFilePath,
+    required String entryId,
+    required DateTime replacedAt,
+    int ordinal = 0,
+  }) async => keeps;
+
   final List<String> clears = [];
 
   @override
@@ -366,8 +377,9 @@ void main() {
     Future<_RecordingEntryHistoryCoordinator> openAndTapRestore(
       WidgetTester tester, {
       VaultEntryHistory? history,
+      bool keeps = true,
     }) async {
-      final coordinator = _RecordingEntryHistoryCoordinator();
+      final coordinator = _RecordingEntryHistoryCoordinator()..keeps = keeps;
       final service = await pumpVault(tester, historyCoordinator: coordinator);
       service.histories[NavigationFixtureVaultKdbxService.gmail.id] =
           history ?? _gmailHistory();
@@ -389,6 +401,21 @@ void main() {
       // attachment warning (FR-006a says "whenever they differ").
       expect(find.textContaining('Attachments are not restored'), findsNothing);
     });
+
+    for (final keeps in [true, false]) {
+      testWidgets('the confirmation says what happens to the current version, '
+          'kept: $keeps', (tester) async {
+        await openAndTapRestore(tester, keeps: keeps);
+        expect(
+          find.textContaining('is kept in the history'),
+          keeps ? findsOneWidget : findsNothing,
+        );
+        expect(
+          find.textContaining('will be replaced for good'),
+          keeps ? findsNothing : findsOneWidget,
+        );
+      });
+    }
 
     testWidgets('the confirmation warns when attachments differ', (
       tester,

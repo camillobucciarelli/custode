@@ -3,7 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
-import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/foundation.dart' show mapEquals, visibleForTesting;
 import 'package:kdbx/kdbx.dart';
 import 'package:loggy/loggy.dart';
 import 'package:path/path.dart' as p;
@@ -763,17 +763,52 @@ class VaultKdbxService implements PasskeyAdoptionVaultPort {
       );
       final (_, revision) = _findRevision(entryId, entry, replacedAt, ordinal);
 
-      entry.setString(KdbxKeyCommon.TITLE, PlainValue(revision.title));
-      entry.setString(KdbxKeyCommon.USER_NAME, PlainValue(revision.username));
-      entry.setString(
-        KdbxKeyCommon.PASSWORD,
-        ProtectedValue.fromString(revision.password),
-      );
-      entry.setString(KdbxKeyCommon.URL, PlainValue(revision.url));
-      entry.setString(_notesKey, PlainValue(revision.notes));
-      _setCustomFields(entry, revision.customFields);
-
+      _putBack(entry, revision);
       await _save(databasePath, file);
+    });
+  }
+
+  void _putBack(KdbxEntry entry, VaultEntryRevision revision) {
+    entry.setString(KdbxKeyCommon.TITLE, PlainValue(revision.title));
+    entry.setString(KdbxKeyCommon.USER_NAME, PlainValue(revision.username));
+    entry.setString(
+      KdbxKeyCommon.PASSWORD,
+      ProtectedValue.fromString(revision.password),
+    );
+    entry.setString(KdbxKeyCommon.URL, PlainValue(revision.url));
+    entry.setString(_notesKey, PlainValue(revision.notes));
+    _setCustomFields(entry, revision.customFields);
+  }
+
+  /// Whether the history would hold the entry as it is now once
+  /// [restoreEntryRevision] is done. Tried and never saved, like
+  /// [keepsReplacedPassword], but of every field: a restore can change any.
+  Future<bool> keepsCurrentOnRestore({
+    required String databasePath,
+    required String password,
+    String? keyFilePath,
+    required String entryId,
+    required DateTime replacedAt,
+    int ordinal = 0,
+  }) {
+    return _mutex.withDatabaseLock([databasePath], () async {
+      final file = await _openFile(
+        databasePath: databasePath,
+        password: password,
+        keyFilePath: keyFilePath,
+      );
+      final entry = _findEntryById(
+        file.body.rootGroup.getAllEntries(),
+        entryId,
+      );
+      final (_, revision) = _findRevision(entryId, entry, replacedAt, ordinal);
+      Map<String, String?> fields(KdbxEntry entry) => {
+        for (final field in entry.stringEntries)
+          field.key.key: field.value?.getText(),
+      };
+      final current = fields(entry);
+      _putBack(entry, revision);
+      return entry.history.any((kept) => mapEquals(fields(kept), current));
     });
   }
 

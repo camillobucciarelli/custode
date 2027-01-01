@@ -3130,6 +3130,66 @@ void main() {
       },
     );
 
+    for (final (name, items, bytes, keeps) in [
+      ('the defaults', null, null, true),
+      ('one revision', 1, null, true),
+      ('no revisions', 0, null, false),
+      ('no bytes', null, 0, false),
+    ]) {
+      test('with $name, whether a restore keeps the current version is known '
+          'before, and asking writes nothing', () async {
+        final entryId = await createEntry();
+        // Only the title differs: the password alone would say "kept".
+        await service.updateEntry(
+          databasePath: databasePath,
+          password: password,
+          entryId: entryId,
+          title: 'Current',
+          username: 'ada',
+          entryPassword: 'p0',
+          url: 'https://mail.example',
+          notes: 'notes 0',
+        );
+        final revision = (await history(entryId)).revisions.single;
+        // Written by another app, which did not prune.
+        final file = await KdbxFormat().read(
+          await File(databasePath).readAsBytes(),
+          Credentials(ProtectedValue.fromString(password)),
+        );
+        if (items != null) file.body.meta.historyMaxItems.set(items);
+        if (bytes != null) file.body.meta.historyMaxSize.set(bytes);
+        await File(databasePath).writeAsBytes(await file.save());
+        final before = await File(databasePath).readAsBytes();
+
+        expect(
+          await service.keepsCurrentOnRestore(
+            databasePath: databasePath,
+            password: password,
+            entryId: entryId,
+            replacedAt: revision.replacedAt,
+            ordinal: revision.ordinal,
+          ),
+          keeps,
+        );
+        expect(await File(databasePath).readAsBytes(), before);
+        expect((await current(entryId)).title, 'Current');
+
+        // The same answer as the restore itself.
+        await service.restoreEntryRevision(
+          databasePath: databasePath,
+          password: password,
+          entryId: entryId,
+          replacedAt: revision.replacedAt,
+          ordinal: revision.ordinal,
+        );
+        expect((await current(entryId)).title, 'Mail 0');
+        expect(
+          (await history(entryId)).revisions.any((r) => r.title == 'Current'),
+          keeps,
+        );
+      });
+    }
+
     test('restores the OTP carried in the custom fields', () async {
       final entryId = await createEntry(
         customFields: const [
