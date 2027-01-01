@@ -42,6 +42,34 @@ const securityModule =
 
 const REGISTRATION_PREFIX = "kv-overlay-";
 
+/**
+ * Run in a tab after an update. The instance it orphaned (v1.1.1 included)
+ * still listens and answers the next focus with a "reload this page" notice,
+ * which lands on top of the new overlay. DOM events cross isolated worlds and
+ * the published script takes an untrusted `focusin`, so make it find the bridge
+ * gone on a throwaway field, then drop the notice. Self-contained: it is
+ * serialized into the page.
+ */
+function retireOrphanedOverlay() {
+  const root = document.body;
+  if (!root) return;
+  const before = new Set(root.childNodes);
+  const bait = document.createElement("input");
+  bait.setAttribute("type", "password");
+  bait.setAttribute("tabindex", "-1");
+  bait.setAttribute("aria-hidden", "true");
+  bait.setAttribute("style", "position:fixed;opacity:0;pointer-events:none");
+  root.appendChild(bait);
+  bait.dispatchEvent(new Event("focusin", { bubbles: true }));
+  for (const node of Array.from(root.childNodes)) {
+    if (before.has(node)) continue;
+    if (node === bait || node.getAttribute?.("lang") === "en") node.remove();
+  }
+}
+
+/** Set when the browser, not the user, switched the overlay off. UI only. */
+const PERMISSION_LOST_KEY = "overlayPermissionLostV1";
+
 function registrationIdForPattern(pattern) {
   let hex = "";
   for (let index = 0; index < pattern.length; index += 1) {
@@ -192,11 +220,13 @@ function computeGlobalControlState({
   config,
   ready = true,
   lastRequestDenied = false,
+  permissionLost = false,
 }) {
   const pageOrigin = securityModule.canonicalOriginOrNull(tabUrl);
   if (!ready) return { state: "reconciling", pageOrigin };
   if (config.enabled === true) return { state: "enabled", pageOrigin };
   if (lastRequestDenied) return { state: "denied", pageOrigin };
+  if (permissionLost) return { state: "permission-lost", pageOrigin };
   // `unsupported` is a claim about a page we were actually told about. A caller
   // that supplied no tab at all (the `setSiteState` echo, for instance) gets
   // the plain global answer instead of a guess about a page it never named.
@@ -619,6 +649,7 @@ class OverlayLifecycle {
       // consented to.
       if (config.enabled === true && !(await this._hasGlobalGrant())) {
         config = await this._commitConfig(this._nextConfig(config, false));
+        await this._setPermissionLost(true);
         await this._broadcastTeardown(config.revision);
       }
 
@@ -631,6 +662,19 @@ class OverlayLifecycle {
       await this._dropLegacyConfig();
       return config;
     });
+  }
+
+  /** Best effort: it only picks the popup's wording. */
+  async _setPermissionLost(lost) {
+    try {
+      if (lost) {
+        await this._browser.storage.local.set({ [PERMISSION_LOST_KEY]: true });
+      } else {
+        await this._browser.storage.local.remove(PERMISSION_LOST_KEY);
+      }
+    } catch (_) {
+      // Nothing is authorized by this value.
+    }
   }
 
   /** Deletes the Slice A2 storage key. Best effort; never authorizes anything. */
@@ -671,23 +715,73 @@ class OverlayLifecycle {
         config = await this._commitConfig(this._nextConfig(config, true));
       }
 
+      await this._setPermissionLost(false);
       await this._reconcileRegistrations(config);
-      // Registration only affects documents loaded from now on, so the tab the
-      // user is looking at is injected explicitly. Failure is not fatal: a
-      // reload picks the registration up.
-      if (typeof tabId === "number") {
-        try {
-          await this._browser.scripting.executeScript({
-            target: { tabId, allFrames: true },
-            files: [...CONTENT_SCRIPT_FILES],
-          });
-        } catch (_) {
-          // Restricted page or no injectable frame. Fails closed by doing
-          // nothing; SR-7 forbids claiming injection happened.
-        }
-      }
+      // Registration only affects documents loaded from now on.
+      await this._injectTabs(tabId);
       return { ok: true, revision: config.revision };
     });
+  }
+
+  /**
+   * Restores registrations the browser dropped. Only while the switch is on
+   * and granted; it writes no config and touches no permission, so it is safe
+   * on any wake, including the one caused by the grant itself.
+   */
+  async repairRegistrations() {
+    return this._withLock(async () => {
+      const config = await this.readCommittedConfig();
+      if (config.enabled !== true || !(await this._hasGlobalGrant())) return;
+      await this._reconcileRegistrations(config);
+    });
+  }
+
+  /**
+   * For tabs that were already open when the switch went on or the extension
+   * was updated. Idempotent: the content script's guard ignores a second run.
+   */
+  async injectOpenTabs({ afterUpdate = false } = {}) {
+    await this.ready();
+    return this._withLock(async () => {
+      const config = await this.readCommittedConfig();
+      if (config.enabled !== true || !(await this._hasGlobalGrant())) return;
+      await this._injectTabs(undefined, afterUpdate);
+    });
+  }
+
+  async _injectTabs(firstTabId, afterUpdate = false) {
+    let tabs = [];
+    try {
+      tabs = await this._browser.tabs.query({});
+    } catch (_) {
+      // Only the named tab, then.
+    }
+    const ids = new Set([firstTabId, ...tabs.map((tab) => tab?.id)]);
+    await Promise.all(
+      [...ids]
+        .filter((id) => typeof id === "number")
+        .map(async (tabId) => {
+          // A restricted tab rejects; it may not fail the others. SR-7:
+          // nothing claims injection happened. `injectImmediately` so a tab
+          // that never finishes loading cannot stall the enable.
+          try {
+            if (afterUpdate) {
+              await this._browser.scripting.executeScript({
+                target: { tabId, allFrames: true },
+                func: retireOrphanedOverlay,
+                injectImmediately: true,
+              });
+            }
+            await this._browser.scripting.executeScript({
+              target: { tabId, allFrames: true },
+              files: [...CONTENT_SCRIPT_FILES],
+              injectImmediately: true,
+            });
+          } catch (_) {
+            // A reload picks the registration up.
+          }
+        })
+    );
   }
 
   /**
@@ -814,8 +908,20 @@ class OverlayLifecycle {
   async siteState({ tabUrl = null, lastRequestDenied = false } = {}) {
     await this.ready();
     const config = await this.readCommittedConfig();
+    let permissionLost = false;
+    try {
+      const stored = await this._browser.storage.local.get([PERMISSION_LOST_KEY]);
+      permissionLost = stored?.[PERMISSION_LOST_KEY] === true;
+    } catch (_) {
+      // The plain "off" copy is still true.
+    }
     return {
-      ...computeGlobalControlState({ tabUrl, config, lastRequestDenied }),
+      ...computeGlobalControlState({
+        tabUrl,
+        config,
+        lastRequestDenied,
+        permissionLost,
+      }),
       revision: config.revision,
     };
   }
@@ -937,6 +1043,7 @@ class OverlayLifecycle {
 const API = {
   OverlayLifecycle,
   CONTENT_SCRIPT_FILES,
+  retireOrphanedOverlay,
   DISABLE_PHASES,
   REGISTRATION_PREFIX,
   GLOBAL_REGISTRATION_ID,

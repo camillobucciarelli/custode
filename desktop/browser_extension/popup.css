@@ -443,3 +443,20 @@ body {
     scroll-behavior: auto !important;
   }
 }
+
+/* First-install page: the popup document opened in a full tab. */
+body.welcome {
+  width: auto;
+  max-width: 480px;
+  margin: 48px auto;
+}
+
+.welcome-title {
+  font-size: 20px;
+  margin: 0;
+}
+
+.welcome-text {
+  margin: 0;
+  color: var(--pop-body-text);
+}

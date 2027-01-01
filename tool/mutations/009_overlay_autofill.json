@@ -253,7 +253,7 @@
     },
     {
       "id": "A0-M2",
-      "expectedKills": 226,
+      "expectedKills": 262,
       "slice": "A0",
       "suite": "node-extension",
       "file": "desktop/browser_extension/overlay_security.js",
@@ -401,7 +401,7 @@
     },
     {
       "id": "A1-M1",
-      "expectedKills": 8,
+      "expectedKills": 10,
       "slice": "A1",
       "suite": "flutter-overlay-contract",
       "file": "lib/features/password_manager/data/services/browser_exact_origin.dart",
@@ -424,7 +424,7 @@
     },
     {
       "id": "A1-M2",
-      "expectedKills": 10,
+      "expectedKills": 12,
       "slice": "A1",
       "suite": "flutter-overlay-contract",
       "file": "lib/features/password_manager/data/services/browser_exact_origin.dart",
@@ -490,7 +490,7 @@
     },
     {
       "id": "A2-M2",
-      "expectedKills": 30,
+      "expectedKills": 32,
       "slice": "A2",
       "suite": "node-extension",
       "file": "desktop/browser_extension/overlay_lifecycle.js",
@@ -646,7 +646,7 @@
     },
     {
       "id": "A2-M8",
-      "expectedKills": 3,
+      "expectedKills": 4,
       "slice": "A2",
       "suite": "node-extension",
       "file": "desktop/browser_extension/overlay_lifecycle.js",
@@ -661,7 +661,7 @@
     },
     {
       "id": "A2-M9",
-      "expectedKills": 69,
+      "expectedKills": 77,
       "slice": "A2",
       "suite": "node-extension",
       "file": "desktop/browser_extension/overlay_lifecycle.js",
@@ -691,7 +691,7 @@
     },
     {
       "id": "A2-M10",
-      "expectedKills": 16,
+      "expectedKills": 17,
       "$comment": "12 -> 13 when the A2-M15 onAdded-race tests landed: the trigger-completeness test plants a stale registration and asserts the onAdded reconcile removes it, which this mutation forbids. Blast radius only.",
       "slice": "A2",
       "suite": "node-extension",
@@ -1183,7 +1183,7 @@
     },
     {
       "id": "A2-M16",
-      "expectedKills": 85,
+      "expectedKills": 93,
       "slice": "A2",
       "suite": "node-extension",
       "file": "desktop/browser_extension/overlay_lifecycle.js",
@@ -1272,7 +1272,7 @@
     },
     {
       "id": "A4-M1",
-      "expectedKills": 1,
+      "expectedKills": 3,
       "slice": "A4",
       "suite": "node-extension",
       "file": "desktop/browser_extension/content_overlay.js",
@@ -1287,8 +1287,8 @@
       ],
       "edits": [
         {
-          "find": "    dispatchFieldValue(session.passwordEl, password);\n    // A031: never submit \u2014 no submit() call, no submit event, ever.",
-          "replace": "    dispatchFieldValue(session.passwordEl, password);\n    session.passwordEl.dataset.kvLastFill = password;\n    // A031: never submit \u2014 no submit() call, no submit event, ever."
+          "find": "    dispatchFieldValue(passwordEl, password);\n    // A031: never submit \u2014 no submit() call, no submit event, ever.",
+          "replace": "    dispatchFieldValue(passwordEl, password);\n    passwordEl.dataset.kvLastFill = password;\n    // A031: never submit \u2014 no submit() call, no submit event, ever."
         }
       ]
     },
@@ -1315,7 +1315,7 @@
     },
     {
       "id": "A4-M3",
-      "expectedKills": 3,
+      "expectedKills": 5,
       "slice": "A4",
       "suite": "node-extension",
       "file": "desktop/browser_extension/content_overlay.js",
@@ -1330,7 +1330,7 @@
     },
     {
       "id": "A4-M4",
-      "expectedKills": 9,
+      "expectedKills": 12,
       "slice": "A4",
       "suite": "node-extension",
       "file": "desktop/browser_extension/content_overlay.js",
@@ -1338,8 +1338,8 @@
       "property": "A031: the overlay never submits \u2014 no submit() call and no submit event, from any code path",
       "edits": [
         {
-          "find": "    dispatchFieldValue(session.passwordEl, password);\n    // A031: never submit \u2014 no submit() call, no submit event, ever.",
-          "replace": "    dispatchFieldValue(session.passwordEl, password);\n    const kvForm = session.passwordEl.form;\n    if (kvForm) kvForm.submit();\n    // A031: never submit \u2014 no submit() call, no submit event, ever."
+          "find": "    dispatchFieldValue(passwordEl, password);\n    // A031: never submit \u2014 no submit() call, no submit event, ever.",
+          "replace": "    dispatchFieldValue(passwordEl, password);\n    const kvForm = passwordEl.form;\n    if (kvForm) kvForm.submit();\n    // A031: never submit \u2014 no submit() call, no submit event, ever."
         }
       ]
     },
@@ -1414,7 +1414,7 @@
     },
     {
       "id": "A4-M9",
-      "expectedKills": 55,
+      "expectedKills": 68,
       "slice": "A4",
       "suite": "node-extension",
       "file": "desktop/browser_extension/content_overlay.js",
@@ -1469,8 +1469,8 @@
       ],
       "edits": [
         {
-          "find": "    dispatchFieldValue(session.passwordEl, password);\n    // A031: never submit \u2014 no submit() call, no submit event, ever.",
-          "replace": "    dispatchFieldValue(session.passwordEl, password);\n    document.title = password;\n    // A031: never submit \u2014 no submit() call, no submit event, ever."
+          "find": "    dispatchFieldValue(passwordEl, password);\n    // A031: never submit \u2014 no submit() call, no submit event, ever.",
+          "replace": "    dispatchFieldValue(passwordEl, password);\n    document.title = password;\n    // A031: never submit \u2014 no submit() call, no submit event, ever."
         }
       ]
     },
@@ -1513,11 +1513,11 @@
       "suite": "node-extension",
       "edits": [
         {
-          "find": "    document.addEventListener(\"focusin\", onFocusIn, { signal });",
-          "replace": "    document.addEventListener(\"focusin\", onFocusIn, { signal });\n    document.addEventListener(\n      \"keydown\",\n      (event) => {\n        event.preventDefault();\n        event.stopPropagation();\n      },\n      { signal }\n    );"
+          "find": "    document.addEventListener(\"focusin\", onFocusIn, { capture: true, signal });",
+          "replace": "    document.addEventListener(\"focusin\", onFocusIn, { capture: true, signal });\n    document.addEventListener(\n      \"keydown\",\n      (event) => {\n        event.preventDefault();\n        event.stopPropagation();\n      },\n      { signal }\n    );"
         }
       ],
-      "expectedKills": 11
+      "expectedKills": 15
     },
     {
       "id": "A5-M4",
@@ -1588,7 +1588,7 @@
       "suite": "node-extension",
       "edits": [
         {
-          "find": "    // A039 \u2014 the page can have made the field read-only, disabled, or hidden\n    // between the query and the reveal. Never write into a field that would\n    // no longer be eligible; fail closed instead.\n    if (!isWritablePasswordInput(session.passwordEl)) {\n      teardownSession();\n      return;\n    }\n",
+          "find": "    // A039 \u2014 the page can have made the field read-only, disabled, or hidden\n    // between the query and the reveal. Never write into a field that would\n    // no longer be eligible; fail closed instead.\n    if (\n      session.passwordEl !== null\n        ? !isWritablePasswordInput(session.passwordEl)\n        : !isTextCandidate(session.usernameEl)\n    ) {\n      teardownSession();\n      return;\n    }\n",
           "replace": ""
         }
       ],
@@ -1607,7 +1607,7 @@
           "replace": "        if (original !== null) anchor.setAttribute(name, original);"
         }
       ],
-      "expectedKills": 4
+      "expectedKills": 5
     },
     {
       "id": "A5-M9",
@@ -1709,8 +1709,8 @@
       "property": "SR-5/B011: the generated secret reaches the password input value and nothing else \u2014 attributes are shared DOM the page reads",
       "edits": [
         {
-          "find": "    dispatchFieldValue(session.passwordEl, generated);\n    // B011: never submit \u2014 the app owns the save; the user confirms it there.",
-          "replace": "    dispatchFieldValue(session.passwordEl, generated);\n    session.passwordEl.setAttribute(\"data-kv-generated\", generated);\n    // B011: never submit \u2014 the app owns the save; the user confirms it there."
+          "find": "    dispatchFieldValue(focused, generated);\n    // B011: never submit \u2014 the app owns the save; the user confirms it there.",
+          "replace": "    dispatchFieldValue(focused, generated);\n    focused.setAttribute(\"data-kv-generated\", generated);\n    // B011: never submit \u2014 the app owns the save; the user confirms it there."
         }
       ]
     },
@@ -2093,7 +2093,7 @@
     },
     {
       "id": "C-M4",
-      "expectedKills": 10,
+      "expectedKills": 11,
       "slice": "C",
       "suite": "node-extension",
       "file": "desktop/browser_extension/overlay_lifecycle.js",
@@ -2114,7 +2114,7 @@
     },
     {
       "id": "C-M5",
-      "expectedKills": 11,
+      "expectedKills": 12,
       "slice": "C",
       "suite": "node-extension",
       "file": "desktop/browser_extension/overlay_lifecycle.js",
@@ -2288,14 +2288,14 @@
       ],
       "edits": [
         {
-          "find": "  // Orphan guard at the very entrance. An instance evaluated into a world\n  // whose bridge is already gone must not speak and must not build: no\n  // handshake, no listeners, no overlay. Unlike goInert this DOES clear the\n  // guard \u2014 nothing has been rendered, so a later valid injection into this\n  // world is free to bootstrap properly.\n  if (extensionContextLost()) {\n    clearGuard();\n    return;\n  }\n\n  chrome.runtime.sendMessage(bootstrap, (response) => {",
-          "replace": "  chrome.runtime.sendMessage(bootstrap, (response) => {"
+          "find": "  // Orphan guard at the very entrance. An instance evaluated into a world\n  // whose bridge is already gone must not speak and must not build: no\n  // handshake, no listeners, no overlay. Unlike goInert this DOES clear the\n  // guard \u2014 nothing has been rendered, so a later valid injection into this\n  // world is free to bootstrap properly.\n  if (extensionContextLost()) {\n    clearGuard();\n    return;\n  }",
+          "replace": ""
         }
       ]
     },
     {
       "id": "A8-M4",
-      "expectedKills": 21,
+      "expectedKills": 22,
       "slice": "A8",
       "suite": "node-extension",
       "file": "desktop/browser_extension/content_overlay.js",
