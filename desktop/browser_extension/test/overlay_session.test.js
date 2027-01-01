@@ -71,15 +71,17 @@ test("A028: a username field is eligible only with an associated password field"
     "username"
   );
 
-  // Same field, but the form has no password input: not a credential form.
+  // A lone field that only says "email": not evidence of a login form.
   const lone = await loginPage();
   lone.password.remove();
+  lone.username.setAttribute("autocomplete", "email");
+  lone.page.url = "https://example.com/";
   await lone.page.focus(lone.username);
   assert.equal(lone.page.sentOfType("requestMatches").length, 0);
   assert.equal(overlayCount(lone.page), 0);
 });
 
-test("A028: disabled, read-only, hidden, and autocomplete-less fields are not eligible", async () => {
+test("A028: disabled, read-only, hidden, and unrelated fields are not eligible", async () => {
   for (const prepare of [
     ({ password }) => {
       password.disabled = true;
@@ -104,9 +106,10 @@ test("A028: disabled, read-only, hidden, and autocomplete-less fields are not el
     assert.equal(overlayCount(ctx.page), 0);
   }
 
-  // Username-shaped input without username/email autocomplete: not eligible.
+  // A text field that says it is something else is not the username.
   const ctx = await loginPage();
   ctx.username.setAttribute("autocomplete", "off");
+  ctx.username.setAttribute("name", "first_name");
   await ctx.page.focus(ctx.username);
   assert.equal(ctx.page.sentOfType("requestMatches").length, 0);
 });
@@ -266,7 +269,7 @@ test("A030: every terminal state renders its honest text", async () => {
 });
 
 test("A030: an authorization failure tears down instead of rendering a state", async () => {
-  for (const code of ["disabled", "forbidden", "invalid_request", "internal_error"]) {
+  for (const code of ["disabled", "forbidden", "invalid_request", "permission_missing"]) {
     const { page, password, handlers } = await loginPage();
     handlers.matches = (m) => errorResult("matchesResult", code, m);
     await page.focus(password);
@@ -299,7 +302,7 @@ test("A030: Generate is present, disabled, and honest in every rendered state", 
     (m) => errorResult("matchesResult", "locked", m),
   ];
   for (const matches of variants) {
-    const { page, password, handlers } = await loginPage();
+    const { page, password, handlers } = await loginPage({ signup: true });
     handlers.matches = matches;
     await page.focus(password);
     const generate = page.allElements().find((el) => el.id === "kv-generate");

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:password_manager/core/utils/public_suffix_list_data.dart';
 import 'package:password_manager/features/password_manager/data/services/browser_exact_origin.dart';
 import 'package:password_manager/features/password_manager/data/services/desktop_browser_autofill_cache.dart';
 import 'package:password_manager/features/password_manager/domain/models/vault_entry.dart';
@@ -293,6 +294,129 @@ void main() {
           origin: 'https://example.com',
         ),
         isFalse,
+      );
+    });
+  });
+
+  group('overlay www pair', () {
+    OverlayOriginMatch? match(String stored, String page) => overlayOriginMatch(
+      serviceIdentifiers: _identifiersFor(stored),
+      origin: page,
+    );
+
+    test('www.X and X fill each other over https, exact ranking apart', () {
+      for (final pair in const [
+        ('https://www.example.com', 'https://example.com'),
+        ('https://example.com', 'https://www.example.com'),
+        ('https://example.co.uk', 'https://www.example.co.uk'),
+        ('https://example.com:8443', 'https://www.example.com:8443'),
+        ('https://xn--bcher-kva.de', 'https://www.xn--bcher-kva.de'),
+        ('https://me.github.io', 'https://www.me.github.io'),
+        // Short names that are ordinary domains, not shared suffixes.
+        ('https://hp.de', 'https://www.hp.de'),
+        ('https://info.at', 'https://www.info.at'),
+      ]) {
+        expect(
+          match(pair.$1, pair.$2),
+          OverlayOriginMatch.wwwPair,
+          reason: '$pair',
+        );
+      }
+      expect(
+        match('https://www.example.com', 'https://www.example.com'),
+        OverlayOriginMatch.exact,
+      );
+    });
+
+    test('nothing else is equivalent', () {
+      for (final pair in const [
+        ('http://www.example.com', 'http://example.com'),
+        ('http://www.example.com', 'https://example.com'),
+        ('https://www.example.com', 'http://example.com'),
+        ('https://example.com', 'https://www.example.com:8443'),
+        ('https://example.com', 'https://m.example.com'),
+        ('https://example.com', 'https://login.example.com'),
+        ('https://example.com', 'https://www.www.example.com'),
+        ('https://www.example.com', 'https://www.www.example.com'),
+        ('https://example.com', 'https://wwwexample.com'),
+        ('https://example.com', 'https://www.example.com.evil.test'),
+        ('https://localhost', 'https://www.localhost'),
+        ('https://app.localhost', 'https://www.app.localhost'),
+        ('https://127.0.0.1', 'https://www.127.0.0.1'),
+        ('https://com', 'https://www.com'),
+        ('https://co.uk', 'https://www.co.uk'),
+        ('https://com.au', 'https://www.com.au'),
+        ('https://mi.it', 'https://www.mi.it'),
+        ('https://github.io', 'https://www.github.io'),
+        ('https://s3.amazonaws.com', 'https://www.s3.amazonaws.com'),
+        ('https://k12.ca.us', 'https://www.k12.ca.us'),
+        ('https://uk.com', 'https://www.uk.com'),
+        ('https://foo.ck', 'https://www.foo.ck'),
+        ('https://host.internal', 'https://www.host.internal'),
+      ]) {
+        expect(match(pair.$1, pair.$2), isNull, reason: '$pair');
+        expect(
+          match(pair.$2, pair.$1),
+          isNot(OverlayOriginMatch.wwwPair),
+          reason: '$pair reversed',
+        );
+      }
+    });
+
+    // `*.eth.limo` leaves `eth.limo` registrable while `www.eth.limo` is a
+    // public suffix of its own, possibly somebody else's.
+    test('no wildcard parent in the list pairs with its www name', () {
+      final rules = publicSuffixListData.split('\n');
+      final parents = [
+        for (final rule in rules)
+          if (rule.startsWith('*.') &&
+              !rules.contains('!www.${rule.substring(2)}'))
+            rule.substring(2),
+      ];
+      expect(parents, contains('eth.limo'));
+      for (final parent in parents) {
+        expect(
+          match('https://$parent', 'https://www.$parent'),
+          isNull,
+          reason: parent,
+        );
+        expect(
+          match('https://www.$parent', 'https://$parent'),
+          isNull,
+          reason: parent,
+        );
+      }
+    });
+
+    test('exception rules, domains and subdomains still pair', () {
+      final hosts = [
+        'example.com',
+        'app.example.com',
+        for (final rule in publicSuffixListData.split('\n'))
+          if (rule.startsWith('!') && !rule.startsWith('!www.'))
+            rule.substring(1),
+      ];
+      for (final host in hosts) {
+        expect(
+          match('https://$host', 'https://www.$host'),
+          OverlayOriginMatch.wwwPair,
+          reason: host,
+        );
+      }
+    });
+
+    test('a domain or url identifier never makes a pair', () {
+      expect(
+        overlayOriginMatch(
+          serviceIdentifiers: const [
+            DesktopBrowserAutofillServiceIdentifier(
+              type: 'domain',
+              value: 'example.com',
+            ),
+          ],
+          origin: 'https://www.example.com',
+        ),
+        isNull,
       );
     });
   });

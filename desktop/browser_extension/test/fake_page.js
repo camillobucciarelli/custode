@@ -94,6 +94,18 @@ class FakeEvent {
     this._immediatePropagationStopped = false;
   }
 
+  /** Like Chrome: nodes inside a CLOSED shadow root are hidden from outside. */
+  composedPath() {
+    const path = this._path ?? [];
+    let from = 0;
+    path.forEach((node, at) => {
+      if (node instanceof FakeShadowRoot && node.host._shadowMode === "closed") {
+        from = at + 1;
+      }
+    });
+    return path.slice(from);
+  }
+
   preventDefault() {
     if (this.cancelable) this.defaultPrevented = true;
   }
@@ -150,6 +162,7 @@ class FakeShadowRoot extends FakeEventTarget {
   constructor(host) {
     super();
     this.host = host;
+    this.nodeType = 11;
     this.childNodes = [];
     this.parentNode = null; // A shadow root is a tree boundary.
   }
@@ -294,6 +307,24 @@ class FakeElement extends FakeEventTarget {
     return found;
   }
 
+  /** Real `HTMLInputElement.labels`, for `<label for=id>` and wrapping labels. */
+  get labels() {
+    const found = [];
+    for (let node = this.parentNode; node; node = node.parentNode ?? null) {
+      if (node.tagName === "LABEL") found.push(node);
+    }
+    const walk = (node) => {
+      for (const child of node.childNodes ?? []) {
+        if (child.tagName === "LABEL" && this.id && child.getAttribute("for") === this.id) {
+          found.push(child);
+        }
+        walk(child);
+      }
+    };
+    walk(this._doc.documentElement);
+    return found;
+  }
+
   /** The real method never fires a `submit` event; it still submits. */
   submit() {
     this._doc._page.submitCount += 1;
@@ -400,6 +431,7 @@ class FakeDocument extends FakeEventTarget {
     this.documentElement.appendChild(this.body);
     this.activeElement = this.body;
     this._visibilityState = "visible";
+    this.focused = true;
     /**
      * `document.title` is SHARED DOM state: the isolated world and the page
      * write and read the very same value (Chrome shares the DOM between
@@ -414,6 +446,10 @@ class FakeDocument extends FakeEventTarget {
      * scanned.
      */
     this.title = "";
+  }
+
+  hasFocus() {
+    return this.focused;
   }
 
   createElement(tagName) {
@@ -736,6 +772,14 @@ class FakePage {
     if (prev === next) return;
     this.document.activeElement = next;
     const intoFrame = next != null && next.tagName === "IFRAME";
+    // Chrome: a focus move within ONE shadow tree retargets to equal
+    // target/relatedTarget outside it, so the event never leaves the root.
+    const rootOf = (el) => {
+      let node = el;
+      while (node && !(node instanceof FakeShadowRoot)) node = node.parentNode;
+      return node ?? null;
+    };
+    const shared = prev && next && rootOf(prev) === rootOf(next) ? rootOf(next) : null;
     if (prev && prev !== this.document.body) {
       this._propagate(
         prev,
@@ -744,7 +788,8 @@ class FakePage {
           composed: true,
           isTrusted: true,
           relatedTarget: intoFrame ? null : next,
-        })
+        }),
+        shared
       );
     }
     if (intoFrame) {
@@ -766,7 +811,8 @@ class FakePage {
           composed: true,
           isTrusted: true,
           relatedTarget: prev,
-        })
+        }),
+        shared
       );
     }
   }
@@ -776,46 +822,48 @@ class FakePage {
    * shadow root and is RETARGETED to the host for every node outside the
    * shadow tree (Chrome semantics); a non-composed event stops at the root.
    */
-  _propagate(target, event) {
-    if (event.target === null) event.target = target;
+  _propagate(target, event, stopAt = null) {
+    const original = event.target ?? target;
     if (event.type === "submit") this.submitCount += 1;
     const path = [target];
     let ancestor = target;
-    while (ancestor !== this.window) {
+    while (ancestor !== this.window && ancestor !== stopAt) {
       if (ancestor === this.document) ancestor = this.window;
-      else if (ancestor instanceof FakeShadowRoot) ancestor = ancestor.host;
-      else ancestor = ancestor.parentNode ?? null;
+      else if (ancestor instanceof FakeShadowRoot) {
+        if (!event.composed) break;
+        ancestor = ancestor.host;
+      } else ancestor = ancestor.parentNode ?? null;
       if (ancestor === null) break;
       path.push(ancestor);
     }
-    for (let at = path.length - 1; at > 0; at -= 1) {
+    event._path = path;
+    // Retargeting applies in BOTH phases: a listener outside a shadow tree
+    // reads the host as `event.target`.
+    const targetAt = [];
+    let seen = original;
+    for (const node of path) {
+      targetAt.push(seen);
+      if (node instanceof FakeShadowRoot) seen = node.host;
+    }
+    for (let at = path.length - 1; at >= 0; at -= 1) {
+      event.target = targetAt[at];
       path[at]._invoke(event, true);
       if (event._propagationStopped) return;
     }
-    target._invoke(event, true);
-    if (event._propagationStopped) return;
-    let node = target;
-    while (node) {
-      node._invoke(event, false);
+    for (let at = 0; at < path.length; at += 1) {
+      event.target = targetAt[at];
+      path[at]._invoke(event, false);
       if (!event.bubbles || event._propagationStopped) return;
-      if (node === this.window) return;
-      if (node === this.document) {
-        node = this.window;
-        continue;
-      }
-      if (node instanceof FakeShadowRoot) {
-        if (!event.composed) return;
-        event.target = node.host; // retargeting at the boundary
-        node = node.host;
-        continue;
-      }
-      node = node.parentNode ?? null;
     }
   }
 
   /** Focus an element the way a user click/tab would, then settle. */
   async focus(el) {
     el.focus();
+    // The user got there by Tab or click; a script's `focus()` sends neither.
+    el.dispatchEvent(
+      new FakeEvent("keyup", { bubbles: true, composed: true, isTrusted: true, key: "Tab" })
+    );
     await this.settle();
   }
 
