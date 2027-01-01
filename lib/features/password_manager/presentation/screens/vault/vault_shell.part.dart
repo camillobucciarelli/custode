@@ -91,6 +91,7 @@ class _VaultView extends StatefulWidget {
 class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
   bool _syncConflictSheetOpen = false;
   bool _overwriteQuestionOpen = false;
+  bool _overwriteLeft = false;
   bool _refusedSaveOpen = false;
   late final VaultShellRouter _router;
   DesktopPasskeyApprovalService? _passkeyApprovals;
@@ -521,6 +522,7 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
     _pickUpPendingActions();
     final state = context.read<VaultBloc>().state;
     _maybeShowAndroidAutofillSaveDialog(context, state);
+    _overwriteLeft = false;
     unawaited(_maybeAskToOverwrite(context, state.pendingOverwrite));
     unawaited(_maybeExplainRefusedSave());
     _askNextOtpAuth();
@@ -657,12 +659,20 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
   ///
   /// Only an answer given in the open vault counts. Closed by the lock it stays
   /// in the state, and [_dismissLock] asks again; closed in any other way it is
-  /// asked again at once, since both ways out lose a password.
+  /// asked again at once, since both ways out lose a password. Only after a
+  /// [failed] write may it be left, until the next unlock: the disk may stay
+  /// full, and the question must not hold the app.
   Future<void> _maybeAskToOverwrite(
     BuildContext context,
-    UpdateVaultEntry? edit,
-  ) async {
-    if (edit == null || _overwriteQuestionOpen || _isLocked || _leavingVault) {
+    UpdateVaultEntry? edit, {
+    bool failed = false,
+  }) async {
+    if (edit == null) _overwriteLeft = false;
+    if (edit == null ||
+        _overwriteLeft ||
+        _overwriteQuestionOpen ||
+        _isLocked ||
+        _leavingVault) {
       return;
     }
     final bloc = context.read<VaultBloc>();
@@ -674,6 +684,9 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
           context: context,
           title: 'Replace the newer password?',
           body:
+              '${failed ? 'Your edit could not be saved. Choose again to '
+                        'retry, or close this to be asked after the next '
+                        'unlock.\n\n' : ''}'
               'The password changed while you were editing, and this vault does '
               'not keep it in the history. If you replace it with yours, it '
               'is lost.',
@@ -682,6 +695,10 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
           closeWhen: _session.locked,
         );
         if (!context.mounted || _isLocked || _leavingVault) return;
+        if (decision == null && failed) {
+          _overwriteLeft = true;
+          return;
+        }
       }
     } finally {
       _overwriteQuestionOpen = false;
@@ -825,6 +842,19 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
     final username = displayText(pending.displayUsername);
     final target = pending.capture.association ?? 'this app';
     try {
+      final keepsOld =
+          isUpdate &&
+          (await bloc.androidAutofillSaveCoordinator?.keepsPrevious(
+                pending,
+                databasePath: bloc.state.databasePath,
+                keyFilePath: await bloc.getSelectedKeyFilePath(),
+              ) ??
+              false);
+      if (!context.mounted) return;
+      if (_isLocked) {
+        _promptedCaptureTokens.remove(pending.capture.token);
+        return;
+      }
       // Name the username in both cases: which account is being written is the
       // thing the user needs to check before saying yes.
       final account = username.isEmpty ? 'this account' : username;
@@ -832,11 +862,11 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
         context: context,
         title: isUpdate ? 'Update this password?' : 'Save to your vault?',
         body: isUpdate
-            // "history" is the KDBX record, not a screen in this app: there is
-            // no history UI, so promising one sends the user looking for it.
             ? 'The password for $account in "${displayText(pending.displayTitle)}" will be '
-                  'replaced. The previous one is kept in the entry\'s KDBX '
-                  'history, readable by any KeePass client.'
+                  'replaced${keepsOld ? '. The previous one is kept in the '
+                            'entry\'s KDBX history, readable by any KeePass '
+                            'client.' : ' for good. This vault does not keep '
+                            'the previous one in the entry\'s history.'}'
             : 'A new entry will be created for $account on $target.',
         cancelLabel: 'Not now',
         confirmLabel: isUpdate ? 'Update' : 'Save',
@@ -1013,7 +1043,11 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
                     );
                   }
                   unawaited(
-                    _maybeAskToOverwrite(context, state.pendingOverwrite),
+                    _maybeAskToOverwrite(
+                      context,
+                      state.pendingOverwrite,
+                      failed: state.errorMessage != null,
+                    ),
                   );
                   _maybePullAndroidAutofillCapture(context, state);
                   _maybeShowAndroidAutofillSaveDialog(context, state);

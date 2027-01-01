@@ -768,14 +768,20 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
     UpdateVaultEntry event,
     Emitter<VaultState> emit,
   ) async {
+    final question = state.pendingOverwrite;
+    final isAnswer =
+        question != null &&
+        question.entryId == event.entryId &&
+        question.openedPassword == event.openedPassword;
     _safeEmit(
       emit,
       state.copyWith(
         isSaving: _saving(emit),
         clearError: true,
-        clearPendingOverwrite: true,
+        clearPendingOverwrite: isAnswer,
       ),
     );
+    var written = false;
     try {
       final replacedNewer = await vaultKdbxService.updateEntry(
         databasePath: state.databasePath,
@@ -794,6 +800,7 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
         addedAttachmentPaths: event.attachmentPaths,
         removedAttachmentKeys: event.removedAttachmentKeys,
       );
+      written = true;
       await _reload(
         emit,
         currentGroupId: state.currentGroupId,
@@ -829,6 +836,9 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
         state.copyWith(
           isSaving: false,
           errorMessage: 'Unable to update entry.',
+          // The question again, not the answer: "Keep" carries no typed
+          // password.
+          pendingOverwrite: isAnswer && !written ? question : null,
         ),
       );
     }

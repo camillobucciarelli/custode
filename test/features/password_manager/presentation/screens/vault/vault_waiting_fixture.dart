@@ -210,6 +210,18 @@ class OneRecordKdbx extends WaitingKdbx {
 
   VaultEntry? entry;
 
+  /// Null: the check itself fails.
+  bool? keepsHistory = true;
+
+  @override
+  Future<bool> keepsReplacedPassword({
+    required String databasePath,
+    required String password,
+    String? keyFilePath,
+    required String entryId,
+    required String newPassword,
+  }) async => keepsHistory ?? (throw StateError('unreadable'));
+
   @override
   Future<VaultSnapshot> loadVault({
     required String databasePath,

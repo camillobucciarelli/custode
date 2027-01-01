@@ -417,6 +417,27 @@ void main() {
       expect(kdbx.entry!.title, 'Renamed');
     });
 
+    for (final keeps in [true, false, null]) {
+      testWidgets('the update says what happens to the old password, kept: '
+          '$keeps', (tester) async {
+        await pump(
+          tester,
+          kdbx: OneRecordKdbx(_matching)..keepsHistory = keeps,
+          capture: FakeCaptureClient()..token = 'one',
+        );
+        expect(find.text('Update this password?'), findsOneWidget);
+        expect(
+          find.textContaining('The previous one is kept in the'),
+          keeps ?? false ? findsOneWidget : findsNothing,
+        );
+        expect(
+          find.textContaining('will be replaced for good'),
+          keeps ?? false ? findsNothing : findsOneWidget,
+        );
+        await tap(tester, 'Update');
+      });
+    }
+
     testWidgets('an update whose record is gone says so and waits as a new '
         'login', (tester) async {
       final kdbx = OneRecordKdbx(_matching);

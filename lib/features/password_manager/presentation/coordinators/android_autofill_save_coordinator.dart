@@ -300,6 +300,30 @@ class AndroidAutofillSaveCoordinator {
     );
   }
 
+  /// Whether the vault would still have the old password after [confirm], for
+  /// the question to say so. False when it cannot tell: never a promise.
+  Future<bool> keepsPrevious(
+    AndroidAutofillPendingSave pending, {
+    required String databasePath,
+    String? keyFilePath,
+  }) async {
+    final capture = _liveCapture(pending.capture.token);
+    final existing = pending.existingEntry;
+    if (capture == null || existing == null) return false;
+    try {
+      return await vaultKdbxService.keepsReplacedPassword(
+        databasePath: databasePath,
+        password: sessionSecretHolder.read(),
+        keyFilePath: keyFilePath,
+        entryId: existing.id,
+        newPassword: capture.password,
+      );
+    } catch (e, st) {
+      logWarning('Android autofill history check failed.', e, st);
+      return false;
+    }
+  }
+
   /// Writes the confirmed capture and resolves its token.
   Future<AndroidAutofillSaveResult> confirm({
     required AndroidAutofillPendingSave pending,

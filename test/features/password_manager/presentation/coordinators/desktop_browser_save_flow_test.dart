@@ -266,6 +266,36 @@ void main() {
       });
     }
 
+    for (final (name, items, bytes, keeps) in [
+      ('the defaults', null, null, true),
+      ('no limits', -1, -1, true),
+      ('one revision', 1, null, true),
+      ('no revisions', 0, null, false),
+      ('no bytes', null, 0, false),
+      ('too few bytes for one revision', 20, 10, false),
+    ]) {
+      test('with $name, whether a replaced password is kept is known before, '
+          'and asking writes nothing', () async {
+        await setLimits(items: items, bytes: bytes);
+        final before = await File(databasePath).readAsBytes();
+        expect(
+          await vault.keepsReplacedPassword(
+            databasePath: databasePath,
+            password: _master,
+            entryId: entryId,
+            newPassword: 'typed',
+          ),
+          keeps,
+        );
+        expect(await File(databasePath).readAsBytes(), before);
+        expect((await entries()).single.password, ' old ');
+
+        // The same answer as the write itself.
+        await saveEditor('typed');
+        expect((await history()).contains(' old '), keeps);
+      });
+    }
+
     for (final items in [1, -1]) {
       test('a history limit of $items still holds the update', () async {
         await setLimits(items: items);

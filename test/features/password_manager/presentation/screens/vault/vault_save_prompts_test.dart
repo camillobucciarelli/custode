@@ -136,6 +136,55 @@ void main() {
     });
   }
 
+  for (final replace in [true, false]) {
+    testWidgets('a write that fails asks again with the typed password, and '
+        'may be left until the unlock, replace: $replace', (tester) async {
+      final bloc = await pump(tester);
+      bloc.add(_edit);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('could not be saved'), findsNothing);
+
+      kdbx.updateFailure = StateError('disk full');
+      await tester.tap(find.text(replace ? 'Replace' : 'Keep the newer one'));
+      await tester.pumpAndSettle();
+      expect(kdbx.calls, hasLength(2));
+      expect(find.text(_question), findsOneWidget);
+      expect(find.textContaining('could not be saved'), findsOneWidget);
+      expect(bloc.state.pendingOverwrite?.password, 'Typed-Pass-4w!z');
+
+      // No loop: the app is free again, and nothing was given up.
+      await tester.tapAt(const Offset(4, 4));
+      await tester.pumpAndSettle();
+      expect(find.text(_question), findsNothing);
+      kdbx.updateFailure = null;
+      bloc.add(
+        const UpdateVaultEntry(
+          entryId: 'entry-github',
+          title: 'Other',
+          username: 'me',
+          password: 'x',
+          openedPassword: 'x',
+          url: '',
+          notes: '',
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text(_question), findsNothing);
+      expect(bloc.state.pendingOverwrite?.password, 'Typed-Pass-4w!z');
+
+      await lock(tester);
+      await unlock(tester);
+      expect(find.text(_question), findsOneWidget);
+      await tester.tap(find.text('Replace'));
+      await tester.pumpAndSettle();
+      expect(kdbx.calls, hasLength(4));
+      expect(kdbx.lastEntryPassword, 'Typed-Pass-4w!z');
+      expect(bloc.state.pendingOverwrite, isNull);
+      expect(find.text(_question), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+    });
+  }
+
   testWidgets('locked before asking: not asked until the unlock', (
     tester,
   ) async {

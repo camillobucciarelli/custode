@@ -589,16 +589,47 @@ class VaultKdbxService implements PasskeyAdoptionVaultPort {
       final replacesNewer = isNewer && isTyped && entryPassword != current;
       // Asked of the result, not of the limits: count, size and the dates of
       // the revisions all decide what the history drops.
-      if (replacesNewer &&
-          !entry.history.any(
-            (revision) =>
-                revision.getString(KdbxKeyCommon.PASSWORD)?.getText() ==
-                current,
-          )) {
+      if (replacesNewer && !_historyHolds(entry, current)) {
         throw NewerPasswordLost(current);
       }
       await _save(databasePath, file);
       return replacesNewer;
+    });
+  }
+
+  static bool _historyHolds(KdbxEntry entry, String password) =>
+      entry.history.any(
+        (revision) =>
+            revision.getString(KdbxKeyCommon.PASSWORD)?.getText() == password,
+      );
+
+  /// Whether the entry's history would still hold its password once
+  /// [newPassword] replaces it. Tried on a copy that is never saved, because
+  /// count, size and dates all decide what the history drops.
+  Future<bool> keepsReplacedPassword({
+    required String databasePath,
+    required String password,
+    String? keyFilePath,
+    required String entryId,
+    required String newPassword,
+  }) {
+    return _mutex.withDatabaseLock([databasePath], () async {
+      // Checked out of the cache, so nothing else ever sees the try.
+      final file = await _openFile(
+        databasePath: databasePath,
+        password: password,
+        keyFilePath: keyFilePath,
+      );
+      final entry = _findEntryById(
+        file.body.rootGroup.getAllEntries(),
+        entryId,
+      );
+      final current = entry.getString(KdbxKeyCommon.PASSWORD)?.getText() ?? '';
+      entry.setString(
+        KdbxKeyCommon.PASSWORD,
+        ProtectedValue.fromString(newPassword),
+      );
+      return current == newPassword || _historyHolds(entry, current);
     });
   }
 
