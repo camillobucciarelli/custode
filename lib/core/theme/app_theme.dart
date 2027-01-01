@@ -421,6 +421,13 @@ class AppTheme {
       yield LicenseEntryWithLineBreaks(const [
         'Lucide Icons',
       ], await rootBundle.loadString('assets/icons/lucide/LICENSE'));
+      yield const LicenseEntryWithLineBreaks(
+        ['Public Suffix List'],
+        'This Source Code Form is subject to the terms of the Mozilla Public '
+        'License, v. 2.0. If a copy of the MPL was not distributed with this '
+        'file, You can obtain one at https://mozilla.org/MPL/2.0/.\n\n'
+        'Source: https://publicsuffix.org/list/public_suffix_list.dat',
+      );
     });
   }
 

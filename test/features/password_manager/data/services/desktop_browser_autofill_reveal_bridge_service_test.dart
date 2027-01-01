@@ -678,38 +678,53 @@ void main() {
       },
     );
 
-    test('a www. entry does not authorize the bare host, end to end', () async {
-      final bridge = await _startOverlayBridge(
-        entries: [
-          _entry(
-            id: 'entry-1',
-            username: 'alice',
-            password: 'test-only-secret',
-            url: 'https://www.example.com/login',
+    test(
+      'a www. entry also authorizes the bare host, end to end, no other',
+      () async {
+        final bridge = await _startOverlayBridge(
+          entries: [
+            _entry(
+              id: 'entry-1',
+              username: 'alice',
+              password: 'test-only-secret',
+              url: 'https://www.example.com/login',
+            ),
+          ],
+        );
+
+        final onOwnOrigin = await _postBridge(
+          descriptor: bridge.descriptor,
+          path: '/overlay-reveal',
+          body: _overlayBody(
+            bridge.descriptor,
+            origin: 'https://www.example.com',
           ),
-        ],
-      );
+        );
+        expect(onOwnOrigin.statusCode, HttpStatus.ok);
 
-      final onOwnOrigin = await _postBridge(
-        descriptor: bridge.descriptor,
-        path: '/overlay-reveal',
-        body: _overlayBody(
-          bridge.descriptor,
-          origin: 'https://www.example.com',
-        ),
-      );
-      expect(onOwnOrigin.statusCode, HttpStatus.ok);
+        final onBareHost = await _postBridge(
+          descriptor: bridge.descriptor,
+          path: '/overlay-reveal',
+          body: _overlayBody(bridge.descriptor, origin: 'https://example.com'),
+        );
+        expect(onBareHost.statusCode, HttpStatus.ok);
 
-      // `_cleanHost` collapses these two names for possible-match ranking. That
-      // collapse must never reach the overlay authorization path.
-      final onBareHost = await _postBridge(
-        descriptor: bridge.descriptor,
-        path: '/overlay-reveal',
-        body: _overlayBody(bridge.descriptor, origin: 'https://example.com'),
-      );
-      expect(onBareHost.statusCode, HttpStatus.forbidden);
-      expect(jsonEncode(onBareHost.json), isNot(contains('test-only-secret')));
-    });
+        // `_cleanHost` also collapses `m.`; that must never reach this path.
+        final onMobileHost = await _postBridge(
+          descriptor: bridge.descriptor,
+          path: '/overlay-reveal',
+          body: _overlayBody(
+            bridge.descriptor,
+            origin: 'https://m.example.com',
+          ),
+        );
+        expect(onMobileHost.statusCode, HttpStatus.forbidden);
+        expect(
+          jsonEncode(onMobileHost.json),
+          isNot(contains('test-only-secret')),
+        );
+      },
+    );
 
     test('an unknown entry and an unauthorized origin look alike', () async {
       final bridge = await _startOverlayBridge();
@@ -722,10 +737,7 @@ void main() {
       final unauthorized = await _postBridge(
         descriptor: bridge.descriptor,
         path: '/overlay-reveal',
-        body: _overlayBody(
-          bridge.descriptor,
-          origin: 'https://www.example.com',
-        ),
+        body: _overlayBody(bridge.descriptor, origin: 'https://m.example.com'),
       );
 
       expect(unknown.statusCode, unauthorized.statusCode);

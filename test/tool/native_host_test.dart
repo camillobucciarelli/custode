@@ -1032,6 +1032,45 @@ void main() {
       expect(encoded, isNot(contains('elsewhere')));
     });
 
+    test('a www pair is fillable and ranks below the exact origin', () async {
+      final store = await _overlayStore(
+        databaseId: 'db-a',
+        cacheGeneration: 'cache-a',
+        entries: [
+          // Sorts first by id and title: only the ranking can put it last.
+          _overlayEntry(id: 'a-www', exactOrigin: 'https://www.example.com'),
+          _overlayEntry(id: 'z-exact'),
+        ],
+      );
+      final bridge = await _FakeOverlayBridge.start();
+      addTearDown(bridge.close);
+      await store.writeBridgeDescriptor(
+        bridge.descriptor(
+          databaseId: 'db-a',
+          cacheGeneration: 'cache-a',
+          bridgeGeneration: 'bridge-a',
+        ),
+      );
+
+      final response = await handleNativeHostRequest({
+        'version': nativeProtocolVersion,
+        'id': 'overlay-query-www',
+        'type': 'overlayQueryCredentials',
+        'payload': {
+          'url': 'https://example.com/',
+          'matchPolicy': overlayMatchPolicy,
+          'limit': 10,
+        },
+      }, store: store);
+
+      final items =
+          ((response['data']! as Map<String, Object?>)['items']!
+                  as List<Object?>)
+              .cast<Map<String, Object?>>();
+      expect(items.map((i) => i['entryId']), ['z-exact', 'a-www']);
+      expect(items.every((i) => i['fillEligible'] == true), isTrue);
+    });
+
     test('rejects a request that does not declare the strict policy', () async {
       final store = await _overlayStore(
         databaseId: 'db-a',
@@ -1210,6 +1249,14 @@ void main() {
       expect(response['ok'], isTrue);
     });
 
+    test('the www. form of a stored https host reveals', () async {
+      final response = await _overlayReveal(
+        store: store,
+        origin: 'https://www.example.com',
+      );
+      expect(response['ok'], isTrue);
+    });
+
     test('a domain-only entry can never reveal', () async {
       await publish(entries: [_overlayEntry(withExactOrigin: false)]);
 
@@ -1228,7 +1275,6 @@ void main() {
       'scheme': 'http://example.com',
       'non-default port': 'https://example.com:8443',
       'phishing suffix': 'https://example.com.evil.test',
-      'www label': 'https://www.example.com',
       'm label': 'https://m.example.com',
       'mobile label': 'https://mobile.example.com',
     }.entries) {
