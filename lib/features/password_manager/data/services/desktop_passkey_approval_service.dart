@@ -50,6 +50,12 @@ class DesktopPasskeyApprovalService {
   /// unlock within [promptBudget].
   bool locked = false;
 
+  /// The shell's live answer, by the clock: after a sleep an answer can arrive
+  /// before the timer that sets [locked].
+  bool Function()? lockCheck;
+
+  bool get _refusesYes => (lockCheck?.call() ?? false) || locked;
+
   /// True from the moment a prompt's budget expires until the widget that was
   /// showing it reports back.
   ///
@@ -160,7 +166,7 @@ class DesktopPasskeyApprovalService {
     _creationCompleter = null;
     _pendingCreation.value = null;
     if (completer != null && !completer.isCompleted) {
-      completer.complete(locked ? null : decision);
+      completer.complete(_refusesYes ? null : decision);
     }
   }
 
@@ -176,7 +182,7 @@ class DesktopPasskeyApprovalService {
     _completer = null;
     _pending.value = null;
     if (completer != null && !completer.isCompleted) {
-      completer.complete(locked ? null : account);
+      completer.complete(_refusesYes ? null : account);
     }
   }
 

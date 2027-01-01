@@ -295,6 +295,10 @@ void main() {
       ]) {
         tester.binding.handleAppLifecycleStateChanged(state);
         await tester.pump();
+        // The resume reads the same clock, an hour later.
+        if (state == AppLifecycleState.paused) {
+          debugLockOverlayNowOverride = DateTime.now;
+        }
       }
       await tester.pumpAndSettle();
       expect(

@@ -134,6 +134,8 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
   // A set: the listener can see one failure twice before it is cleared.
   final Set<String> _heldErrors = {};
   Timer? _inactivityTimer;
+  // By the wall clock: a Timer does not run while the system sleeps.
+  DateTime? _inactivityDeadline;
   // macOS: closing the window only hides it, so the full lock cannot wait for
   // a resume that may never come.
   Timer? _hiddenLockTimer;
@@ -172,7 +174,15 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
     super.initState();
     _cover = AppCover.of(context);
     if (di.sl.isRegistered<DesktopPasskeyApprovalService>()) {
-      _passkeyApprovals = di.sl<DesktopPasskeyApprovalService>();
+      _passkeyApprovals = di.sl<DesktopPasskeyApprovalService>()
+        ..lockCheck = _lockedNow;
+    }
+    // Never taken back: a shell that is gone answers "locked", and the next
+    // one replaces these.
+    if (di.sl.isRegistered<DesktopBrowserAutofillRevealBridgeService>()) {
+      di.sl<DesktopBrowserAutofillRevealBridgeService>()
+        ..isLocked = _lockedNow
+        ..onCredentialFilled = _resetInactivityTimer;
     }
     _isLocked = widget.debugInitiallyLocked;
     _isBackground = widget.debugInitiallyBackground;
@@ -412,14 +422,58 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
     _resetInactivityTimer();
   }
 
+  /// A desktop window keeps counting while another app has the focus: the
+  /// vault is still open to the browser.
+  static bool get _isDesktop =>
+      !kIsWeb &&
+      (defaultTargetPlatform == TargetPlatform.macOS ||
+          defaultTargetPlatform == TargetPlatform.windows ||
+          defaultTargetPlatform == TargetPlatform.linux);
+
+  /// Starts the countdown again: the user has just used the vault.
   void _resetInactivityTimer() {
-    _inactivityTimer?.cancel();
+    // A fill can reach a shell that is gone.
+    if (!mounted) return;
+    // Past the deadline it is too late for that.
+    _lockIfOverdue();
+    if (_isLocked || _leavingVault || (_isBackground && !_isDesktop)) return;
+    _stopInactivityTimer();
     final seconds = _inactivityTimeoutSeconds;
-    if (seconds == null || _isLocked || _isBackground) return;
-    _inactivityTimer = Timer(
+    if (seconds == null) return;
+    _inactivityDeadline = debugLockOverlayNowOverride().add(
       Duration(seconds: seconds),
-      _triggerInactivityLock,
     );
+    // Ticks, so that a wake from sleep is noticed within a second.
+    _inactivityTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (timer.tick >= seconds) {
+        _triggerInactivityLock();
+      } else {
+        _lockIfOverdue();
+      }
+    });
+  }
+
+  void _stopInactivityTimer() {
+    _inactivityTimer?.cancel();
+    _inactivityDeadline = null;
+  }
+
+  /// Applies a lock whose timer is late, by the wall clock.
+  void _lockIfOverdue() {
+    final now = debugLockOverlayNowOverride();
+    if (_hiddenLockTimer != null &&
+        now.difference(_backgroundedAt!) >= _backgroundLockCeiling) {
+      _lockFromMenuBar();
+    } else if (_inactivityDeadline case final deadline?
+        when !now.isBefore(deadline)) {
+      _triggerInactivityLock();
+    }
+  }
+
+  bool _lockedNow() {
+    if (!mounted) return true;
+    _lockIfOverdue();
+    return _isLocked || _leavingVault;
   }
 
   /// Lock now and send the user to the unlock screen, replacing *this*
@@ -463,6 +517,8 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
     // been replaced: a second request must not navigate again.
     if (_leavingVault) return false;
     _leavingVault = true;
+    // A lock of the shell that is leaving would cover what replaces it.
+    _stopInactivityTimer();
     // First, so nothing can publish AutoFill credentials after the clear.
     if (mounted) context.read<VaultBloc>().endSession();
     // This shell stays subscribed until a frame disposes it: links arriving
@@ -533,7 +589,8 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
   }
 
   void _triggerInactivityLock() {
-    if (!mounted || _isLocked) return;
+    if (!mounted || _isLocked || _leavingVault) return;
+    _stopInactivityTimer();
     setState(() {
       _isLocked = true;
       _lockedAt = debugLockOverlayNowOverride();
@@ -570,12 +627,12 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
     switch (state) {
       case AppLifecycleState.inactive:
         _backgroundedAt ??= debugLockOverlayNowOverride();
-        _inactivityTimer?.cancel();
+        if (!_isDesktop) _stopInactivityTimer();
         break;
       case AppLifecycleState.paused:
       case AppLifecycleState.hidden:
         _backgroundedAt ??= debugLockOverlayNowOverride();
-        _inactivityTimer?.cancel();
+        if (!_isDesktop) _stopInactivityTimer();
         if (!_isLocked && mounted) {
           setState(() => _isBackground = true);
           _syncCover();
@@ -584,7 +641,7 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
           // `??=`: hidden -> paused must not restart the countdown.
           _hiddenLockTimer ??= Timer(
             _backgroundLockCeiling -
-                DateTime.now().difference(_backgroundedAt!),
+                debugLockOverlayNowOverride().difference(_backgroundedAt!),
             _lockFromMenuBar,
           );
         }
@@ -613,6 +670,7 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
   }
 
   void _onAppResumed() {
+    final wasHidden = _hiddenLockTimer != null;
     _hiddenLockTimer?.cancel();
     _hiddenLockTimer = null;
     // Already leaving the vault: keep the privacy cover up.
@@ -622,7 +680,7 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
     _backgroundedAt = null;
 
     final elapsed = backgroundedAt != null
-        ? DateTime.now().difference(backgroundedAt)
+        ? debugLockOverlayNowOverride().difference(backgroundedAt)
         : Duration.zero;
     // 2026-08-31: the FOREGROUND inactivity timer runs only when configured
     // (the old fixed 30 s background rule locked vaults whose setting says
@@ -630,22 +688,31 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
     // conservative ceiling (PR #180 review): a password manager left in the
     // background must not stay unlocked forever, so `Never` governs the
     // foreground timer while a long backstop covers the background.
-    final shouldLock = elapsed >= _backgroundLockCeiling;
+    // A running desktop countdown already says when, fills included; only a
+    // window a Mac had hidden keeps counting from when it left.
+    final countingDown =
+        _isDesktop && !wasHidden && _inactivityDeadline != null;
+    final shouldLock = !countingDown && elapsed >= _backgroundLockCeiling;
 
     setState(() {
       _isBackground = false;
       if (shouldLock) {
+        _stopInactivityTimer();
         _isLocked = true;
-        _lockedAt = debugLockOverlayNowOverride();
+        _lockedAt ??= debugLockOverlayNowOverride();
       }
     });
     _syncCover();
 
     if (!shouldLock) {
-      _resetInactivityTimer();
+      // Desktop kept counting, and coming back to the window is not activity.
+      _isDesktop ? _lockIfOverdue() : _resetInactivityTimer();
       // Passkeys-all-platforms FR-8: an autofill surface may have queued a
       // passkey while the app was away.
-      context.read<VaultBloc>().add(const AdoptPendingPasskeys());
+      // Unless that just locked: the unlock asks then.
+      if (!_isLocked) {
+        context.read<VaultBloc>().add(const AdoptPendingPasskeys());
+      }
     }
     _pickUpPendingActions();
   }
