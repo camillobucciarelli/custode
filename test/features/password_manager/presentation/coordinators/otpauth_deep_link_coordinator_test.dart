@@ -96,9 +96,11 @@ void main() {
         return urls;
       });
     });
-    tearDown(
-      () => messenger.setMockMethodCallHandler(const MethodChannel(name), null),
-    );
+    tearDown(() {
+      messenger.setMockMethodCallHandler(const MethodChannel(name), null);
+      // The coordinator of this test must not answer the next one's link.
+      const MethodChannel(name).setMethodCallHandler(null);
+    });
 
     test('a cold-start link is delivered once', () async {
       queue.add(url);
