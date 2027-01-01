@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
+
 import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -26,7 +28,10 @@ import '../../domain/errors/database_access_failure.dart';
 import '../../domain/models/vault_encryption.dart';
 import '../coordinators/android_autofill_save_coordinator.dart';
 import '../coordinators/database_session_coordinator.dart';
+import '../coordinators/apple_autofill_v2_coordinator.dart';
+import '../coordinators/otpauth_deep_link_coordinator.dart';
 import '../coordinators/pending_passkey_adoption_coordinator.dart';
+import '../utils/waiting_counts.dart';
 import '../utils/sync_provider_presentation.dart';
 import '../widgets/database/biometric_offer_sheet.dart';
 import '../widgets/database/source_chip.dart';
@@ -79,8 +84,13 @@ class _DatabaseUnlockViewState extends State<_DatabaseUnlockView> {
   /// Null where autofill save capture is not wired in (same optional
   /// integration `VaultBloc` already takes).
   AndroidAutofillSaveCoordinator? _autofillSaveCoordinator;
-  bool _hasPendingCapture = false;
   bool _unlocked = false;
+
+  /// Autofill site links waiting, read from their metadata file.
+  int _waitingLinks = 0;
+
+  /// One-time code links held in memory; they can arrive while locked.
+  ValueListenable<List<OtpAuthPayload>>? _waitingCodes;
 
   /// Passkeys-all-platforms FR-9: records waiting in the native queue, shown
   /// before unlock. Needs no session. Stays 0 where the coordinator is not
@@ -99,6 +109,10 @@ class _DatabaseUnlockViewState extends State<_DatabaseUnlockView> {
       _autofillSaveCoordinator = di.sl<AndroidAutofillSaveCoordinator>();
     }
     unawaited(_checkPendingCapture());
+    unawaited(_loadWaitingLinks());
+    if (di.sl.isRegistered<OtpAuthDeepLinkCoordinator>()) {
+      _waitingCodes = di.sl<OtpAuthDeepLinkCoordinator>().waiting;
+    }
   }
 
   Future<void> _loadWaitingPasskeys(
@@ -106,6 +120,17 @@ class _DatabaseUnlockViewState extends State<_DatabaseUnlockView> {
   ) async {
     final count = await coordinator.waitingCount();
     if (mounted && count > 0) setState(() => _waitingPasskeys = count);
+  }
+
+  Future<void> _loadWaitingLinks() async {
+    if (!di.sl.isRegistered<AppleAutofillV2CoordinatorContract>()) return;
+    final databasePath = context.read<DatabaseUnlockBloc>().state.databasePath;
+    final links = await di
+        .sl<AppleAutofillV2CoordinatorContract>()
+        .readPendingAssociations(databasePath: databasePath);
+    if (mounted && links.isNotEmpty) {
+      setState(() => _waitingLinks = links.length);
+    }
   }
 
   Future<void> _checkPendingCapture() async {
@@ -127,7 +152,7 @@ class _DatabaseUnlockViewState extends State<_DatabaseUnlockView> {
       unawaited(coordinator.abandonPendingCapture());
       return;
     }
-    setState(() => _hasPendingCapture = true);
+    setState(() {});
   }
 
   @override
@@ -135,7 +160,8 @@ class _DatabaseUnlockViewState extends State<_DatabaseUnlockView> {
     // Leaving the unlock screen without unlocking discards the capture now,
     // instead of leaving the submitted password in the autofill service's
     // memory until it expires.
-    if (_hasPendingCapture && !_unlocked) {
+    if (!_unlocked &&
+        (_autofillSaveCoordinator?.waitingCaptureCount ?? 0) > 0) {
       unawaited(_autofillSaveCoordinator?.abandonPendingCapture());
     }
     _passwordCtrl.dispose();
@@ -234,20 +260,29 @@ class _DatabaseUnlockViewState extends State<_DatabaseUnlockView> {
             },
             child: Column(
               children: [
-                if (_hasPendingCapture &&
-                    state.phase != UnlockPhase.unlocked &&
-                    state.phase != UnlockPhase.decrypting)
-                  const _PendingCaptureNotice(),
-                if (_waitingPasskeys > 0 &&
-                    state.phase != UnlockPhase.unlocked &&
-                    state.phase != UnlockPhase.decrypting)
-                  _WaitingPasskeysNotice(count: _waitingPasskeys),
+                if (!busy) _waitingNotice(),
                 Expanded(child: _phaseView(context, state)),
               ],
             ),
           );
         },
       ),
+    );
+  }
+
+  Widget _waitingNotice() {
+    // Claimed here, or left unanswered by an earlier session.
+    final captures = _autofillSaveCoordinator?.waitingCaptureCount ?? 0;
+    return ValueListenableBuilder(
+      valueListenable:
+          _waitingCodes ?? const AlwaysStoppedAnimation(<OtpAuthPayload>[]),
+      builder: (context, codes, _) {
+        final count =
+            _waitingPasskeys + _waitingLinks + codes.length + captures;
+        return count == 0
+            ? const SizedBox.shrink()
+            : _WaitingNotice(count: count, passwordsDiscardedOnLeave: captures);
+      },
     );
   }
 

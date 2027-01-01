@@ -48,6 +48,16 @@ import 'vault_state.dart';
 /// they duplicate something.
 const kDuplicateTitleSuffix = ' copy';
 
+/// Shown on a waiting item, and as a message, when its answer could not be
+/// written.
+const kPendingSaveFailed = "Couldn't save. Nothing was changed.";
+const kAnswerRefusedWhileSaving =
+    'Another change is being saved. Try again in a moment.';
+const _kCaptureDiscarded = 'Not saved. The credential was discarded.';
+const _kCaptureEntryGone =
+    'That record is no longer in your vault. Nothing was changed: the login '
+    'is still waiting, to save as a new one.';
+
 String _authorizationRequiredMessage(String providerId) =>
     _providerErrorMessage(
       providerId,
@@ -161,7 +171,11 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
     on<CheckAndroidAutofillCapture>(_onCheckAndroidAutofillCapture);
     on<ConfirmAndroidAutofillCapture>(_onConfirmAndroidAutofillCapture);
     on<DeclineAndroidAutofillCapture>(_onDeclineAndroidAutofillCapture);
-    on<CancelAndroidAutofillCapture>(_onCancelAndroidAutofillCapture);
+    on<DropAndroidAutofillCapture>(_onDropAndroidAutofillCapture);
+    _droppedCaptures = androidAutofillSaveCoordinator?.dropped.listen((token) {
+      if (!isClosed) add(DropAndroidAutofillCapture(token));
+    });
+    on<ReportPendingSaveFailed>((event, emit) => _markFailed(emit, event.id));
     on<LoadEntryHistory>(_onLoadEntryHistory);
     on<ClearEntryHistory>(_onClearEntryHistory);
     on<RestoreEntryRevision>(_onRestoreEntryRevision);
@@ -172,7 +186,6 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
     on<ResolvePasskeyClash>(_onResolvePasskeyClash);
     on<MovePendingPasskeyToThisVault>(_onMovePendingPasskey);
     on<DiscardPendingPasskey>(_onDiscardPendingPasskey);
-    on<DeferPasskeyAdoptionPrompt>(_onDeferPasskeyAdoptionPrompt);
     on<LoadDuplicates>(_onLoadDuplicates);
     on<DeleteDuplicateEntry>(_onDeleteDuplicateEntry);
     on<MergeDuplicateEntries>(_onMergeDuplicateEntries);
@@ -230,10 +243,8 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
   /// adopt): every adoption event is then a no-op.
   final PendingPasskeyAdoptionCoordinator? pendingPasskeyAdoptionCoordinator;
 
-  // In-memory, per bloc (one unlocked session): records the user chose to
-  // decide later, hidden from automatic runs; and records whose queue copy
+  // In-memory, per bloc (one unlocked session): records whose queue copy
   // could not be removed, reported once.
-  final Set<String> _deferredPasskeyIds = {};
   final Set<String> _reportedPasskeyResolveFailures = {};
 
   /// Maps the open database path to its registry id, the only identity the
@@ -261,6 +272,11 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
   // Cached copy of the session secret: it survives a holder clear and is
   // only safe because lock/switch dispose this bloc (spec-011 tester note).
   String _password = '';
+  StreamSubscription<String>? _droppedCaptures;
+
+  /// A listed capture went away unanswered: an answer still on screen is told.
+  /// Captures that expired while their prompt or card was up.
+  final Set<String> _droppedCaptureTokens = {};
   String? _keyFilePath;
   String? _lastRegularGroupId;
   Timer? _autoSyncDebounce;
@@ -270,6 +286,26 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
 
   bool _sessionEnded = false;
   int _runningHandlers = 0;
+
+  /// The handlers with a write under way. [_safeEmit] keeps `isSaving` true
+  /// until the last of them clears it: nobody ends another one's write.
+  final Set<Emitter<VaultState>> _savers = {};
+
+  bool _saving(Emitter<VaultState> emit) {
+    _savers.add(emit);
+    return true;
+  }
+
+  /// An answer given while another write runs is not taken: says so, and the
+  /// item keeps waiting.
+  bool _refusedWhileSaving(Emitter<VaultState> emit) {
+    if (!state.isSaving) return false;
+    _safeEmit(emit, state.copyWith(infoMessage: kAnswerRefusedWhileSaving));
+    return true;
+  }
+
+  /// A capture check asked for during a write, to repeat when it ends.
+  bool _captureCheckDeferred = false;
 
   /// Lock or close: no event is handled and nothing is published from here on.
   ///
@@ -307,6 +343,10 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
         await handler(event, emit);
       } finally {
         _runningHandlers--;
+        // An uncaught error: nothing else would end its write.
+        if (_savers.remove(emit)) {
+          _safeEmit(emit, state.copyWith(isSaving: false));
+        }
         _dropSessionIfIdle();
       }
     }, transformer: transformer);
@@ -669,10 +709,12 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
   ) async {
     final currentGroupId = state.currentGroupId;
     if (currentGroupId == null) {
+      event.onResult?.call(false);
       return;
     }
 
-    _safeEmit(emit, state.copyWith(isSaving: true, clearError: true));
+    _safeEmit(emit, state.copyWith(isSaving: _saving(emit), clearError: true));
+    var written = false;
     try {
       final createdEntryId = await vaultKdbxService.createEntry(
         databasePath: state.databasePath,
@@ -686,6 +728,8 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
         notes: event.notes,
         customFields: event.customFields,
       );
+      written = true;
+      event.onResult?.call(true);
       for (final attachmentPath in event.attachmentPaths) {
         await vaultKdbxService.addAttachment(
           databasePath: state.databasePath,
@@ -703,6 +747,7 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
       _scheduleAutoSync();
     } catch (e, st) {
       logError('Failed creating vault entry.', e, st);
+      if (!written) event.onResult?.call(false);
       _safeEmit(
         emit,
         state.copyWith(
@@ -717,7 +762,7 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
     UpdateVaultEntry event,
     Emitter<VaultState> emit,
   ) async {
-    _safeEmit(emit, state.copyWith(isSaving: true, clearError: true));
+    _safeEmit(emit, state.copyWith(isSaving: _saving(emit), clearError: true));
     try {
       await vaultKdbxService.updateEntry(
         databasePath: state.databasePath,
@@ -762,7 +807,7 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
     DuplicateVaultEntry event,
     Emitter<VaultState> emit,
   ) async {
-    _safeEmit(emit, state.copyWith(isSaving: true, clearError: true));
+    _safeEmit(emit, state.copyWith(isSaving: _saving(emit), clearError: true));
     try {
       await vaultKdbxService.duplicateEntry(
         databasePath: state.databasePath,
@@ -793,7 +838,7 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
     DeleteVaultEntry event,
     Emitter<VaultState> emit,
   ) async {
-    _safeEmit(emit, state.copyWith(isSaving: true, clearError: true));
+    _safeEmit(emit, state.copyWith(isSaving: _saving(emit), clearError: true));
     try {
       await vaultKdbxService.deleteEntry(
         databasePath: state.databasePath,
@@ -824,7 +869,7 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
     MoveVaultEntry event,
     Emitter<VaultState> emit,
   ) async {
-    _safeEmit(emit, state.copyWith(isSaving: true, clearError: true));
+    _safeEmit(emit, state.copyWith(isSaving: _saving(emit), clearError: true));
     try {
       await vaultKdbxService.moveEntry(
         databasePath: state.databasePath,
@@ -857,7 +902,7 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
       return;
     }
 
-    _safeEmit(emit, state.copyWith(isSaving: true, clearError: true));
+    _safeEmit(emit, state.copyWith(isSaving: _saving(emit), clearError: true));
     try {
       await vaultKdbxService.createGroup(
         databasePath: state.databasePath,
@@ -888,7 +933,7 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
     RenameVaultGroup event,
     Emitter<VaultState> emit,
   ) async {
-    _safeEmit(emit, state.copyWith(isSaving: true, clearError: true));
+    _safeEmit(emit, state.copyWith(isSaving: _saving(emit), clearError: true));
     try {
       await vaultKdbxService.renameGroup(
         databasePath: state.databasePath,
@@ -919,7 +964,7 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
     DeleteVaultGroup event,
     Emitter<VaultState> emit,
   ) async {
-    _safeEmit(emit, state.copyWith(isSaving: true, clearError: true));
+    _safeEmit(emit, state.copyWith(isSaving: _saving(emit), clearError: true));
     try {
       final deletedGroup = state.groups
           .where((group) => group.id == event.groupId)
@@ -977,7 +1022,7 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
     MoveVaultGroup event,
     Emitter<VaultState> emit,
   ) async {
-    _safeEmit(emit, state.copyWith(isSaving: true, clearError: true));
+    _safeEmit(emit, state.copyWith(isSaving: _saving(emit), clearError: true));
     try {
       await vaultKdbxService.moveGroup(
         databasePath: state.databasePath,
@@ -1006,7 +1051,7 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
     RestoreVaultEntry event,
     Emitter<VaultState> emit,
   ) async {
-    _safeEmit(emit, state.copyWith(isSaving: true, clearError: true));
+    _safeEmit(emit, state.copyWith(isSaving: _saving(emit), clearError: true));
     try {
       await vaultKdbxService.restoreEntryFromRecycleBin(
         databasePath: state.databasePath,
@@ -1037,7 +1082,7 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
     RestoreVaultGroup event,
     Emitter<VaultState> emit,
   ) async {
-    _safeEmit(emit, state.copyWith(isSaving: true, clearError: true));
+    _safeEmit(emit, state.copyWith(isSaving: _saving(emit), clearError: true));
     try {
       await vaultKdbxService.restoreGroupFromRecycleBin(
         databasePath: state.databasePath,
@@ -1068,7 +1113,7 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
     DeleteVaultEntryPermanently event,
     Emitter<VaultState> emit,
   ) async {
-    _safeEmit(emit, state.copyWith(isSaving: true, clearError: true));
+    _safeEmit(emit, state.copyWith(isSaving: _saving(emit), clearError: true));
     try {
       await vaultKdbxService.deleteEntryPermanently(
         databasePath: state.databasePath,
@@ -1099,7 +1144,7 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
     DeleteVaultGroupPermanently event,
     Emitter<VaultState> emit,
   ) async {
-    _safeEmit(emit, state.copyWith(isSaving: true, clearError: true));
+    _safeEmit(emit, state.copyWith(isSaving: _saving(emit), clearError: true));
     try {
       await vaultKdbxService.deleteGroupPermanently(
         databasePath: state.databasePath,
@@ -1130,7 +1175,7 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
     EmptyRecycleBin event,
     Emitter<VaultState> emit,
   ) async {
-    _safeEmit(emit, state.copyWith(isSaving: true, clearError: true));
+    _safeEmit(emit, state.copyWith(isSaving: _saving(emit), clearError: true));
     try {
       await vaultKdbxService.emptyRecycleBin(
         databasePath: state.databasePath,
@@ -1241,26 +1286,88 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
     Emitter<VaultState> emit,
   ) async {
     final coordinator = androidAutofillSaveCoordinator;
-    if (coordinator == null || state.pendingAndroidAutofillSave != null) {
+    if (coordinator == null) return;
+    // Never mid-write: [_safeEmit] asks again when it ends.
+    if (state.isSaving) {
+      _captureCheckDeferred = true;
       return;
     }
 
-    final pending = await coordinator.takePendingSave(
-      entries: state.allEntries,
-    );
-    if (pending == null) {
+    final List<AndroidAutofillPendingSave> pending;
+    try {
+      pending = await coordinator.takePendingSave(entries: state.allEntries);
+    } on AndroidAutofillCaptureExpired {
+      _safeEmit(
+        emit,
+        state.copyWith(
+          pendingAndroidAutofillSaves: const [],
+          infoMessage:
+              'The password to save has expired. Submit the form again to '
+              'save it.',
+          clearError: true,
+        ),
+      );
       return;
     }
-    _safeEmit(emit, state.copyWith(pendingAndroidAutofillSave: pending));
+    _safeEmit(
+      emit,
+      state.copyWith(
+        // Answered or expired while this one was reading.
+        pendingAndroidAutofillSaves: [
+          for (final save in pending)
+            if (coordinator.holds(save.capture.token)) save,
+        ],
+      ),
+    );
   }
+
+  List<AndroidAutofillPendingSave> _withoutCapture(String token) => [
+    for (final save in state.pendingAndroidAutofillSaves)
+      if (save.capture.token != token) save,
+  ];
+
+  AndroidAutofillPendingSave? _pendingCapture(String token) => state
+      .pendingAndroidAutofillSaves
+      .where((save) => save.capture.token == token)
+      .firstOrNull;
+
+  void _onDropAndroidAutofillCapture(
+    DropAndroidAutofillCapture event,
+    Emitter<VaultState> emit,
+  ) {
+    // Mid-write the capture is not in state; the write reports for itself.
+    if (_pendingCapture(event.token) == null) return;
+    _droppedCaptureTokens.add(event.token);
+    _safeEmit(
+      emit,
+      state.copyWith(pendingAndroidAutofillSaves: _withoutCapture(event.token)),
+    );
+  }
+
+  void _markFailed(Emitter<VaultState> emit, String id) {
+    _safeEmit(
+      emit,
+      state.copyWith(pendingFailedIds: {...state.pendingFailedIds, id}),
+    );
+  }
+
+  Set<String> _withoutFailed(String id) => {
+    for (final failed in state.pendingFailedIds)
+      if (failed != id) failed,
+  };
 
   Future<void> _onConfirmAndroidAutofillCapture(
     ConfirmAndroidAutofillCapture event,
     Emitter<VaultState> emit,
   ) async {
     final coordinator = androidAutofillSaveCoordinator;
-    final pending = state.pendingAndroidAutofillSave;
-    if (coordinator == null || pending == null) {
+    final pending = _pendingCapture(event.token);
+    if (coordinator == null || _refusedWhileSaving(emit)) return;
+    if (pending == null) {
+      // Expired while its prompt was up.
+      if (_droppedCaptureTokens.remove(event.token)) {
+        _safeEmit(emit, state.copyWith(errorMessage: _kCaptureDiscarded));
+      }
       return;
     }
 
@@ -1270,10 +1377,11 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
     _safeEmit(
       emit,
       state.copyWith(
-        isSaving: true,
-        clearPendingAndroidAutofillSave: true,
+        isSaving: _saving(emit),
+        pendingAndroidAutofillSaves: _withoutCapture(event.token),
         clearError: true,
         clearInfo: true,
+        pendingFailedIds: _withoutFailed(pending.capture.token),
       ),
     );
     final result = await coordinator.confirm(
@@ -1296,60 +1404,78 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
           emit,
           state.copyWith(
             isSaving: false,
-            clearPendingAndroidAutofillSave: true,
             infoMessage: result.status == AndroidAutofillSaveStatus.created
                 ? 'Saved to your vault.'
                 : 'Password updated in your vault.',
             clearError: true,
           ),
         );
-      case AndroidAutofillSaveStatus.notSaved:
+      case AndroidAutofillSaveStatus.entryGone:
+        // The check below offers it again, as a new login: that needs the
+        // entries as they are now.
+        await _reload(
+          emit,
+          currentGroupId: state.currentGroupId,
+          keepLoadingFlag: false,
+        );
+        _safeEmit(
+          emit,
+          state.copyWith(isSaving: false, errorMessage: _kCaptureEntryGone),
+        );
+      case AndroidAutofillSaveStatus.failed
+          when !coordinator.holds(pending.capture.token):
+        _safeEmit(
+          emit,
+          state.copyWith(isSaving: false, errorMessage: _kCaptureDiscarded),
+        );
       case AndroidAutofillSaveStatus.failed:
+        // Still waiting.
         _safeEmit(
           emit,
           state.copyWith(
             isSaving: false,
-            clearPendingAndroidAutofillSave: true,
-            errorMessage: 'Not saved. The credential was discarded.',
+            pendingAndroidAutofillSaves: [
+              pending,
+              ..._withoutCapture(pending.capture.token),
+            ],
+            pendingFailedIds: {
+              ...state.pendingFailedIds,
+              pending.capture.token,
+            },
+            errorMessage: kPendingSaveFailed,
           ),
         );
+      case AndroidAutofillSaveStatus.notSaved:
+        _safeEmit(
+          emit,
+          state.copyWith(isSaving: false, errorMessage: _kCaptureDiscarded),
+        );
     }
+    if (!isClosed) add(const CheckAndroidAutofillCapture());
   }
 
+  /// The user's explicit "Discard": remembered, so the same submission is not
+  /// offered again (FR-011).
   Future<void> _onDeclineAndroidAutofillCapture(
     DeclineAndroidAutofillCapture event,
     Emitter<VaultState> emit,
   ) async {
-    await _dismissAndroidAutofillCapture(emit, declined: true);
-  }
-
-  Future<void> _onCancelAndroidAutofillCapture(
-    CancelAndroidAutofillCapture event,
-    Emitter<VaultState> emit,
-  ) async {
-    await _dismissAndroidAutofillCapture(emit, declined: false);
-  }
-
-  Future<void> _dismissAndroidAutofillCapture(
-    Emitter<VaultState> emit, {
-    required bool declined,
-  }) async {
     final coordinator = androidAutofillSaveCoordinator;
-    final pending = state.pendingAndroidAutofillSave;
-    if (coordinator == null || pending == null) {
+    final pending = _pendingCapture(event.token);
+    if (coordinator == null || pending == null || _refusedWhileSaving(emit)) {
       return;
     }
 
     // Cleared first, for the same reason as the confirm path.
     _safeEmit(
       emit,
-      state.copyWith(clearPendingAndroidAutofillSave: true, clearError: true),
+      state.copyWith(
+        pendingAndroidAutofillSaves: _withoutCapture(event.token),
+        clearError: true,
+      ),
     );
-    if (declined) {
-      await coordinator.decline(pending);
-    } else {
-      await coordinator.cancel(pending);
-    }
+    await coordinator.decline(pending);
+    add(const CheckAndroidAutofillCapture());
   }
 
   Future<void> _onRefreshAppleAutofillPendingAssociations(
@@ -1363,6 +1489,9 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
     ConfirmAppleAutofillPendingAssociation event,
     Emitter<VaultState> emit,
   ) async {
+    // One write at a time: two links on one record would each be built from
+    // the record as it was, and the second would drop the first.
+    if (_refusedWhileSaving(emit)) return;
     final pending = state.pendingAppleAutofillAssociations
         .where((association) => association.id == event.id)
         .firstOrNull;
@@ -1396,26 +1525,9 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
     if (target == null) {
       _safeEmit(
         emit,
-        state.copyWith(errorMessage: 'Unable to confirm AutoFill association.'),
-      );
-      return;
-    }
-
-    final update = _buildAppleAutofillAssociationUpdate(
-      entry: entry,
-      target: target,
-    );
-
-    if (!update.needsUpdate) {
-      await appleAutofillV2Coordinator.clearPendingAssociations(
-        ids: [event.id],
-      );
-      await _refreshAppleAutofillPendingAssociations(emit);
-      _safeEmit(
-        emit,
         state.copyWith(
-          infoMessage: 'AutoFill association already exists.',
-          clearError: true,
+          errorMessage: kPendingSaveFailed,
+          pendingFailedIds: {...state.pendingFailedIds, event.id},
         ),
       );
       return;
@@ -1423,20 +1535,36 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
 
     _safeEmit(
       emit,
-      state.copyWith(isSaving: true, clearError: true, clearInfo: true),
+      state.copyWith(
+        isSaving: _saving(emit),
+        clearError: true,
+        clearInfo: true,
+        pendingFailedIds: _withoutFailed(event.id),
+      ),
     );
     try {
-      await vaultKdbxService.updateEntry(
+      // Built from the entry in the file, not the one on screen: that one may
+      // be behind a sync or another write.
+      var alreadyLinked = false;
+      final found = await vaultKdbxService.patchEntry(
         databasePath: state.databasePath,
         password: _password,
         keyFilePath: _keyFilePath,
         entryId: entry.id,
-        title: entry.title,
-        username: entry.username,
-        entryPassword: entry.password,
-        url: update.url,
-        notes: entry.notes,
-        customFields: update.customFields,
+        change: (current) {
+          final update = _buildAppleAutofillAssociationUpdate(
+            entry: current,
+            target: target,
+          );
+          alreadyLinked = !update.needsUpdate;
+          return alreadyLinked
+              ? null
+              : (
+                  password: null,
+                  url: update.url,
+                  customFields: update.customFields,
+                );
+        },
       );
       await appleAutofillV2Coordinator.clearPendingAssociations(
         ids: [event.id],
@@ -1447,11 +1575,15 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
         keepLoadingFlag: false,
       );
       await _loadRecycleBinEntries(emit, isInitialLoad: true);
-      _scheduleAutoSync();
+      if (found && !alreadyLinked) _scheduleAutoSync();
       _safeEmit(
         emit,
         state.copyWith(
-          infoMessage: 'AutoFill association added.',
+          infoMessage: !found
+              ? 'AutoFill association skipped.'
+              : alreadyLinked
+              ? 'AutoFill association already exists.'
+              : 'AutoFill association added.',
           clearError: true,
         ),
       );
@@ -1461,7 +1593,8 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
         emit,
         state.copyWith(
           isSaving: false,
-          errorMessage: 'Unable to confirm AutoFill association.',
+          errorMessage: kPendingSaveFailed,
+          pendingFailedIds: {...state.pendingFailedIds, event.id},
         ),
       );
     }
@@ -1471,6 +1604,7 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
     RejectAppleAutofillPendingAssociation event,
     Emitter<VaultState> emit,
   ) async {
+    if (_refusedWhileSaving(emit)) return;
     await appleAutofillV2Coordinator.clearPendingAssociations(ids: [event.id]);
     await _refreshAppleAutofillPendingAssociations(emit);
   }
@@ -1478,9 +1612,26 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
   Future<void> _refreshAppleAutofillPendingAssociations(
     Emitter<VaultState> emit,
   ) async {
-    final pending = await appleAutofillV2Coordinator.readPendingAssociations(
+    var pending = await appleAutofillV2Coordinator.readPendingAssociations(
       databasePath: state.databasePath,
     );
+    // Queued for an entry that has since gone: nothing to link it to. Only a
+    // loaded vault can tell.
+    if (state.rootGroupId != null && pending.isNotEmpty) {
+      final entryIds = {for (final entry in state.allEntries) entry.id};
+      final orphaned = [
+        for (final association in pending)
+          if (!entryIds.contains(association.entryId)) association.id,
+      ];
+      if (orphaned.isNotEmpty) {
+        await appleAutofillV2Coordinator.clearPendingAssociations(
+          ids: orphaned,
+        );
+        pending = pending
+            .where((association) => entryIds.contains(association.entryId))
+            .toList(growable: false);
+      }
+    }
     _safeEmit(emit, state.copyWith(pendingAppleAutofillAssociations: pending));
   }
 
@@ -1543,7 +1694,11 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
   ) async {
     _safeEmit(
       emit,
-      state.copyWith(isSaving: true, clearError: true, clearInfo: true),
+      state.copyWith(
+        isSaving: _saving(emit),
+        clearError: true,
+        clearInfo: true,
+      ),
     );
     try {
       final exportedPath = await vaultKdbxService.exportAttachment(
@@ -1591,7 +1746,11 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
 
     _safeEmit(
       emit,
-      state.copyWith(isSaving: true, clearError: true, clearInfo: true),
+      state.copyWith(
+        isSaving: _saving(emit),
+        clearError: true,
+        clearInfo: true,
+      ),
     );
 
     try {
@@ -1901,7 +2060,7 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
       );
       return;
     }
-    _safeEmit(emit, state.copyWith(isSaving: true, clearError: true));
+    _safeEmit(emit, state.copyWith(isSaving: _saving(emit), clearError: true));
     final result = await coordinator.restore(
       databasePath: state.databasePath,
       keyFilePath: _keyFilePath,
@@ -1952,7 +2111,7 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
       );
       return;
     }
-    _safeEmit(emit, state.copyWith(isSaving: true, clearError: true));
+    _safeEmit(emit, state.copyWith(isSaving: _saving(emit), clearError: true));
     try {
       await vaultKdbxService.deleteEntryRevision(
         databasePath: state.databasePath,
@@ -1993,7 +2152,7 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
       );
       return;
     }
-    _safeEmit(emit, state.copyWith(isSaving: true, clearError: true));
+    _safeEmit(emit, state.copyWith(isSaving: _saving(emit), clearError: true));
     final result = await coordinator.clearHistory(
       databasePath: state.databasePath,
       keyFilePath: _keyFilePath,
@@ -2045,7 +2204,7 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
       );
       return;
     }
-    _safeEmit(emit, state.copyWith(isSaving: true, clearError: true));
+    _safeEmit(emit, state.copyWith(isSaving: _saving(emit), clearError: true));
     final result = await coordinator.deletePasskey(
       databasePath: state.databasePath,
       keyFilePath: _keyFilePath,
@@ -2111,13 +2270,12 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
   ) async {
     final coordinator = pendingPasskeyAdoptionCoordinator;
     if (coordinator == null) return;
-    if (event.includeDeferred) _deferredPasskeyIds.clear();
     final result = await coordinator.adoptPending(
       databasePath: state.databasePath,
       keyFilePath: _keyFilePath,
     );
-    // The automatic run re-reads the whole queue, so it replaces the open
-    // questions; a locked vault there is not worth a message.
+    // The automatic run re-reads the whole queue, so it replaces the waiting
+    // items; a locked vault there is not worth a message.
     if (result.status == PendingPasskeyAdoptionStatus.vaultLocked) return;
     await _applyAdoption(emit, result);
   }
@@ -2127,8 +2285,15 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
     Emitter<VaultState> emit,
   ) async {
     final coordinator = pendingPasskeyAdoptionCoordinator;
-    if (coordinator == null) return;
-    _safeEmit(emit, state.copyWith(isSaving: true, clearError: true));
+    if (coordinator == null || _refusedWhileSaving(emit)) return;
+    _safeEmit(
+      emit,
+      state.copyWith(
+        isSaving: _saving(emit),
+        clearError: true,
+        pendingFailedIds: _withoutFailed(event.recordId),
+      ),
+    );
     final result = await coordinator.applyClashDecision(
       databasePath: state.databasePath,
       keyFilePath: _keyFilePath,
@@ -2144,8 +2309,15 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
     Emitter<VaultState> emit,
   ) async {
     final coordinator = pendingPasskeyAdoptionCoordinator;
-    if (coordinator == null) return;
-    _safeEmit(emit, state.copyWith(isSaving: true, clearError: true));
+    if (coordinator == null || _refusedWhileSaving(emit)) return;
+    _safeEmit(
+      emit,
+      state.copyWith(
+        isSaving: _saving(emit),
+        clearError: true,
+        pendingFailedIds: _withoutFailed(event.recordId),
+      ),
+    );
     final result = await coordinator.moveToOpenVault(
       databasePath: state.databasePath,
       keyFilePath: _keyFilePath,
@@ -2159,16 +2331,24 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
     Emitter<VaultState> emit,
   ) async {
     final coordinator = pendingPasskeyAdoptionCoordinator;
-    if (coordinator == null) return;
+    if (coordinator == null || _refusedWhileSaving(emit)) return;
     PendingPasskeyOtherVault? target;
     for (final item in state.passkeyOtherVault) {
       if (item.recordId == event.recordId) target = item;
     }
+    _safeEmit(
+      emit,
+      state.copyWith(
+        isSaving: _saving(emit),
+        pendingFailedIds: _withoutFailed(event.recordId),
+      ),
+    );
     try {
       final removed = await coordinator.discard(event.recordId);
       _safeEmit(
         emit,
         state.copyWith(
+          isSaving: false,
           passkeyOtherVault: _withoutRecord(
             state.passkeyOtherVault,
             event.recordId,
@@ -2188,29 +2368,14 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
       _safeEmit(
         emit,
         state.copyWith(
+          isSaving: false,
+          pendingFailedIds: {...state.pendingFailedIds, event.recordId},
           errorMessage:
               'Unable to discard this passkey. It is still waiting and '
               'nothing was deleted.',
         ),
       );
     }
-  }
-
-  void _onDeferPasskeyAdoptionPrompt(
-    DeferPasskeyAdoptionPrompt event,
-    Emitter<VaultState> emit,
-  ) {
-    _deferredPasskeyIds.add(event.recordId);
-    _safeEmit(
-      emit,
-      state.copyWith(
-        passkeyClashes: _withoutRecord(state.passkeyClashes, event.recordId),
-        passkeyOtherVault: _withoutRecord(
-          state.passkeyOtherVault,
-          event.recordId,
-        ),
-      ),
-    );
   }
 
   List<T> _withoutRecord<T extends PendingPasskeyRef>(
@@ -2273,43 +2438,56 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
         if (!resolveFailed.contains(a.recordId))
           'Passkey for ${_passkeyLabel(a)} was added to your vault. '
               'A backup was saved as ${p.basename(a.backupPath)}.',
-      if (result.unreadableCount == 1)
-        '1 waiting passkey could not be read.'
-      else if (result.unreadableCount > 1)
-        '${result.unreadableCount} waiting passkeys could not be read.',
     ];
     final errors = <String>[
       for (final f in result.failures)
-        if (f.stage != PendingPasskeyFailureStage.resolve)
-          'Unable to add the passkey for ${_passkeyLabel(f)}. It is still '
-              'waiting and nothing was deleted.'
-              '${f.backupPath == null ? '' : ' The backup ${p.basename(f.backupPath!)} was kept.'}'
-        else if (_reportedPasskeyResolveFailures.add(f.recordId))
+        if (f.stage == PendingPasskeyFailureStage.resolve &&
+            _reportedPasskeyResolveFailures.add(f.recordId))
           'The passkey for ${_passkeyLabel(f)} is in your vault; its '
               'waiting copy on this device could not be removed.',
     ];
-    // An automatic run re-reads the queue and replaces the open questions; an
+    final failures = [
+      for (final f in result.failures)
+        if (f.stage != PendingPasskeyFailureStage.resolve) f,
+    ];
+
+    // An automatic run re-reads the queue and replaces the waiting items; an
     // answer to one record only retires that record and adds what came back.
-    final newClashes = result.clashes
-        .where((c) => !_deferredPasskeyIds.contains(c.recordId))
-        .toList();
-    final clashes = handledRecordId == null
-        ? newClashes
-        : [
-            ..._withoutRecord(state.passkeyClashes, handledRecordId),
-            ...newClashes,
-          ];
-    final otherVault = handledRecordId == null
-        ? result.otherVault
-              .where((o) => !_deferredPasskeyIds.contains(o.recordId))
-              .toList()
-        : _withoutRecord(state.passkeyOtherVault, handledRecordId);
+    // A record whose answer could not be written stays where it was.
+    var clashes = result.clashes;
+    var otherVault = result.otherVault;
+    var waitingFailures = failures;
+    var unreadable = result.unreadableCount;
+    var failedIds = state.pendingFailedIds;
+    if (handledRecordId != null) {
+      final failed = failures.any((f) => f.recordId == handledRecordId);
+      List<T> keep<T extends PendingPasskeyRef>(List<T> items) =>
+          failed ? items : _withoutRecord(items, handledRecordId);
+      clashes = [...keep(state.passkeyClashes), ...result.clashes];
+      otherVault = keep(state.passkeyOtherVault);
+      waitingFailures = _withoutRecord(state.passkeyFailures, handledRecordId);
+      unreadable = state.passkeyUnreadableCount;
+      if (failed) {
+        failedIds = {...failedIds, handledRecordId};
+        errors.add(kPendingSaveFailed);
+        // Neither question: the row offering another try.
+        if (![
+          ...clashes,
+          ...otherVault,
+        ].any((i) => i.recordId == handledRecordId)) {
+          waitingFailures = [...waitingFailures, ...failures];
+        }
+      }
+    }
     _safeEmit(
       emit,
       state.copyWith(
         isSaving: false,
         passkeyClashes: List.unmodifiable(clashes),
         passkeyOtherVault: List.unmodifiable(otherVault),
+        passkeyFailures: List.unmodifiable(waitingFailures),
+        passkeyUnreadableCount: unreadable,
+        pendingFailedIds: failedIds,
         infoMessage: info.isEmpty ? null : info.join('\n'),
         errorMessage: errors.isEmpty ? null : errors.join('\n'),
       ),
@@ -2377,7 +2555,7 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
     DeleteDuplicateEntry event,
     Emitter<VaultState> emit,
   ) async {
-    _safeEmit(emit, state.copyWith(isSaving: true, clearError: true));
+    _safeEmit(emit, state.copyWith(isSaving: _saving(emit), clearError: true));
     try {
       await vaultKdbxService.deleteEntry(
         databasePath: state.databasePath,
@@ -2417,7 +2595,7 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
       _safeEmit(emit, state.copyWith(errorMessage: 'Unable to merge entries.'));
       return;
     }
-    _safeEmit(emit, state.copyWith(isSaving: true, clearError: true));
+    _safeEmit(emit, state.copyWith(isSaving: _saving(emit), clearError: true));
     final result = await coordinator.merge(
       databasePath: state.databasePath,
       keyFilePath: _keyFilePath,
@@ -2671,6 +2849,9 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
     BackgroundDriveSync event,
     Emitter<VaultState> emit,
   ) async {
+    // A write already under way defers the reload; one that starts during the
+    // awaits below cancels this attempt.
+    final wasSaving = state.isSaving;
     // Silently refresh Drive state without touching syncStatus (no UI flash).
     final mapping = await databaseSyncRepository.getMapping(state.databasePath);
     final providerId = mapping?.providerId ?? state.activeProviderId;
@@ -2693,6 +2874,17 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
       return;
     }
 
+    // Checked after the awaits above, so two events cannot both pass, and
+    // because a conflict, a merge or a write may have started meanwhile.
+    if (state.isSyncing ||
+        state.syncStatus == DatabaseSyncStatus.syncing ||
+        state.syncStatus == DatabaseSyncStatus.conflict ||
+        state.isMergeBusy ||
+        state.mergeReview != null ||
+        (state.isSaving && !wasSaving) ||
+        state.driveReconnectRequired) {
+      return;
+    }
     _safeEmit(emit, state.copyWith(isSyncing: true));
     try {
       await _performSync(
@@ -3138,10 +3330,7 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
   /// silent no-op). It enqueues a sync event instead, which runs with a
   /// live emitter and shows the non-blocking syncing indicator.
   void _scheduleAutoSync() {
-    if (_sessionEnded ||
-        !state.isDriveConnected ||
-        !state.isDriveLinked ||
-        !state.autoSyncEnabled) {
+    if (_sessionEnded || !state.isDriveLinked || !state.autoSyncEnabled) {
       return;
     }
 
@@ -3150,7 +3339,13 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
       if (isClosed) {
         return;
       }
-      add(const SyncCurrentDatabaseNow(silentIfConflict: true));
+      // "Disconnected" may only mean the provider was unreachable when last
+      // asked: ask again rather than drop the sync.
+      add(
+        state.isDriveConnected
+            ? const SyncCurrentDatabaseNow(silentIfConflict: true)
+            : const BackgroundDriveSync(),
+      );
     });
   }
 
@@ -3158,7 +3353,17 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
     if (isClosed || emit.isDone) {
       return;
     }
-    emit(nextState);
+    if (!nextState.isSaving) _savers.remove(emit);
+    final saving = _savers.isNotEmpty;
+    emit(
+      nextState.isSaving == saving
+          ? nextState
+          : nextState.copyWith(isSaving: saving),
+    );
+    if (!saving && _captureCheckDeferred) {
+      _captureCheckDeferred = false;
+      add(const CheckAndroidAutofillCapture());
+    }
   }
 
   _AppleAutofillAssociationUpdate _buildAppleAutofillAssociationUpdate({
@@ -3900,6 +4105,7 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
   @override
   Future<void> close() {
     _autoSyncDebounce?.cancel();
+    _droppedCaptures?.cancel();
     return super.close();
   }
 

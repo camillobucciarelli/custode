@@ -1,10 +1,12 @@
 import 'dart:async';
 
 import 'package:equatable/equatable.dart';
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../core/responsive/breakpoints.dart';
 import '../../../../core/widgets/kv_bottom_sheet.dart';
+import '../../../../core/widgets/kv_confirm_dialog.dart';
 import 'vault_shell_session_scope.dart';
 import '../../domain/models/sync_conflict.dart';
 import '../../domain/models/vault_custom_field.dart';
@@ -300,6 +302,11 @@ final class HealthCategorySurface<R extends VaultRouteResult>
   const HealthCategorySurface({required super.builder});
 }
 
+/// The "Waiting" screen: presented by the same rule as a health category.
+final class WaitingSurface<R extends VaultRouteResult> extends VaultSurface<R> {
+  const WaitingSurface({required super.builder});
+}
+
 final class SyncLinkSurface<R extends VaultRouteResult>
     extends VaultSurface<R> {
   const SyncLinkSurface({required super.builder});
@@ -392,6 +399,7 @@ VaultSurfacePresentation presentationFor<R extends VaultRouteResult>(
     EntrySurface() ||
     OtpScannerSurface() ||
     HealthCategorySurface() ||
+    WaitingSurface() ||
     SyncLinkSurface() ||
     DatabaseSettingsSurface() =>
       mobile ? const VaultRoutePresentation() : const VaultPanePresentation(),
@@ -515,27 +523,32 @@ final class VaultShellRouter {
     required String body,
     String cancelLabel = 'Cancel',
     String confirmLabel = 'Confirm',
+    // Closes the dialog, unanswered, when it turns true.
+    ValueListenable<bool>? closeWhen,
   }) {
     return open<ConfirmDecision>(
       context: context,
       surface: ConfirmationSurface<ConfirmDecision>(
-        builder: (surfaceContext) => AlertDialog(
-          title: Text(title),
-          content: Text(body),
-          actions: [
-            TextButton(
-              onPressed: () =>
-                  VaultOperationScope.of(surfaceContext)
-                      .complete(ConfirmDecision.cancel),
-              child: Text(cancelLabel),
-            ),
-            FilledButton(
-              onPressed: () =>
-                  VaultOperationScope.of(surfaceContext)
-                      .complete(ConfirmDecision.confirm),
-              child: Text(confirmLabel),
-            ),
-          ],
+        builder: (surfaceContext) => KvClosableDialog(
+          closeWhen: closeWhen,
+          child: AlertDialog(
+            title: Text(title),
+            content: Text(body),
+            actions: [
+              TextButton(
+                onPressed: () =>
+                    VaultOperationScope.of(surfaceContext)
+                        .complete(ConfirmDecision.cancel),
+                child: Text(cancelLabel),
+              ),
+              FilledButton(
+                onPressed: () =>
+                    VaultOperationScope.of(surfaceContext)
+                        .complete(ConfirmDecision.confirm),
+                child: Text(confirmLabel),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -885,8 +898,13 @@ final class VaultShellRouter {
       return;
     }
     final route = ModalRoute.of(modalContext);
-    if (route != null && route.isCurrent) {
+    if (route == null || !route.isActive) {
+      return;
+    }
+    if (route.isCurrent) {
       Navigator.of(modalContext).pop();
+    } else {
+      Navigator.of(modalContext).removeRoute(route);
     }
   }
 

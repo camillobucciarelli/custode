@@ -1,10 +1,10 @@
-// 009 / B005 — vault-screen banner for browser-generated pending secrets.
+// 009 / B005 — browser-generated pending secrets, on the Waiting screen.
 //
 // Secret-lifetime assertions follow the project method: the *actual*
 // generated value is searched for in observable surfaces (rendered text,
 // print/log output) — never inferred from internal state.
 //
-// The banner owns a periodic countdown ticker and the service arms a
+// The countdowns own a periodic ticker and the service arms a
 // one-shot expiry timer, so these tests use bounded `tester.pump(...)`
 // calls instead of `pumpAndSettle` (which would chase the ticker).
 //
@@ -53,23 +53,36 @@ Future<void> _pumpShell(
   await tester.pump();
 }
 
-Finder get _banner => find.byKey(const ValueKey('pending-generation-banner'));
+Finder get _row => find.byKey(const ValueKey('waiting-row'));
+
+Future<void> _openRow(WidgetTester tester) async {
+  await tester.tap(_row);
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 500));
+}
+
+Future<void> _review(WidgetTester tester) async {
+  await tester.tap(find.text('Review'));
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 500));
+}
 
 void main() {
   tearDown(resetVaultShellTestDi);
 
-  testWidgets('banner appears for a pending record and never shows the '
+  testWidgets('a pending record raises the row and never shows the '
       'secret', (tester) async {
     final service = DesktopBrowserPendingGenerationService();
     _createPending(service);
 
     await _pumpShell(tester, service: service);
 
-    expect(_banner, findsOneWidget);
-    expect(
-      find.textContaining('Password generated for $_origin'),
-      findsOneWidget,
-    );
+    expect(find.text('1 item waiting'), findsOneWidget);
+    expect(find.textContaining('Next expires in'), findsOneWidget);
+    await _openRow(tester);
+    expect(find.text('Expires soon'), findsOneWidget);
+    expect(find.text('New password'), findsOneWidget);
+    expect(find.text('example.com:8443'), findsOneWidget);
     expect(find.textContaining('Expires in'), findsOneWidget);
     expect(find.textContaining(_generatedValue), findsNothing);
 
@@ -78,49 +91,48 @@ void main() {
     service.clearAll();
   });
 
-  testWidgets('banner disappears when the record expires (service timer, '
+  testWidgets('the item leaves when the record expires (service timer, '
       'no caller poke)', (tester) async {
     var now = DateTime(2026, 1, 1, 12);
     final service = DesktopBrowserPendingGenerationService(clock: () => now);
     _createPending(service);
 
     await _pumpShell(tester, service: service);
-    expect(_banner, findsOneWidget);
+    expect(_row, findsOneWidget);
 
     now = now.add(const Duration(minutes: 5, seconds: 2));
     await tester.pump(const Duration(minutes: 6));
 
-    expect(_banner, findsNothing);
+    expect(_row, findsNothing);
   });
 
-  testWidgets('banner disappears on clearAll (lock / database switch path)', (
+  testWidgets('the row leaves on clearAll (lock / database switch path)', (
     tester,
   ) async {
     final service = DesktopBrowserPendingGenerationService();
     _createPending(service);
 
     await _pumpShell(tester, service: service);
-    expect(_banner, findsOneWidget);
+    expect(_row, findsOneWidget);
 
     service.clearAll();
     await tester.pump();
 
-    expect(_banner, findsNothing);
+    expect(_row, findsNothing);
   });
 
-  testWidgets('dismiss rejects the record and hides the banner', (
+  testWidgets('discard rejects the record and empties the screen', (
     tester,
   ) async {
     final service = DesktopBrowserPendingGenerationService();
     final snapshot = _createPending(service);
 
     await _pumpShell(tester, service: service);
-    await tester.tap(
-      find.byKey(const ValueKey('pending-generation-banner-dismiss')),
-    );
+    await _openRow(tester);
+    await tester.tap(find.text('Discard'));
     await tester.pump();
 
-    expect(_banner, findsNothing);
+    expect(find.text('Nothing is waiting'), findsOneWidget);
     expect(
       service.find(snapshot.id)!.state,
       PendingGeneratedEntryState.rejected,
@@ -135,9 +147,8 @@ void main() {
     final kdbx = _CapturingVaultKdbxService();
 
     await _pumpShell(tester, service: service, vaultKdbxService: kdbx);
-    await tester.tap(_banner);
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 300));
+    await _openRow(tester);
+    await _review(tester);
 
     expect(find.text('New item'), findsOneWidget);
     // Prefills: URL = exact origin, title suggestion from the host. The
@@ -165,7 +176,7 @@ void main() {
       service.find(snapshot.id)!.state,
       PendingGeneratedEntryState.consumed,
     );
-    expect(_banner, findsNothing);
+    expect(find.text('Nothing is waiting'), findsOneWidget);
   });
 
   testWidgets('cancelling the editor leaves the record pending '
@@ -175,9 +186,8 @@ void main() {
     final kdbx = _CapturingVaultKdbxService();
 
     await _pumpShell(tester, service: service, vaultKdbxService: kdbx);
-    await tester.tap(_banner);
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 300));
+    await _openRow(tester);
+    await _review(tester);
     expect(find.text('New item'), findsOneWidget);
 
     await tester.tap(find.byTooltip('Cancel'));
@@ -189,7 +199,39 @@ void main() {
       service.find(snapshot.id)!.state,
       PendingGeneratedEntryState.pending,
     );
-    expect(_banner, findsOneWidget);
+    expect(find.text('Review'), findsOneWidget);
+
+    service.clearAll();
+  });
+
+  testWidgets('plain http stays visible', (tester) async {
+    final service = DesktopBrowserPendingGenerationService();
+    _createPending(service, origin: 'http://example.com');
+
+    await _pumpShell(tester, service: service);
+    await _openRow(tester);
+
+    expect(find.text('http://example.com'), findsOneWidget);
+    service.clearAll();
+  });
+
+  testWidgets('a write that fails keeps the item and says so', (tester) async {
+    final service = DesktopBrowserPendingGenerationService();
+    _createPending(service);
+    final kdbx = _CapturingVaultKdbxService()..fail = true;
+
+    await _pumpShell(tester, service: service, vaultKdbxService: kdbx);
+    await _openRow(tester);
+    await _review(tester);
+    await tester.tap(find.byTooltip('Save'));
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pump();
+    await tester.pump();
+
+    expect(service.pendingListenable.value, hasLength(1));
+    expect(find.text('Review'), findsOneWidget);
+    expect(find.text("Couldn't save. Nothing was changed."), findsOneWidget);
+    expect(find.textContaining(_generatedValue), findsNothing);
 
     service.clearAll();
   });
@@ -202,9 +244,8 @@ void main() {
     final kdbx = _CapturingVaultKdbxService();
 
     await _pumpShell(tester, service: service, vaultKdbxService: kdbx);
-    await tester.tap(_banner);
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 300));
+    await _openRow(tester);
+    await _review(tester);
     expect(find.text('New item'), findsOneWidget);
 
     now = now.add(const Duration(minutes: 6));
@@ -233,6 +274,7 @@ class _CreateEntryCall {
 
 class _CapturingVaultKdbxService implements VaultKdbxService {
   final createEntryCalls = <_CreateEntryCall>[];
+  bool fail = false;
 
   @override
   Future<VaultSnapshot> loadVault({
@@ -268,6 +310,7 @@ class _CapturingVaultKdbxService implements VaultKdbxService {
     required String notes,
     List<VaultCustomField> customFields = const [],
   }) async {
+    if (fail) throw StateError('disk full');
     createEntryCalls.add(
       _CreateEntryCall(title: title, entryPassword: entryPassword, url: url),
     );
