@@ -354,6 +354,9 @@ class FakePendingPasskeyAdoptionCoordinator
   Object? discardError;
   bool discardResult = true;
 
+  /// Holds every answer back until completed, for overlapping events.
+  Future<void>? gate;
+
   int adoptCalls = 0;
   final List<(String, PasskeyClashDecision, String?)> clashDecisions = [];
   final List<String> moved = [];
@@ -383,6 +386,7 @@ class FakePendingPasskeyAdoptionCoordinator
     String? replaceEntryId,
   }) async {
     clashDecisions.add((recordId, decision, replaceEntryId));
+    await gate;
     return actionResult;
   }
 

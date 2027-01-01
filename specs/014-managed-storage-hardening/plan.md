@@ -166,6 +166,15 @@ container-relocation harness (`integration_test/ios_portable_paths_qa_test.dart`
 is manual and on-demand — see the `manual-qa-harnesses` skill for its procedure —
 and is re-run on a simulator after the move, with the outcome recorded.
 
+**Outcome, 2027-01-01**: passed, both phases, on an iOS 27.0 simulator
+(iPhone 17, build 24A434), Flutter 3.50.4, base `bc0864b` plus the harness update.
+The container UUID rotated; the database and key file are stored as
+`appdocs:databases/<opaque>` and `appdocs:keys/<opaque>`, and after relocation
+the vault resolved, unlocked and survived Locate. The harness first failed in
+phase 1 because it still parsed the metadata as plaintext (FR-4) and expected the
+cached key path removed by FR-8; only the harness was changed. Not covered: the
+`/var` symlink split, which a simulator does not have.
+
 ## Phase 2 — opaque names (T004–T006)
 
 ### Change

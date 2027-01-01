@@ -549,7 +549,7 @@ the 14-file result below is unchanged, and now provably complete for `lib/`.
 | 7 | `lib/core/utils/mobile_file_storage.dart:47,141,149` | writeAsBytes, delete, create | **no** | **database** (managed) + key file |
 | 8 | `presentation/widgets/internal_key_file_manager_dialog.dart:153` | copy | **no** | key file |
 | 9 | `presentation/widgets/internal_key_file_manager_sheet.dart:159` | copy | **no** | key file |
-| 10 | `data/services/desktop_browser_autofill_cache.dart:582,585,587,589,599` | create, writeAsString, delete, rename | **no** | non-database cache |
+| 10 | `data/services/desktop_browser_autofill_cache.dart:582,585,587,589,599` | create, writeAsString, delete, rename, openWriteMode (lock sidecar) | **no** | non-database cache |
 | 11 | `data/datasources/database_registry_local_data_source.dart:52,77` | writeAsString, create | no | non-database state |
 | 12 | `data/datasources/database_security_local_data_source.dart:78,85` | writeAsString, create | no | non-database state |
 | 13 | `data/datasources/local_data_source.dart:86,93` | writeAsString, create | no | non-database state |

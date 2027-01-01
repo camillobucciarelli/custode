@@ -819,6 +819,7 @@ const _baseline = <String, List<String>>{
       'desktop_browser_autofill_cache.dart': [
     'create',
     'delete',
+    'openWriteMode',
     'rename',
     'writeAsString',
   ],

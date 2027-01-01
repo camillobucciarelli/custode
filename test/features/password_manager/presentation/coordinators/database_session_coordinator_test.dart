@@ -1684,6 +1684,33 @@ void main() {
       expect(appleAutofillV2Coordinator.clearCallCount, 1);
     });
 
+    test('removeRecentDatabase discards only the associations of the removed '
+        'database', () async {
+      AppleAutofillV2PendingAssociation pending(String id) =>
+          AppleAutofillV2PendingAssociation(
+            id: id,
+            databaseId: 'db-$id',
+            entryId: 'entry',
+            serviceIdentifierType: 'domain',
+            serviceIdentifierValue: 'example.com',
+            displayService: 'example.com',
+            createdAtEpochMs: 1,
+          );
+      appleAutofillV2Coordinator.pendingByPath['/tmp/gone.kdbx'] = [
+        pending('gone'),
+      ];
+      appleAutofillV2Coordinator.pendingByPath['/tmp/kept.kdbx'] = [
+        pending('kept'),
+      ];
+
+      await coordinator.removeRecentDatabase(
+        path: '/tmp/gone.kdbx',
+        mode: RecentDatabaseRemovalMode.removeOnly,
+      );
+
+      expect(appleAutofillV2Coordinator.clearedAssociationIds, ['gone']);
+    });
+
     test('initializeUnlock resolves no key for a registered database without a '
         'profile key (spec 014 FR-8)', () async {
       final databasePath = await _writeManagedDatabase(tempDir, 'plain.kdbx');
@@ -2681,8 +2708,12 @@ class _FakeAppleAutofillV2Coordinator
     if (error != null) throw error;
   }
 
+  final pendingByPath = <String, List<AppleAutofillV2PendingAssociation>>{};
+  final clearedAssociationIds = <String>[];
+
   @override
-  Future<void> clearPendingAssociations({List<String>? ids}) async {}
+  Future<void> clearPendingAssociations({List<String>? ids}) async =>
+      clearedAssociationIds.addAll(ids ?? const ['<all>']);
 
   @override
   Future<void> publishVault({
@@ -2694,7 +2725,7 @@ class _FakeAppleAutofillV2Coordinator
   Future<List<AppleAutofillV2PendingAssociation>> readPendingAssociations({
     String? databasePath,
   }) async {
-    return const [];
+    return pendingByPath[databasePath] ?? const [];
   }
 }
 

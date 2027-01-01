@@ -30,10 +30,9 @@ class DesktopBrowserAutofillCoordinator
   final DesktopBrowserAutofillMetadataMapper mapper;
   final DesktopBrowserAutofillRevealBridgeService revealBridge;
 
-  /// 009 / B004 — in-memory pending generated secrets. Cleared whenever the
-  /// reveal-bridge session ends or restarts: lock, database switch, and vault
-  /// close all route through [clearCredentials]; a republish invalidates the
-  /// previous session in [publishVault].
+  /// 009 / B004 — in-memory pending generated secrets. Lock and vault close
+  /// route through [clearCredentials]; a database switch is caught by
+  /// [publishVault]. A republish of the same vault keeps them.
   final DesktopBrowserPendingGenerationService? pendingGeneration;
 
   /// spec 023 US3 — writes a created passkey to the open vault. Null in a host
@@ -59,12 +58,17 @@ class DesktopBrowserAutofillCoordinator
   final Future<bool> Function()? refreshNativeHost;
   bool _nativeHostRefreshed = false;
 
+  /// The vault of the last publish: pending generated secrets belong to it.
+  String? _publishedDatabasePath;
+
   @override
   Future<void> publishVault({
     required String databasePath,
     required List<VaultEntry> entries,
   }) async {
-    pendingGeneration?.clearAll();
+    // Every vault reload republishes; only another vault drops the secrets.
+    if (databasePath != _publishedDatabasePath) pendingGeneration?.clearAll();
+    _publishedDatabasePath = databasePath;
     if (store.directory == null) {
       return;
     }
@@ -180,6 +184,7 @@ class DesktopBrowserAutofillCoordinator
 
   @override
   Future<void> clearCredentials({String? databasePath}) async {
+    _publishedDatabasePath = null;
     pendingGeneration?.clearAll();
     _unbindPasskeyHooks();
     try {

@@ -111,6 +111,12 @@ class _VaultSettingsDestinationState extends State<_VaultSettingsDestination>
   /// spec 023 T405 / FR-013 — an Android below API 34 has no credential
   /// provider to register with, so the row states that plainly rather than
   /// offering a switch that would do nothing.
+  Future<void> _reviewWaitingPasskeys(BuildContext context) async {
+    context.read<VaultBloc>().add(const AdoptPendingPasskeys());
+    await _openWaiting(context);
+    if (mounted) await _loadWaitingPasskeys();
+  }
+
   Future<void> _loadPasskeyProviderStatus() async {
     if (defaultTargetPlatform != TargetPlatform.android) return;
     String? label;
@@ -775,10 +781,7 @@ class _VaultSettingsDestinationState extends State<_VaultSettingsDestination>
                   subtitle:
                       '$_waitingPasskeys on this device, added to the vault '
                       'when Custode is next opened and unlocked',
-                  // Brings back questions answered "Decide later" this session.
-                  onTap: () => context.read<VaultBloc>().add(
-                    const AdoptPendingPasskeys(includeDeferred: true),
-                  ),
+                  onTap: () => unawaited(_reviewWaitingPasskeys(context)),
                 ),
               ],
               const SizedBox(height: 8),

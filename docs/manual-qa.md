@@ -31,8 +31,9 @@ count, never rounded to the more flattering of the two.
 | S3 | macOS machine (also covers Chrome/Edge + native host) | 13 | 3 `passed`, 10 `not-run` | 2026-08-25 | S3-7 passed (v1 → v2 upgrade, Chrome 151); S3-10 passed (keyboard-only, Chrome 151, same session that found and fixed #132); S3-12 passed (file:// iframe reachability, same session); S3-13 stays `not-run`: partially executed 2026-08-25 under a documented harness substitution (real Chrome, real `en.wikipedia.org` + `github.com/login`) that injected the **top frame only** and skipped the dynamic `allFrames: true` registration — the frame-coverage dimension this row exists for is unmeasured, see S3-13 below. S3-6 was re-attempted for real on this machine on 2026-08-25 and stays `not-run`: blocked by this sandbox's own missing macOS Accessibility/Screen-Recording permissions, not by a product finding — see S3-6 below. T111 macOS host artifact also passed, but is outside these 13 UI/manual items and qualifies macOS only |
 | S4 | Windows machine | 3 | `not-run` | — | Shrunk by the `test-windows` and `t111-platform-artifact` CI jobs, see "Removed" |
 | S5 | Linux machine | 3 | `not-run` | — | Shrunk by the `t111-platform-artifact` CI job, see "Removed" |
+| S6 | Android, iOS, macOS, Windows or Linux | 7 | `not-run` | — | Spec 025 database flows (T503), run per platform |
 
-Total: **32 items** — **5 `passed`** (S1-7, S2-1, S3-7, S3-10, S3-12), 27 `not-run`.
+Total: **39 items** — **5 `passed`** (S1-7, S2-1, S3-7, S3-10, S3-12), 34 `not-run`.
 
 ### Earlier hardware QA evidence — 2026-08-24
 
@@ -1363,6 +1364,24 @@ the password.
 
 **Fails if.** A secret is served while locked, or an entry appears for an origin
 it is not bound to.
+
+---
+
+## S6 — Database flows (spec 025), every platform
+
+Run once on each of Android, iOS, macOS and one of Windows/Linux, with synthetic
+vaults only. The web target was removed (PR #285), so there are no web cases.
+Record the result per platform.
+
+| Item | Steps | Expected | Android | iOS | macOS | Win/Linux |
+| --- | --- | --- | --- | --- | --- | --- |
+| S6-1 | Create a database on this device, then one on Google Drive | Each opens the vault directly, no password retype; the Drive file exists | not-run | not-run | not-run | not-run |
+| S6-2 | Open a `.kdbx` from the device, then one from Drive | Both land on Unlock | not-run | not-run | not-run | not-run |
+| S6-3 | Import the same file again: choose Open existing, Keep both, Replace existing, Cancel, then dismiss the sheet | Each does what its label says; dismissal equals Cancel; Replace leaves a dated backup | not-run | not-run | not-run | not-run |
+| S6-4 | Link a vault to account A, use Switch account to B, sync the vault | Picker lists B; the linked vault asks to reconnect, its data is intact | not-run | not-run | not-run | not-run |
+| S6-5 | Move a database file away (desktop: file manager; mobile: skip if the file is not reachable), then Locate, Download again, Remove | Each recovers or removes the row as labelled | not-run | not-run | not-run | not-run |
+| S6-6 | First manual unlock of a database with biometrics off: Enable; kill the app; relaunch | Offer appears once; no second authentication on Enable; biometric unlock works after restart (not offered on devices without biometrics) | not-run | not-run | not-run | not-run |
+| S6-7 | Create a key-file-only database, reopen it | No biometric offer; opens with the key file alone | not-run | not-run | not-run | not-run |
 
 ---
 

@@ -6,6 +6,7 @@ import android.security.keystore.KeyProperties
 import android.util.Base64
 import android.util.Log
 import java.io.File
+import org.json.JSONException
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -149,15 +150,12 @@ internal class AndroidAutofillStore(context: Context) {
     }
 
     fun clearCredentials(databaseId: String?): Map<String, Any> {
-        // Deletes without parsing, so a corrupt file goes too.
-        val pendingCleared = deleteBestEffort(pendingAssociationsFile)
+        // Pending associations stay: they hold no secret and wait for the
+        // user's answer, which only an unlocked vault can give.
         val currentDatabaseId = readMetadataCache()?.databaseId
         val requestedDatabaseId = databaseId?.trim()?.takeIf { it.isNotEmpty() }
         if (requestedDatabaseId != null && currentDatabaseId != null && requestedDatabaseId != currentDatabaseId) {
-            val warnings = mutableListOf("database_id_mismatch")
-            if (!pendingCleared) {
-                warnings.add("pending_associations_not_cleared")
-            }
+            val warnings = listOf("database_id_mismatch")
             return mapOf(
                 "cleared" to false,
                 "identityStoreCleared" to false,
@@ -172,9 +170,6 @@ internal class AndroidAutofillStore(context: Context) {
         val cacheCleared = removeCacheFilesBestEffort()
         val keyCleared = deleteKeyBestEffort()
         val warnings = mutableListOf<String>()
-        if (!pendingCleared) {
-            warnings.add("pending_associations_not_cleared")
-        }
         if (!cacheCleared) {
             warnings.add("cache_files_not_cleared")
         }
@@ -185,7 +180,7 @@ internal class AndroidAutofillStore(context: Context) {
             warnings.add("keystore_key_not_cleared")
         }
         return mapOf(
-            "cleared" to (cacheCleared && declinedCleared && pendingCleared),
+            "cleared" to (cacheCleared && declinedCleared),
             "identityStoreCleared" to cacheCleared,
             "keychainKeyCleared" to keyCleared,
             "warnings" to warnings,
@@ -322,7 +317,11 @@ internal class AndroidAutofillStore(context: Context) {
             .getOrDefault(emptyList())
     }
 
-    fun clearPendingAssociations(ids: List<String>? = null): Int {
+    fun clearPendingAssociations(ids: List<String>? = null): Int = synchronized(pendingLock) {
+        removePendingAssociations(ids)
+    }
+
+    private fun removePendingAssociations(ids: List<String>?): Int {
         if (!pendingAssociationsFile.exists()) {
             return 0
         }
@@ -371,8 +370,20 @@ internal class AndroidAutofillStore(context: Context) {
             createdAtEpochMs = System.currentTimeMillis(),
         )
 
-        runCatching {
-            val associations = loadPendingAssociations()
+        runCatching { addPendingAssociation(pending) }.onFailure {
+            Log.w(TAG, "Pending association save failed: ${it.javaClass.simpleName}")
+        }
+    }
+
+    private fun addPendingAssociation(pending: AndroidAutofillPendingAssociation) {
+        synchronized(pendingLock) {
+            // A file that no longer parses is replaced, since no lock removes it.
+            val stored = try {
+                loadPendingAssociations()
+            } catch (e: JSONException) {
+                emptyList()
+            }
+            val associations = stored
                 .filterNot {
                     it.databaseId == pending.databaseId &&
                         it.entryId == pending.entryId &&
@@ -383,8 +394,6 @@ internal class AndroidAutofillStore(context: Context) {
                 .takeLast(MAX_PENDING_ASSOCIATIONS)
             writePendingAssociations(associations)
             Log.i(TAG, "Android Autofill pending association saved count=${associations.size}")
-        }.onFailure {
-            Log.w(TAG, "Pending association save failed: ${it.javaClass.simpleName}")
         }
     }
 
@@ -444,9 +453,7 @@ internal class AndroidAutofillStore(context: Context) {
         directory.mkdirs()
         val tempFile = tempFileFor(file)
         tempFile.writeBytes(bytes)
-        if (file.exists()) {
-            file.delete()
-        }
+        // rename(2) replaces the target in one step: a reader never sees none.
         check(tempFile.renameTo(file)) { "Unable to replace autofill file" }
     }
 
@@ -522,6 +529,9 @@ internal class AndroidAutofillStore(context: Context) {
         private const val KEY_ALIAS = "dev.camillobucciarelli.keyvault.android_autofill_v2"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
         private const val GCM_TAG_LENGTH_BITS = 128
+        // One process (no android:process in the manifest), several instances.
+        private val pendingLock = Any()
+
         private const val MAX_ENTRIES = 10_000
         private const val MAX_METADATA_LENGTH = 512
         private const val MAX_PENDING_ASSOCIATIONS = 200

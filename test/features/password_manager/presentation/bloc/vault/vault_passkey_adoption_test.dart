@@ -1,8 +1,11 @@
 // Passkeys-all-platforms T014 — adoption events: translate and delegate. The
 // bloc sequences nothing; it hands the user's answer to the coordinator, then
 // reloads (which republishes the autofill cache) and reports.
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:password_manager/features/password_manager/presentation/bloc/vault/vault_bloc.dart';
 import 'package:password_manager/features/password_manager/presentation/bloc/vault/vault_event.dart';
 import 'package:password_manager/features/password_manager/presentation/coordinators/pending_passkey_adoption_coordinator.dart';
 
@@ -125,11 +128,12 @@ void main() {
 
       expect(bloc.state.passkeyClashes, [_clash]);
       expect(bloc.state.passkeyOtherVault, [_other]);
-      expect(bloc.state.infoMessage, '2 waiting passkeys could not be read.');
+      expect(bloc.state.passkeyUnreadableCount, 2);
+      expect(bloc.state.infoMessage, isNull);
     },
   );
 
-  test('one unreadable record is worded in the singular', () async {
+  test('an unreadable record is kept as a count, not announced', () async {
     final bloc = buildTestVaultBloc(
       snapshot: nestedSnapshot(),
       pendingPasskeyAdoptionCoordinator: FakePendingPasskeyAdoptionCoordinator(
@@ -141,11 +145,12 @@ void main() {
     bloc.add(const AdoptPendingPasskeys());
     await _settle();
 
-    expect(bloc.state.infoMessage, '1 waiting passkey could not be read.');
+    expect(bloc.state.passkeyUnreadableCount, 1);
+    expect(bloc.state.infoMessage, isNull);
   });
 
   test(
-    'a failed write reports the backup and says nothing was deleted',
+    'a failed automatic write waits with its backup, without a message',
     () async {
       final bloc = buildTestVaultBloc(
         snapshot: nestedSnapshot(),
@@ -171,11 +176,12 @@ void main() {
       bloc.add(const AdoptPendingPasskeys());
       await _settle();
 
+      expect(bloc.state.errorMessage, isNull);
+      final waiting = bloc.state.passkeyFailures.single;
+      expect(waiting.recordId, 'r1');
       expect(
-        bloc.state.errorMessage,
-        'Unable to add the passkey for webauthn.io (ada). It is still waiting '
-        'and nothing was deleted. The backup '
-        'vault.20260301-120000.pre-adopt-passkey.kdbx was kept.',
+        waiting.backupPath,
+        '/tmp/vault.20260301-120000.pre-adopt-passkey.kdbx',
       );
     },
   );
@@ -242,41 +248,6 @@ void main() {
         'The passkey for other.io is in your vault; its waiting copy on '
         'this device could not be removed.',
       );
-    },
-  );
-
-  test(
-    'a deferred question stays away from automatic runs until asked again',
-    () async {
-      final coordinator = FakePendingPasskeyAdoptionCoordinator(
-        adoptResult: const PendingPasskeyAdoptionResult(
-          clashes: [_clash],
-          otherVault: [_other],
-        ),
-      );
-      final bloc = buildTestVaultBloc(
-        snapshot: nestedSnapshot(),
-        pendingPasskeyAdoptionCoordinator: coordinator,
-      );
-      addTearDown(bloc.close);
-
-      bloc.add(const AdoptPendingPasskeys());
-      await _settle();
-      bloc
-        ..add(DeferPasskeyAdoptionPrompt(_clash.recordId))
-        ..add(DeferPasskeyAdoptionPrompt(_other.recordId));
-      await _settle();
-      bloc.add(const AdoptPendingPasskeys());
-      await _settle();
-
-      expect(bloc.state.passkeyClashes, isEmpty);
-      expect(bloc.state.passkeyOtherVault, isEmpty);
-
-      bloc.add(const AdoptPendingPasskeys(includeDeferred: true));
-      await _settle();
-
-      expect(bloc.state.passkeyClashes, [_clash]);
-      expect(bloc.state.passkeyOtherVault, [_other]);
     },
   );
 
@@ -385,10 +356,11 @@ void main() {
     expect(bloc.state.passkeyOtherVault, isEmpty);
   });
 
-  test('a failed move keeps the record and says nothing was deleted', () async {
+  test('a failed move keeps the record and says nothing changed', () async {
     final bloc = buildTestVaultBloc(
       snapshot: nestedSnapshot(),
       pendingPasskeyAdoptionCoordinator: FakePendingPasskeyAdoptionCoordinator(
+        adoptResult: const PendingPasskeyAdoptionResult(otherVault: [_other]),
         actionResult: const PendingPasskeyAdoptionResult(
           failures: [
             PendingPasskeyFailure(
@@ -404,11 +376,15 @@ void main() {
     );
     addTearDown(bloc.close);
 
+    bloc.add(const AdoptPendingPasskeys());
+    await _settle();
     bloc.add(const MovePendingPasskeyToThisVault('r3'));
     await _settle();
 
-    expect(bloc.state.errorMessage, contains('nothing was deleted'));
-    expect(bloc.state.errorMessage, isNot(contains('backup')));
+    expect(bloc.state.passkeyOtherVault, [_other]);
+    expect(bloc.state.passkeyFailures, isEmpty);
+    expect(bloc.state.pendingFailedIds, {'r3'});
+    expect(bloc.state.errorMessage, "Couldn't save. Nothing was changed.");
   });
 
   test('DiscardPendingPasskey deletes through the coordinator', () async {
@@ -454,8 +430,7 @@ void main() {
     expect(bloc.state.errorMessage, isNot(contains('PRIVATE')));
   });
 
-  test('DeferPasskeyAdoptionPrompt drops the question without calling the '
-      'coordinator', () async {
+  test('two answers at once write once', () async {
     final coordinator = FakePendingPasskeyAdoptionCoordinator(
       adoptResult: const PendingPasskeyAdoptionResult(
         clashes: [_clash],
@@ -470,15 +445,41 @@ void main() {
     bloc.add(const AdoptPendingPasskeys());
     await _settle();
 
-    bloc.add(const DeferPasskeyAdoptionPrompt('r2'));
-    bloc.add(const DeferPasskeyAdoptionPrompt('r3'));
+    final write = Completer<void>();
+    coordinator.gate = write.future;
+    const keep = ResolvePasskeyClash(
+      recordId: 'r2',
+      decision: PasskeyClashDecision.keepBoth,
+    );
+    bloc
+      ..add(keep)
+      ..add(keep)
+      ..add(const MovePendingPasskeyToThisVault('r3'))
+      ..add(const DiscardPendingPasskey('r3'));
+    await _settle();
+    write.complete();
     await _settle();
 
-    expect(bloc.state.passkeyClashes, isEmpty);
-    expect(bloc.state.passkeyOtherVault, isEmpty);
-    expect(coordinator.clashDecisions, isEmpty);
-    expect(coordinator.discarded, isEmpty);
+    expect(coordinator.clashDecisions, hasLength(1));
     expect(coordinator.moved, isEmpty);
+    expect(coordinator.discarded, isEmpty);
+  });
+
+  test('a handler that throws does not leave the vault saving', () async {
+    final errors = <Object>[];
+    late final VaultBloc bloc;
+    await runZonedGuarded(() async {
+      bloc = buildTestVaultBloc(
+        snapshot: nestedSnapshot(),
+        pendingPasskeyAdoptionCoordinator: _ThrowingAdoption(),
+      );
+      bloc.add(const MovePendingPasskeyToThisVault('r'));
+      await _settle();
+    }, (error, _) => errors.add(error));
+    addTearDown(bloc.close);
+
+    expect(errors, [isA<StateError>()]);
+    expect(bloc.state.isSaving, isFalse);
   });
 
   test('without a coordinator every adoption event is a no-op', () async {
@@ -494,4 +495,13 @@ void main() {
     expect(bloc.state.errorMessage, isNull);
     expect(bloc.state.infoMessage, isNull);
   });
+}
+
+class _ThrowingAdoption extends FakePendingPasskeyAdoptionCoordinator {
+  @override
+  Future<PendingPasskeyAdoptionResult> moveToOpenVault({
+    required String databasePath,
+    String? keyFilePath,
+    required String recordId,
+  }) async => throw StateError('broken');
 }

@@ -140,12 +140,15 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
   final List<OtpAuthDeepLinkEvent> _otpAuthEventQueue = [];
   int? _inactivityTimeoutSeconds;
   bool _otpAuthVaultMarkedAvailable = false;
-  bool _isHandlingOtpAuth = false;
-  String? _activeAppleAutofillAssociationDialogId;
+  // The link being asked about or reviewed, null for none.
+  String? _handlingOtpUri;
   // spec-016 US3: one capture confirmation at a time, and one pull per
   // foregrounding — the app is launched again for every save request.
   bool _isAndroidAutofillSaveDialogOpen = false;
   bool _androidAutofillCapturePulled = false;
+  // The captures already asked about: one prompt each, then it waits.
+  final Set<String> _promptedCaptureTokens = {};
+  DateTime? _lastResumeSyncAt;
   // Guards against `_router.dispose()` (below) synchronously cancelling any
   // open session and calling back into `onPaneChanged` -> `setState` while
   // *this* State's own `dispose()` is still running. `mounted` alone does
@@ -250,7 +253,8 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
     // (FR-001). This also runs the editor's discard guard, so switching rows
     // mid-edit asks before throwing the edit away rather than silently
     // dropping it — the same protection a destination change already had.
-    if (_hasDetailSession && !await _router.cancelForDestinationChange()) {
+    // The Waiting screen counts as one.
+    if (!await _router.cancelForDestinationChange()) {
       return;
     }
     // Both guards are needed: `mounted`/`_isDisposing` for this State, and
@@ -342,53 +346,54 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
       return;
     }
 
-    if (_isHandlingOtpAuth) {
-      _otpAuthEventQueue.add(event);
+    // Behind the lock overlay, and one prompt at a time.
+    if (_isLocked || _handlingOtpUri != null) {
+      // Opened twice: one question. Once answered, it may be asked again.
+      if (_handlingOtpUri != otpAuth.uri &&
+          !_otpAuthEventQueue.any((e) => e.otpAuth?.uri == otpAuth.uri)) {
+        _otpAuthEventQueue.add(event);
+      }
       return;
     }
 
-    _isHandlingOtpAuth = true;
+    _handlingOtpUri = otpAuth.uri;
     try {
-      final shouldAdd = await _router.confirm(
+      final decision = await _router.confirm(
         context: context,
         title: 'Add OTP account?',
         body:
             'An OTP account for ${otpAuth.title} was received. Review it before saving to this vault.',
         cancelLabel: 'Not now',
         confirmLabel: 'Review',
+        closeWhen: _session.locked,
       );
 
-      if (shouldAdd != ConfirmDecision.confirm || !mounted) {
+      if (!mounted) return;
+      // Closed by the lock: not an answer, ask again after the unlock.
+      if (_isLocked) {
+        _otpAuthEventQueue.insert(0, event);
         return;
       }
-
-      final payload = await _showEntryDialog(
-        context,
-        initialOtpAuth: otpAuth,
-        router: _router,
-      );
-      if (payload == null || !mounted) {
-        return;
-      }
-
-      context.read<VaultBloc>().add(
-        CreateVaultEntry(
-          title: payload.title,
-          username: payload.username,
-          password: payload.password,
-          url: payload.url,
-          notes: payload.notes,
-          customFields: payload.customFields,
-          attachmentPaths: payload.attachmentPaths,
-        ),
-      );
+      // Any other way out leaves the link in Waiting.
+      if (decision != ConfirmDecision.confirm) return;
+      await _reviewOneTimeCode(context, otpAuth, _router, _session.locked);
+      // The lock closed the editor: ask again after the unlock.
+      if (mounted && _isLocked) _otpAuthEventQueue.insert(0, event);
     } finally {
-      _isHandlingOtpAuth = false;
-      if (mounted && _otpAuthEventQueue.isNotEmpty) {
-        final next = _otpAuthEventQueue.removeAt(0);
-        unawaited(_handleOtpAuthEvent(next));
-      }
+      _handlingOtpUri = null;
+      _askNextOtpAuth();
     }
+  }
+
+  void _askNextOtpAuth() {
+    if (!mounted || _isLocked) return;
+    // Saved or discarded since.
+    final waiting = {
+      for (final link in _otpAuthCoordinator.waiting.value) link.uri,
+    };
+    _otpAuthEventQueue.removeWhere((e) => !waiting.contains(e.otpAuth?.uri));
+    if (_otpAuthEventQueue.isEmpty) return;
+    unawaited(_handleOtpAuthEvent(_otpAuthEventQueue.removeAt(0)));
   }
 
   Future<void> _loadInactivityTimeout() async {
@@ -493,6 +498,12 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
       _lockedAt = null;
     });
     _resetInactivityTimer();
+    // Everything that waited behind the overlay: the state did not change, so
+    // no listener will ask again.
+    _pickUpPendingActions();
+    final state = context.read<VaultBloc>().state;
+    _maybeShowAndroidAutofillSaveDialog(context, state);
+    _askNextOtpAuth();
     // PR #250 review: a resume that locked skipped adoption, and the unlock
     // is the first moment a pending passkey may be asked about again.
     context.read<VaultBloc>().add(const AdoptPendingPasskeys());
@@ -578,8 +589,41 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
       // passkey while the app was away.
       context.read<VaultBloc>().add(const AdoptPendingPasskeys());
     }
+    _pickUpPendingActions();
+  }
+
+  /// What may have queued up while the vault was not in front of the user.
+  /// Nothing is picked up while locked; [_dismissLock] calls this again.
+  void _pickUpPendingActions() {
     // A save request brings the app forward with a new capture waiting.
     _androidAutofillCapturePulled = false;
+    if (_isLocked) return;
+    final bloc = context.read<VaultBloc>();
+    _maybePullAndroidAutofillCapture(context, bloc.state);
+    bloc.add(const RefreshAppleAutofillPendingAssociations());
+    _maybeRetrySync(bloc);
+  }
+
+  /// macOS resumes the app on every focus, so at most one retry a minute.
+  static const _kResumeSyncThrottle = Duration(minutes: 1);
+
+  void _maybeRetrySync(VaultBloc bloc) {
+    final state = bloc.state;
+    // A conflict, a merge and a reconnect each wait for the user.
+    if (state.isLoading ||
+        state.rootGroupId == null ||
+        state.isSaving ||
+        state.syncStatus == DatabaseSyncStatus.conflict ||
+        state.isMergeBusy ||
+        state.mergeReview != null ||
+        state.driveReconnectRequired) {
+      return;
+    }
+    final now = debugLockOverlayNowOverride();
+    final last = _lastResumeSyncAt;
+    if (last != null && now.difference(last) < _kResumeSyncThrottle) return;
+    _lastResumeSyncAt = now;
+    bloc.add(const BackgroundDriveSync());
   }
 
   void _maybeShowAutofillOnboardingDialog() {
@@ -637,6 +681,7 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
     VaultState state,
   ) {
     if (_androidAutofillCapturePulled ||
+        _isLocked ||
         state.isLoading ||
         state.rootGroupId == null) {
       return;
@@ -649,10 +694,19 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
     BuildContext context,
     VaultState state,
   ) {
-    final pending = state.pendingAndroidAutofillSave;
-    if (pending == null || _isAndroidAutofillSaveDialogOpen || state.isSaving) {
+    if (_isLocked || _isAndroidAutofillSaveDialogOpen || state.isSaving) {
       return;
     }
+    // State can outlive a capture whose timer the system held back.
+    final pending = state.pendingAndroidAutofillSaves
+        .where(
+          (save) =>
+              !_promptedCaptureTokens.contains(save.capture.token) &&
+              DateTime.now().millisecondsSinceEpoch < _captureExpiresAt(save),
+        )
+        .firstOrNull;
+    if (pending == null) return;
+    _promptedCaptureTokens.add(pending.capture.token);
     _isAndroidAutofillSaveDialogOpen = true;
     unawaited(_showAndroidAutofillSaveDialog(context, pending));
   }
@@ -683,127 +737,24 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
             : 'A new entry will be created for $account on $target.',
         cancelLabel: 'Not now',
         confirmLabel: isUpdate ? 'Update' : 'Save',
+        closeWhen: _session.locked,
       );
+      if (!mounted) return;
+      // Closed by the lock: not an answer, ask again after the unlock.
+      if (_isLocked) {
+        _promptedCaptureTokens.remove(pending.capture.token);
+        return;
+      }
+      // Any other way out leaves the capture in Waiting.
+      _isAndroidAutofillSaveDialogOpen = false;
       if (decision == ConfirmDecision.confirm) {
-        bloc.add(const ConfirmAndroidAutofillCapture());
-      } else if (decision == ConfirmDecision.cancel) {
-        // An explicit no is remembered, so the same submission is not
-        // offered again (FR-011).
-        bloc.add(const DeclineAndroidAutofillCapture());
-      } else {
-        bloc.add(const CancelAndroidAutofillCapture());
+        bloc.add(ConfirmAndroidAutofillCapture(pending.capture.token));
+      } else if (context.mounted) {
+        _maybeShowAndroidAutofillSaveDialog(context, bloc.state);
       }
     } finally {
       _isAndroidAutofillSaveDialogOpen = false;
     }
-  }
-
-  void _maybeShowAppleAutofillAssociationDialog(VaultState state) {
-    if (state.pendingAppleAutofillAssociations.isEmpty ||
-        state.isSaving ||
-        state.isLoading) {
-      return;
-    }
-
-    final pending = state.pendingAppleAutofillAssociations.first;
-    if (_activeAppleAutofillAssociationDialogId == pending.id) {
-      return;
-    }
-    if (_activeAppleAutofillAssociationDialogId != null) {
-      return;
-    }
-
-    _activeAppleAutofillAssociationDialogId = pending.id;
-    unawaited(
-      _showAppleAutofillAssociationDialog(
-        state: state,
-        id: pending.id,
-        entryId: pending.entryId,
-        displayService: pending.displayService,
-        serviceIdentifierValue: pending.serviceIdentifierValue,
-      ),
-    );
-  }
-
-  Future<void> _showAppleAutofillAssociationDialog({
-    required VaultState state,
-    required String id,
-    required String entryId,
-    required String displayService,
-    required String serviceIdentifierValue,
-  }) async {
-    try {
-      final entry = _findVaultEntryById(state, entryId);
-      final target = _appleAutofillAssociationTargetLabel(
-        displayService: displayService,
-        serviceIdentifierValue: serviceIdentifierValue,
-      );
-
-      // spec-006 T7/FR-5: Target / Entry / Username rows (screen 7) instead
-      // of the generic title/body the `_router.confirm` builds — same
-      // `ConfirmationSurface` presentation, same Confirm/Reject decision the
-      // pending-association flow already acts on below, unchanged.
-      final shouldLink = await _router.open<ConfirmDecision>(
-        context: context,
-        surface: ConfirmationSurface<ConfirmDecision>(
-          builder: (surfaceContext) => _LinkAutofillCredentialDialog(
-            target: target,
-            entryTitle: entry == null
-                ? null
-                : (entry.title.isEmpty ? '(Untitled)' : entry.title),
-            username: entry == null
-                ? null
-                : (entry.username.isEmpty ? 'No username' : entry.username),
-            onReject: () =>
-                VaultOperationScope.of(surfaceContext)
-                    .complete(ConfirmDecision.cancel),
-            onLink: () =>
-                VaultOperationScope.of(surfaceContext)
-                    .complete(ConfirmDecision.confirm),
-          ),
-        ),
-      );
-
-      if (!mounted || shouldLink == null) {
-        return;
-      }
-
-      context.read<VaultBloc>().add(
-        shouldLink == ConfirmDecision.confirm
-            ? ConfirmAppleAutofillPendingAssociation(id)
-            : RejectAppleAutofillPendingAssociation(id),
-      );
-    } finally {
-      if (_activeAppleAutofillAssociationDialogId == id) {
-        _activeAppleAutofillAssociationDialogId = null;
-      }
-    }
-  }
-
-  VaultEntry? _findVaultEntryById(VaultState state, String entryId) {
-    for (final entry in state.allEntries) {
-      if (entry.id == entryId) {
-        return entry;
-      }
-    }
-    return null;
-  }
-
-  String _appleAutofillAssociationTargetLabel({
-    required String displayService,
-    required String serviceIdentifierValue,
-  }) {
-    final display = displayService.trim();
-    if (display.isNotEmpty) {
-      return display;
-    }
-
-    final serviceIdentifier = serviceIdentifierValue.trim();
-    if (serviceIdentifier.isNotEmpty) {
-      return serviceIdentifier;
-    }
-
-    return 'Unknown service';
   }
 
   /// Issue #276 / GLOSSARY "Back step": what one system back undoes here, or
@@ -958,7 +909,6 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
                       ).whenComplete(() => _syncConflictSheetOpen = false),
                     );
                   }
-                  _maybeShowAppleAutofillAssociationDialog(state);
                   _maybePullAndroidAutofillCapture(context, state);
                   _maybeShowAndroidAutofillSaveDialog(context, state);
                 },
@@ -1029,9 +979,8 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
                                         height: _VaultUiTokens.panelGap,
                                       ),
                                     ],
-                                    // 009 / B005: browser-generated pending
-                                    // secret awaiting the app's confirm/save.
-                                    const _PendingGenerationBanner(),
+                                    // Whatever needs an answer, in one row.
+                                    const _WaitingRow(),
                                     // spec 023 T502: the bridge's sign-in
                                     // confirmation. Draws nothing until a
                                     // page asks for a signature.
@@ -1089,11 +1038,6 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
                             },
                           ),
                         ),
-                        // Passkeys-all-platforms T014: draws nothing; asks
-                        // the adoption questions. Here, not in the vault
-                        // pane, so it is mounted once for every destination:
-                        // the Settings "Passkeys waiting" row asks too.
-                        const _PasskeyAdoptionListener(),
                         BlocSelector<VaultBloc, VaultState, bool>(
                           selector: (state) => state.isSaving,
                           builder: (context, isSaving) {
@@ -1473,73 +1417,111 @@ class _VaultTabBar extends StatelessWidget {
     return ColoredBox(
       key: const ValueKey('vault-tab-bar'),
       color: colors.surface,
-      child: SizedBox(
-        height: 82,
-        child: Padding(
-          padding: const EdgeInsets.only(top: 10, bottom: 22),
-          child: Row(
-            children: [
-              for (final destination in VaultDestination.values)
-                Expanded(
-                  child: Semantics(
-                    selected: destination == selected,
-                    button: true,
-                    label: destination.label,
-                    child: InkWell(
-                      onTap: () => onSelected(destination),
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          // FR-018: same treatment as the rail — one selected
-                          // recipe for the chrome, whichever shape it takes.
-                          _AttentionBadge(
-                            visible:
-                                settingsNeedsAttention &&
-                                destination == VaultDestination.settings,
-                            child: DecoratedBox(
-                              decoration: BoxDecoration(
-                                color: destination == selected
-                                    ? AppColors.accent200
-                                    : Colors.transparent,
-                                borderRadius: BorderRadius.circular(
-                                  AppRadii.iconSquare,
-                                ),
-                              ),
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 12,
-                                  vertical: 2,
-                                ),
-                                child: KvIcon(
-                                  glyph: destination.glyph,
-                                  size: 23,
+      // A floor, not a fixed height: scaled labels grow the bar.
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 82),
+        child: IntrinsicHeight(
+          child: Padding(
+            padding: const EdgeInsets.only(top: 10, bottom: 22),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (final destination in VaultDestination.values)
+                  Expanded(
+                    child: Semantics(
+                      selected: destination == selected,
+                      button: true,
+                      label: destination.label,
+                      child: InkWell(
+                        onTap: () => onSelected(destination),
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            // FR-018: same treatment as the rail — one selected
+                            // recipe for the chrome, whichever shape it takes.
+                            _DestinationBadge(
+                              destination: destination,
+                              selected: selected,
+                              settingsNeedsAttention: settingsNeedsAttention,
+                              child: DecoratedBox(
+                                decoration: BoxDecoration(
                                   color: destination == selected
-                                      ? AppColors.accent800
-                                      : colors.textSecondary,
+                                      ? AppColors.accent200
+                                      : Colors.transparent,
+                                  borderRadius: BorderRadius.circular(
+                                    AppRadii.iconSquare,
+                                  ),
+                                ),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                    vertical: 2,
+                                  ),
+                                  child: KvIcon(
+                                    glyph: destination.glyph,
+                                    size: 23,
+                                    color: destination == selected
+                                        ? AppColors.accent800
+                                        : colors.textSecondary,
+                                  ),
                                 ),
                               ),
                             ),
-                          ),
-                          const SizedBox(height: 3),
-                          Text(
-                            destination.label,
-                            style: TextStyle(
-                              fontSize: 10.5,
-                              color: destination == selected
-                                  ? AppColors.accent800
-                                  : colors.textSecondary,
+                            const SizedBox(height: 3),
+                            Text(
+                              destination.label,
+                              style: TextStyle(
+                                fontSize: 10.5,
+                                color: destination == selected
+                                    ? AppColors.accent800
+                                    : colors.textSecondary,
+                              ),
                             ),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
                     ),
                   ),
-                ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
     );
+  }
+}
+
+/// Which destination carries the attention dot: Vault while something waits
+/// and another destination is showing, Sync while it needs a look, Settings
+/// while auto-lock is unset.
+class _DestinationBadge extends StatelessWidget {
+  const _DestinationBadge({
+    required this.destination,
+    required this.selected,
+    required this.settingsNeedsAttention,
+    required this.child,
+  });
+
+  final VaultDestination destination;
+  final VaultDestination selected;
+  final bool settingsNeedsAttention;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    Widget badge(bool visible) =>
+        _AttentionBadge(visible: visible, child: child);
+    return switch (destination) {
+      VaultDestination.vault when selected != VaultDestination.vault =>
+        _WaitingBuilder(builder: (_, sources) => badge(sources.count > 0)),
+      VaultDestination.sync => BlocSelector<VaultBloc, VaultState, bool>(
+        selector: (state) => _syncProblem(state) != null,
+        builder: (_, problem) => badge(problem),
+      ),
+      _ => badge(
+        destination == VaultDestination.settings && settingsNeedsAttention,
+      ),
+    };
   }
 }
 
@@ -1598,16 +1580,16 @@ class _VaultRail extends StatelessWidget {
     final colors = Theme.of(context).extension<CustodeColors>()!;
     Widget button(VaultDestination destination) {
       final isSelected = destination == selected;
-      final showsBadge =
-          settingsNeedsAttention && destination == VaultDestination.settings;
       return Semantics(
         selected: isSelected,
         button: true,
         label: destination.label,
         child: SizedBox.square(
           dimension: 36,
-          child: _AttentionBadge(
-            visible: showsBadge,
+          child: _DestinationBadge(
+            destination: destination,
+            selected: selected,
+            settingsNeedsAttention: settingsNeedsAttention,
             child: DecoratedBox(
               // spec-019 FR-018 / C-03-14: the selected destination is a filled
               // tile, not a recoloured glyph. The `Semantics(selected:)` above
@@ -1760,12 +1742,27 @@ class _VaultDestinationScaffold extends StatelessWidget {
 /// add, drawn with the app's circle buttons. The sync and overflow controls
 /// left this header — hygiene and database actions live in their own
 /// destinations.
+/// A sync that needs a look: a status, never an item in Waiting.
+String? _syncProblem(VaultState state) {
+  if (!state.isDriveLinked) return null;
+  if (state.syncStatus == DatabaseSyncStatus.conflict) {
+    return 'Both versions changed';
+  }
+  if (state.isOffline) return 'Waiting for a connection';
+  if (state.syncStatus == DatabaseSyncStatus.error) return 'Sync failed';
+  return null;
+}
+
 /// One line under the vault's name, everywhere the name appears: when the
 /// database is linked to Drive it says how fresh the copy is, otherwise it
 /// says plainly that this is a local, unsynced file.
 String _vaultSyncStatusLabel(VaultState state) {
   if (!state.isDriveLinked) {
     return 'Local vault, not synced';
+  }
+  final problem = _syncProblem(state);
+  if (problem != null) {
+    return problem;
   }
   final lastSyncAt = state.lastSyncAt;
   if (lastSyncAt == null) {
@@ -1808,6 +1805,7 @@ class _VaultNameHeader extends StatelessWidget {
           previous.lastSyncAt != current.lastSyncAt ||
           previous.syncStatus != current.syncStatus ||
           previous.syncError != current.syncError ||
+          previous.isOffline != current.isOffline ||
           previous.isSyncing != current.isSyncing,
       builder: (context, state) {
         return Column(

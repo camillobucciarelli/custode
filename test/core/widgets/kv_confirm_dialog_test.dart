@@ -1,3 +1,5 @@
+import 'dart:async';
+
 // `closeWhen`, added for spec 023's passkey prompts: a confirmation whose
 // subject stops being true while the user is reading it must not stay on
 // screen. The passkey request behind such a dialog has its own deadline, and a
@@ -96,5 +98,50 @@ void main() {
 
     expect(find.text('open'), findsOneWidget);
     close.dispose();
+  });
+
+  testWidgets('closeWhen removes its own dialog, not what was pushed over it', (
+    tester,
+  ) async {
+    final close = ValueNotifier<bool>(false);
+    addTearDown(close.dispose);
+    late BuildContext context;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (c) {
+            context = c;
+            return const SizedBox();
+          },
+        ),
+      ),
+    );
+    bool? result = true;
+    unawaited(
+      showKvConfirmDialog(
+        context,
+        title: 'Under',
+        body: 'b',
+        confirmLabel: 'OK',
+        closeWhen: close,
+      ).then((value) => result = value),
+    );
+    await tester.pumpAndSettle();
+    unawaited(
+      showKvConfirmDialog(
+        context,
+        title: 'Over',
+        body: 'b',
+        confirmLabel: 'Fine',
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    close.value = true;
+    await tester.pumpAndSettle();
+
+    expect(find.text('Under'), findsNothing);
+    expect(find.text('Over'), findsOneWidget);
+    expect(result, isNull);
   });
 }

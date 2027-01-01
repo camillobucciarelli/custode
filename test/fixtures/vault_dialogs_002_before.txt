@@ -68,4 +68,6 @@
 16|_startCsvImportFlow|Import CSV|-|Import|CsvImportResult?|route|pane
 17|_handleOtpAuthEvent|Add OTP account?|An OTP account for {otpAuth.title} was received. Review it before saving to this vault.|Review|ConfirmDecision?|dialog|dialog
 18|_closeCurrentDatabaseAndSelectAnother|Close database|Close this database and return to file selection? Saved credentials for the current database will be removed.|Close database|ConfirmDecision?|dialog|dialog
-19|_showAppleAutofillAssociationDialog|Link AutoFill credential?|Target: {target}\n\n{entrySummary}\n\nThis association updates the vault only after you confirm.|Link|ConfirmDecision?|dialog|dialog
+# 2026-12: row 19's link dialog is retired. The same two answers are a card
+# on the Waiting screen, which opens by the health-category rule.
+19|_openWaiting|Site links|Link to {entry} · {user}|Link|VaultDone?|route|pane
