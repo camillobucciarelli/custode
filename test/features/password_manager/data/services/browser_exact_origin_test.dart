@@ -369,7 +369,8 @@ void main() {
       final rules = publicSuffixListData.split('\n');
       final parents = [
         for (final rule in rules)
-          if (rule.startsWith('*.') && !rules.contains('!www.${rule.substring(2)}'))
+          if (rule.startsWith('*.') &&
+              !rules.contains('!www.${rule.substring(2)}'))
             rule.substring(2),
       ];
       expect(parents, contains('eth.limo'));
