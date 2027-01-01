@@ -292,6 +292,18 @@ void main() {
     });
   });
 
+  test('a placeholder never reaches the file', () async {
+    await publish();
+    var id = dataOf(await capture(password: '{PASSWORD}'))['proposalId'];
+    final bytes = await File(databasePath).readAsBytes();
+    expect(dataOf(await answer(id, 'save')), {'result': 'refused'});
+    expect(await File(databasePath).readAsBytes(), bytes);
+
+    id = dataOf(await capture(username: '{S:x}'))['proposalId'];
+    expect(dataOf(await answer(id, 'save')), {'result': 'saved'});
+    expect((await entries()).single.username, '(S:x)');
+  });
+
   test('only a page of the same site may show the question', () async {
     await publish();
     final id = dataOf(await capture())['proposalId'];

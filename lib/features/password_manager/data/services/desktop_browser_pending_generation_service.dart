@@ -158,6 +158,22 @@ class DesktopBrowserPendingGenerationService {
     );
   }
 
+  /// Undoes [consume] when the save it was for failed: same id, same expiry.
+  ///
+  /// False, and nothing is held, when the record expired or [clearAll] removed
+  /// it meanwhile: the secret must not outlive the session it belongs to.
+  bool restore(String id, {required String password}) {
+    final record = _records[id];
+    if (record == null || record.state != PendingGeneratedEntryState.consumed) {
+      return false;
+    }
+    record.state = PendingGeneratedEntryState.pending;
+    record.password = password;
+    _expireStale();
+    _publishPending();
+    return record.state == PendingGeneratedEntryState.pending;
+  }
+
   /// Explicit rejection: clears the secret, keeps the terminal state.
   bool reject(String id) {
     _expireStale();

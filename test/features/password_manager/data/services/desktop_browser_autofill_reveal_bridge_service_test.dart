@@ -2117,6 +2117,25 @@ void main() {
       },
     );
 
+    test(
+      'a site name cannot bring a placeholder into title or website',
+      () async {
+        // Chrome takes braces in a host; the title and website come from it.
+        final (:descriptor, :prompts, :writes) = await startForCreate();
+        await _postBridge(
+          descriptor: descriptor,
+          path: '/passkey-create',
+          body: {
+            ...createBody(descriptor),
+            'origin': 'https://{password}.example.com',
+            'rpId': '{password}.example.com',
+          },
+        );
+        expect(prompts, isEmpty);
+        expect(writes, isEmpty);
+      },
+    );
+
     test('a registration that only prefers a check goes on without', () async {
       for (final asked in ['preferred', null]) {
         final verified = <bool>[];

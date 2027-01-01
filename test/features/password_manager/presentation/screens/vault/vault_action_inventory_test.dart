@@ -68,12 +68,13 @@ void main() {
     // file) and its one unique action became the 'Rename database' row.
     'Delete',
     'Discard',
-    'Dismiss',
+    // 2026-12: the Waiting screen replaced the generated-password banner
+    // (its 'Dismiss' is the card's 'Discard') and the site link dialog (its
+    // 'Target' and 'Entry' rows are the card's title and 'Link to …' line).
     // 'Drive', the conflict sheet's cloud side, is the linked provider's short
     // name since spec 010 T020: an expression, pinned by the widget tests.
     'Edit',
     'Empty bin',
-    'Entry',
     'Folder actions',
     'Generate secure password',
     'Import from CSV',
@@ -112,7 +113,6 @@ void main() {
     'Scan QR',
     'Show password',
     'Special characters (!@#...)',
-    'Target',
     'This device',
     'Unlock with biometrics',
     'Unlock with biometrics',

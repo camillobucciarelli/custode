@@ -294,6 +294,53 @@ void main() {
       expect(passkey.userHandle, isNotEmpty);
     });
 
+    test(
+      'no placeholder reaches the vault, on a new record or an old one',
+      () async {
+        const name = 'ada\u202e {REF:P@I:46C9B1FFBD4ABC4BBB260C6190BAD20C}';
+        for (final entryId in [null, 'e1']) {
+          final (:coordinator, :service, files: _) = build();
+          final result = await coordinator.createPasskey(
+            databasePath: databasePath,
+            entryId: entryId,
+            relyingPartyId: 'webauthn.io',
+            username: name,
+          );
+          // The passkey's own field too: KeePassXC expands custom fields when
+          // they are copied.
+          final stored = result.created!.passkey.username;
+          expect(
+            stored,
+            'ada\u202e (REF:P@I:46C9B1FFBD4ABC4BBB260C6190BAD20C)',
+          );
+          if (entryId == null) {
+            final (_, title, username, url, _) = service.records.single;
+            expect(username, stored);
+            expect('$title$url', isNot(contains('{')));
+          }
+        }
+      },
+    );
+
+    test(
+      'an id that is no hostname writes nothing, not even a backup',
+      () async {
+        for (final entryId in [null, 'e1']) {
+          final (:coordinator, :service, files: _) = build();
+          final result = await coordinator.createPasskey(
+            databasePath: databasePath,
+            entryId: entryId,
+            relyingPartyId: 'example.com/{password}',
+            username: 'ada',
+          );
+          expect(result.outcome, PasskeyOutcome.failed);
+          expect(service.records, isEmpty);
+          expect(service.creates, isEmpty);
+          expect(createBackups(), isEmpty);
+        }
+      },
+    );
+
     test('a failed new record returns no credential to report', () async {
       final (:coordinator, :service, files: _) = build();
       service.createError = StateError('save failed');

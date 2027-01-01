@@ -208,6 +208,35 @@ void main() {
     expect(await decision, isNull);
   });
 
+  testWidgets('the prompt shows the name as it will be stored', (tester) async {
+    final approvals = await pumpShell(tester);
+    for (final (name, shown, note) in [
+      ('ada@example.com', 'ada@example.com', null),
+      ('{PASSWORD}', '(PASSWORD)', null),
+      ('a\u202eb', 'ab', 'All 3 characters are saved'),
+      ('a\nb', 'a b', 'All 3 characters are saved'),
+      ('x' * 300, '${'x' * 63}…', 'All 300 characters are saved'),
+    ]) {
+      final decision = approvals.requestCreation(
+        PasskeyCreationPrompt(
+          relyingPartyId: 'webauthn.io',
+          origin: 'https://webauthn.io',
+          username: name,
+          candidateEntries: const [],
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Username: $shown\n'), findsOneWidget);
+      expect(
+        find.textContaining(note ?? 'characters are saved'),
+        note == null ? findsNothing : findsOneWidget,
+      );
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(await decision, isNull);
+    }
+  });
+
   testWidgets('no matching record → cancelling makes none', (tester) async {
     final approvals = await pumpShell(tester);
 

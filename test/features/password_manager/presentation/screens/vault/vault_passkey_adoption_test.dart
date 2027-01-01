@@ -1,7 +1,8 @@
-// Passkeys-all-platforms T014 — the adoption questions in the vault shell.
+// Passkeys-all-platforms T014 — the adoption questions, on the Waiting
+// screen.
 //
 // Each case asserts what the coordinator was handed, not only what appeared:
-// a dialog that reads right but resolves the wrong record or decision would
+// a card that reads right but resolves the wrong record or decision would
 // pass a screenshot.
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
@@ -102,6 +103,8 @@ void main() {
     bool locksOnInactivity = false,
     int waiting = 0,
     DesktopPasskeyApprovalService? approvals,
+    bool open = true,
+    List<PendingPasskeyFailure> failures = const [],
   }) async {
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1;
@@ -113,6 +116,7 @@ void main() {
       adoptResult: PendingPasskeyAdoptionResult(
         clashes: clashes,
         otherVault: otherVault,
+        failures: failures,
       ),
       actionResult: actionResult,
     );
@@ -127,13 +131,37 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    if (open) await _openRow(tester);
     return coordinator;
   }
 
-  // PR #250 review: the dialogs are root-navigator routes above the lock
+  testWidgets('a name the site made up stays on its own line', (tester) async {
+    await pumpShell(
+      tester,
+      clashes: const [
+        PasskeyClashRequest(
+          recordId: 'r-clash',
+          rpId: 'webauthn.io',
+          username: 'ada\n\u202ehttps://google.com',
+          candidateEntryIds: ['e-root'],
+        ),
+      ],
+    );
+    expect(find.textContaining('ada https://google.com'), findsWidgets);
+
+    await tester.tap(find.text('Replace…'));
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining('“ada https://google.com” on webauthn.io'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('\u202e'), findsNothing);
+  });
+
+  // The dialogs and the page are root-navigator routes above the lock
   // overlay, and the inactivity lock keeps the session secret, so an answer
   // given over the overlay would still write or delete.
-  group('vault locks while a question is open', () {
+  group('vault locks while Waiting is open', () {
     Future<void> lock(WidgetTester tester) async {
       await tester.pump(const Duration(seconds: 3));
       await tester.pumpAndSettle();
@@ -141,6 +169,8 @@ void main() {
         find.textContaining('is still open in memory', skipOffstage: false),
         findsOneWidget,
       );
+      expect(_page, findsNothing);
+      expect(find.byType(AlertDialog), findsNothing);
     }
 
     void expectNothingCalled(FakePendingPasskeyAdoptionCoordinator c) {
@@ -149,59 +179,43 @@ void main() {
       expect(c.discarded, isEmpty);
     }
 
-    testWidgets('the clash dialog closes and nothing is resolved', (
-      tester,
-    ) async {
+    testWidgets('the page closes and the overlay only counts', (tester) async {
       final coordinator = await pumpShell(
         tester,
         clashes: [_clash],
-        locksOnInactivity: true,
-      );
-      expect(find.text('Replace the passkey for webauthn.io?'), findsOneWidget);
-
-      await lock(tester);
-
-      expect(find.byType(AlertDialog), findsNothing);
-      expect(find.text('Replace old passkey'), findsNothing);
-      expect(find.text('Keep both'), findsNothing);
-      expectNothingCalled(coordinator);
-    });
-
-    testWidgets('the other-vault dialog closes and nothing is moved', (
-      tester,
-    ) async {
-      final coordinator = await pumpShell(
-        tester,
         otherVault: [_other],
         locksOnInactivity: true,
       );
-      expect(find.text('Move to this vault'), findsOneWidget);
+      expect(_page, findsOneWidget);
 
       await lock(tester);
 
-      expect(find.byType(AlertDialog), findsNothing);
+      expect(
+        find.text('2 items are waiting\nUnlock to review them.'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('webauthn.io'), findsNothing);
+      expect(find.textContaining('ada@example.com'), findsNothing);
       expectNothingCalled(coordinator);
     });
 
-    for (final (choice, confirmTitle) in [
-      ('Move to this vault', 'Move this passkey to this vault?'),
-      ('Discard', 'Discard this passkey?'),
+    for (final (choice, dialogTitle) in [
+      ('Replace…', 'Replace the passkey for webauthn.io?'),
+      ('Discard…', 'Discard this passkey?'),
     ]) {
-      testWidgets('the "$choice" confirmation closes and nothing happens', (
-        tester,
-      ) async {
+      testWidgets('the "$choice" dialog closes with it', (tester) async {
         final coordinator = await pumpShell(
           tester,
+          clashes: [_clash],
           otherVault: [_other],
           locksOnInactivity: true,
         );
         await tester.tap(find.text(choice));
         await tester.pumpAndSettle();
-        expect(find.text(confirmTitle), findsOneWidget);
+        expect(find.text(dialogTitle), findsOneWidget);
 
         await lock(tester);
 
-        expect(find.byType(AlertDialog), findsNothing);
         expectNothingCalled(coordinator);
       });
     }
@@ -230,28 +244,6 @@ void main() {
       await tester.pumpWidget(const SizedBox());
     });
 
-    testWidgets('a vault that starts locked asks nothing', (tester) async {
-      tester.view.physicalSize = const Size(390, 844);
-      tester.view.devicePixelRatio = 1;
-      addTearDown(tester.view.resetPhysicalSize);
-      addTearDown(tester.view.resetDevicePixelRatio);
-      await tester.pumpWidget(
-        await pumpableVaultShell(
-          vaultKdbxService: FakeVaultKdbxService(snapshot: nestedSnapshot()),
-          pendingPasskeyAdoptionCoordinator:
-              FakePendingPasskeyAdoptionCoordinator(
-                adoptResult: const PendingPasskeyAdoptionResult(
-                  clashes: [_clash],
-                ),
-              ),
-          debugInitiallyLocked: true,
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      expect(find.byType(AlertDialog), findsNothing);
-    });
-
     // PR #250 review: a resume that locked skipped adoption, so the unlock
     // has to run it.
     testWidgets('unlocking the overlay adopts what is waiting', (tester) async {
@@ -278,52 +270,55 @@ void main() {
     });
   });
 
-  // PR #250 review: the listener used to live in the vault pane, which the
-  // Settings destination replaces, so the row's question never appeared.
-  testWidgets(
-    'the Settings row asks a deferred clash without leaving Settings',
-    (tester) async {
-      final coordinator = await pumpShell(
-        tester,
-        clashes: [_clash],
-        waiting: 1,
-      );
-      await tester.tap(find.text('Decide later'));
-      await tester.pumpAndSettle();
-      expect(find.byType(AlertDialog), findsNothing);
+  testWidgets('a question raises the row and dot, never a dialog', (
+    tester,
+  ) async {
+    await pumpShell(tester, clashes: [_clash], open: false);
 
-      await tester.tap(
-        find.descendant(
-          of: find.byKey(const ValueKey('vault-tab-bar')),
-          matching: find.text('Settings'),
-        ),
-      );
-      await tester.pumpAndSettle();
-      await tester.ensureVisible(find.text('Passkeys waiting'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Passkeys waiting'));
-      await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(find.text('1 item waiting'), findsOneWidget);
+    expect(find.textContaining('Next expires'), findsNothing);
+  });
 
-      expect(find.text('Replace the passkey for webauthn.io?'), findsOneWidget);
-      expect(find.byType(AlertDialog), findsOneWidget);
+  testWidgets('the Settings row opens Waiting', (tester) async {
+    final coordinator = await pumpShell(
+      tester,
+      clashes: [_clash],
+      waiting: 1,
+      open: false,
+    );
+    await tester.tap(
+      find.descendant(
+        of: find.byKey(const ValueKey('vault-tab-bar')),
+        matching: find.text('Settings'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Passkeys waiting'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Passkeys waiting'));
+    await tester.pumpAndSettle();
 
-      await tester.tap(find.text('Keep both'));
-      await tester.pumpAndSettle();
-      expect(coordinator.clashDecisions, [
-        ('r-clash', PasskeyClashDecision.keepBoth, null),
-      ]);
-    },
-  );
+    expect(_page, findsOneWidget);
+    await tester.tap(find.text('Keep both'));
+    await tester.pumpAndSettle();
+    expect(coordinator.clashDecisions, [
+      ('r-clash', PasskeyClashDecision.keepBoth, null),
+    ]);
+  });
 
   group('clash', () {
-    testWidgets('names site, account and the backup; keep both is explicit', (
+    testWidgets('names site and account; keep both is explicit', (
       tester,
     ) async {
       final coordinator = await pumpShell(tester, clashes: [_clash]);
 
-      expect(find.text('Replace the passkey for webauthn.io?'), findsOneWidget);
-      expect(find.textContaining('“ada@example.com”'), findsOneWidget);
-      expect(find.textContaining('A dated backup'), findsOneWidget);
+      expect(
+        find.text('This account already has a passkey in your vault'),
+        findsOneWidget,
+      );
+      expect(find.text('webauthn.io'), findsOneWidget);
+      expect(find.text('ada@example.com'), findsOneWidget);
 
       await tester.tap(find.text('Keep both'));
       await tester.pumpAndSettle();
@@ -331,11 +326,18 @@ void main() {
       expect(coordinator.clashDecisions, [
         ('r-clash', PasskeyClashDecision.keepBoth, null),
       ]);
+      expect(find.text('Nothing is waiting'), findsOneWidget);
     });
 
-    testWidgets('replace hands over the chosen entry', (tester) async {
+    testWidgets('replace warns, then hands over the chosen entry', (
+      tester,
+    ) async {
       final coordinator = await pumpShell(tester, clashes: [_clash]);
 
+      await tester.tap(find.text('Replace…'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('cannot be recovered'), findsOneWidget);
+      expect(find.textContaining('A dated backup'), findsOneWidget);
       await tester.tap(find.text('Replace old passkey'));
       await tester.pumpAndSettle();
 
@@ -359,6 +361,8 @@ void main() {
         ],
       );
 
+      await tester.tap(find.text('Replace…'));
+      await tester.pumpAndSettle();
       expect(find.text('Replace old passkey'), findsNothing);
       await tester.tap(find.text('Replace the one on “Borealis”'));
       await tester.pumpAndSettle();
@@ -368,14 +372,23 @@ void main() {
       ]);
     });
 
-    testWidgets('deciding later calls nothing', (tester) async {
+    testWidgets('cancelling the warning keeps the item', (tester) async {
       final coordinator = await pumpShell(tester, clashes: [_clash]);
 
-      await tester.tap(find.text('Decide later'));
+      await tester.tap(find.text('Replace…'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Cancel'));
       await tester.pumpAndSettle();
 
       expect(coordinator.clashDecisions, isEmpty);
-      expect(find.text('Replace the passkey for webauthn.io?'), findsNothing);
+      expect(find.text('Keep both'), findsOneWidget);
+    });
+
+    testWidgets('is never offered for discard', (tester) async {
+      await pumpShell(tester, clashes: [_clash]);
+
+      expect(find.textContaining('Discard'), findsNothing);
+      expect(find.byType(Dismissible), findsNothing);
     });
   });
 
@@ -383,30 +396,13 @@ void main() {
     testWidgets('names the vault when it is known', (tester) async {
       await pumpShell(tester, otherVault: [_otherNamed]);
 
-      expect(
-        find.text('A passkey for example.org belongs to the vault “Work”'),
-        findsOneWidget,
-      );
-      expect(
-        find.textContaining('for the vault “Work”, not this one'),
-        findsOneWidget,
-      );
+      expect(find.text('Created for the vault “Work”'), findsOneWidget);
     });
 
-    testWidgets('move asks for confirmation, then moves', (tester) async {
+    testWidgets('move moves', (tester) async {
       final coordinator = await pumpShell(tester, otherVault: [_other]);
 
-      expect(
-        find.text('A passkey for example.org belongs to another vault'),
-        findsOneWidget,
-      );
-      await tester.tap(find.text('Move to this vault'));
-      await tester.pumpAndSettle();
-
-      // Nothing has been moved yet: the confirmation is on screen.
-      expect(find.text('Move this passkey to this vault?'), findsOneWidget);
-      expect(coordinator.moved, isEmpty);
-
+      expect(find.text('Created for another vault'), findsOneWidget);
       await tester.tap(find.text('Move to this vault'));
       await tester.pumpAndSettle();
 
@@ -414,51 +410,38 @@ void main() {
       expect(coordinator.discarded, isEmpty);
     });
 
-    testWidgets('declining the move confirmation moves nothing', (
+    testWidgets('discard warns, focuses Cancel, and only then deletes', (
       tester,
     ) async {
       final coordinator = await pumpShell(tester, otherVault: [_other]);
 
-      await tester.tap(find.text('Move to this vault'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Cancel'));
-      await tester.pumpAndSettle();
-
-      expect(coordinator.moved, isEmpty);
-      expect(coordinator.discarded, isEmpty);
-    });
-
-    testWidgets('discard says it is permanent and only then deletes', (
-      tester,
-    ) async {
-      final coordinator = await pumpShell(tester, otherVault: [_other]);
-
-      await tester.tap(find.text('Discard'));
+      await tester.tap(find.text('Discard…'));
       await tester.pumpAndSettle();
 
       expect(find.text('Discard this passkey?'), findsOneWidget);
-      expect(find.textContaining('This is permanent'), findsOneWidget);
-      expect(find.textContaining('will stop working'), findsOneWidget);
+      expect(
+        find.text(
+          'example.org already uses this passkey. If you discard it, you may '
+          'be locked out of that account. Make sure you can sign in another '
+          "way first. This can't be undone.",
+        ),
+        findsOneWidget,
+      );
+      expect(coordinator.discarded, isEmpty);
+      // Enter on an untouched dialog must be the harmless answer.
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
       expect(coordinator.discarded, isEmpty);
 
+      await tester.tap(find.text('Discard…'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Discard passkey'));
       await tester.pumpAndSettle();
 
       expect(coordinator.discarded, ['r-other']);
       expect(coordinator.moved, isEmpty);
-    });
-
-    testWidgets('declining the discard confirmation deletes nothing', (
-      tester,
-    ) async {
-      final coordinator = await pumpShell(tester, otherVault: [_other]);
-
-      await tester.tap(find.text('Discard'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Cancel'));
-      await tester.pumpAndSettle();
-
-      expect(coordinator.discarded, isEmpty);
+      expect(find.text('Nothing is waiting'), findsOneWidget);
     });
   });
 
@@ -491,38 +474,70 @@ void main() {
           'Passkey for webauthn.io (ada@example.com) was added to your vault. '
           'A backup was saved as v.pre-adopt-passkey.kdbx.',
         ),
-        findsOneWidget,
+        findsWidgets,
       );
     });
 
-    testWidgets('failure shows the backup path and deletes nothing', (
-      tester,
-    ) async {
+    const failed = PendingPasskeyFailure(
+      recordId: 'r-clash',
+      rpId: 'webauthn.io',
+      username: 'ada@example.com',
+      stage: PendingPasskeyFailureStage.write,
+      errorType: 'StateError',
+    );
+
+    testWidgets('a failed answer keeps the item and says so', (tester) async {
       await pumpShell(
         tester,
         clashes: [_clash],
-        actionResult: const PendingPasskeyAdoptionResult(
-          failures: [
-            PendingPasskeyFailure(
-              recordId: 'r-clash',
-              rpId: 'webauthn.io',
-              username: 'ada@example.com',
-              stage: PendingPasskeyFailureStage.write,
-              errorType: 'StateError',
-              backupPath: '/tmp/v.pre-adopt-passkey.kdbx',
-            ),
-          ],
-        ),
+        actionResult: const PendingPasskeyAdoptionResult(failures: [failed]),
       );
 
       await tester.tap(find.text('Keep both'));
       await tester.pumpAndSettle();
 
-      expect(find.textContaining('nothing was deleted'), findsOneWidget);
+      expect(find.text('Keep both'), findsOneWidget);
       expect(
-        find.textContaining('The backup v.pre-adopt-passkey.kdbx was kept.'),
+        find.descendant(
+          of: _page,
+          matching: find.text("Couldn't save. Nothing was changed."),
+        ),
+        findsWidgets,
+      );
+    });
+
+    testWidgets('an id that is no address says so', (tester) async {
+      await pumpShell(
+        tester,
+        failures: const [
+          PendingPasskeyFailure(
+            recordId: 'r-bad',
+            rpId: '{password}\u202e',
+            username: 'ada',
+            stage: PendingPasskeyFailureStage.invalidSite,
+            errorType: 'FormatException',
+          ),
+        ],
+      );
+      expect(find.text('{password}'), findsOneWidget);
+      expect(
+        find.textContaining("its site isn't a valid address"),
         findsOneWidget,
       );
+    });
+
+    testWidgets('a failed automatic write offers another try', (tester) async {
+      final coordinator = await pumpShell(tester, failures: [failed]);
+
+      expect(
+        find.text("Couldn't be added. It is still waiting."),
+        findsOneWidget,
+      );
+      expect(find.textContaining('Discard'), findsNothing);
+      final runs = coordinator.adoptCalls;
+      await tester.tap(find.text('Try again'));
+      await tester.pumpAndSettle();
+      expect(coordinator.adoptCalls, runs + 1);
     });
 
     testWidgets('unreadable records are counted, with no discard action', (
@@ -543,18 +558,21 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      expect(find.text('3 items waiting'), findsOneWidget);
+      await _openRow(tester);
 
       expect(
         find.text('3 waiting passkeys could not be read.'),
         findsOneWidget,
       );
-      expect(find.text('Discard'), findsNothing);
+      expect(find.textContaining('Discard'), findsNothing);
     });
   });
+}
 
-  testWidgets('nothing waiting shows nothing', (tester) async {
-    await pumpShell(tester);
+final _page = find.byKey(const ValueKey('waiting-page'));
 
-    expect(find.textContaining('passkey'), findsNothing);
-  });
+Future<void> _openRow(WidgetTester tester) async {
+  await tester.tap(find.byKey(const ValueKey('waiting-row')));
+  await tester.pumpAndSettle();
 }

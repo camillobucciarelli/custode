@@ -3037,6 +3037,36 @@
           "replace": ""
         }
       ]
+    },
+    {
+      "id": "S1-M37",
+      "expectedKills": 2,
+      "slice": "S1",
+      "suite": "flutter-save-account",
+      "file": "lib/features/password_manager/data/services/desktop_browser_save_service.dart",
+      "title": "a password with a placeholder is saved",
+      "property": "other KeePass apps never get another password than the saved one",
+      "edits": [
+        {
+          "find": "if (hasFieldPlaceholder(save.password)) {",
+          "replace": "if (false) {"
+        }
+      ]
+    },
+    {
+      "id": "S1-M38",
+      "expectedKills": 2,
+      "slice": "S1",
+      "suite": "flutter-save-account",
+      "file": "lib/features/password_manager/data/services/desktop_browser_save_service.dart",
+      "title": "a page puts a placeholder in the user name",
+      "property": "a user name cannot make another KeePass app paste a secret",
+      "edits": [
+        {
+          "find": "username: siteFieldText(username),",
+          "replace": "username: username,"
+        }
+      ]
     }
   ]
 }

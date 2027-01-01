@@ -1,9 +1,11 @@
 import 'dart:typed_data';
 
+import '../../../../core/utils/display_text.dart';
 import '../../data/services/passkey_generator.dart';
 import '../../data/services/vault_kdbx_service.dart';
 import '../../domain/errors/passkey_errors.dart';
 import '../../domain/repositories/database_file_repository.dart';
+import '../../domain/services/host_identity.dart' show isPlainHostname;
 import 'dated_backup_path.dart';
 import 'session_secret_holder.dart';
 
@@ -92,7 +94,10 @@ class PasskeyCoordinator {
     if (!sessionSecretHolder.hasSecret) {
       return const PasskeyCreateResult(PasskeyOutcome.vaultLocked);
     }
-    username = withoutNonXml(username);
+    if (!isPlainHostname(relyingPartyId)) {
+      return const PasskeyCreateResult(PasskeyOutcome.failed);
+    }
+    username = siteFieldText(username);
     final backupPath = datedBackupPath(
       databasePath,
       suffix: 'pre-create-passkey',
@@ -211,12 +216,3 @@ class PasskeyCoordinator {
     }
   }
 }
-
-/// A name a site chose, fit for the vault: characters XML cannot hold would
-/// make the file unreadable for other KeePass apps; everything else is kept.
-String withoutNonXml(String value) => value.replaceAll(_notXml, '');
-
-final _notXml = RegExp(
-  r'[\u0000-\u0008\u000B\u000C\u000E-\u001F\uD800-\uDFFF\uFFFE\uFFFF]',
-  unicode: true,
-);

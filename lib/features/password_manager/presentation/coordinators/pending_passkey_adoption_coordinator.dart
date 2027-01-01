@@ -1,5 +1,6 @@
 import 'package:flutter/services.dart';
 
+import '../../../../core/utils/display_text.dart';
 import '../../domain/models/pending_passkey_registration.dart';
 import '../../domain/models/vault_entry.dart';
 import '../../domain/models/vault_passkey.dart';
@@ -29,7 +30,7 @@ enum PendingPasskeyAdoptionStatus {
 
 /// Where in the sequence a record failed. The record always stays in the queue
 /// (FR-9); only [resolve] means the vault write itself succeeded.
-enum PendingPasskeyFailureStage { backup, write, verify, resolve }
+enum PendingPasskeyFailureStage { invalidSite, backup, write, verify, resolve }
 
 enum PasskeyClashDecision { replace, keepBoth }
 
@@ -38,11 +39,15 @@ class PendingPasskeyRef {
     required this.recordId,
     required this.rpId,
     required this.username,
+    this.createdAt,
   });
 
   final String recordId;
   final String rpId;
   final String username;
+
+  /// When the autofill surface created it; null where unknown.
+  final DateTime? createdAt;
 
   @override
   String toString() => 'PendingPasskeyRef($recordId, $rpId)';
@@ -71,6 +76,7 @@ class PasskeyClashRequest extends PendingPasskeyRef {
     required super.recordId,
     required super.rpId,
     required super.username,
+    super.createdAt,
     required this.candidateEntryIds,
   });
 
@@ -83,6 +89,7 @@ class PendingPasskeyOtherVault extends PendingPasskeyRef {
     required super.recordId,
     required super.rpId,
     required super.username,
+    super.createdAt,
     required this.databaseId,
     this.vaultName,
   });
@@ -99,6 +106,7 @@ class PendingPasskeyFailure extends PendingPasskeyRef {
     required super.recordId,
     required super.rpId,
     required super.username,
+    super.createdAt,
     required this.stage,
     required this.errorType,
     this.backupPath,
@@ -239,6 +247,7 @@ class PendingPasskeyAdoptionCoordinator {
             recordId: record.recordId,
             rpId: record.rpId,
             username: record.username,
+            createdAt: record.createdAt,
             databaseId: record.databaseId,
             vaultName: names[record.databaseId],
           ),
@@ -456,11 +465,13 @@ class PendingPasskeyAdoptionCoordinator {
       keyFilePath: keyFilePath,
     );
     final rpId = record.rpId.toLowerCase();
+    final username = siteFieldText(record.username);
     bool matches(VaultEntry entry) {
       final host = host_identity.normalizedHost(entry.url);
       return host != null &&
           (host == rpId || host.endsWith('.$rpId')) &&
-          entry.username == record.username;
+          // Written here, or by the user as the site has it.
+          (entry.username == username || entry.username == record.username);
     }
 
     final found = snapshot.allEntries.where(matches).toList();
@@ -476,6 +487,18 @@ class PendingPasskeyAdoptionCoordinator {
     bool newEntry = false,
     bool replace = false,
   }) async {
+    // Queued by a version that took any id. It would become the title and the
+    // website of a record, so it stays in the queue and the user is told.
+    if (!host_identity.isPlainHostname(record.rpId)) {
+      out.failures.add(
+        _failure(
+          record,
+          PendingPasskeyFailureStage.invalidSite,
+          const FormatException('relying party id'),
+        ),
+      );
+      return;
+    }
     final backupPath = datedBackupPath(
       databasePath,
       suffix: 'pre-adopt-passkey',
@@ -490,11 +513,12 @@ class PendingPasskeyAdoptionCoordinator {
       return;
     }
     final password = sessionSecretHolder.read();
+    final username = siteFieldText(record.username);
     final passkey = VaultPasskey(
       relyingPartyId: record.rpId,
       credentialId: record.credentialId,
       userHandle: record.userHandle,
-      username: record.username,
+      username: username,
       privateKeyPem: record.privateKeyPem,
       algorithm: record.algorithm,
       backupEligible: record.be,
@@ -515,7 +539,7 @@ class PendingPasskeyAdoptionCoordinator {
           keyFilePath: keyFilePath,
           groupId: snapshot.rootGroupId,
           title: record.rpId,
-          username: record.username,
+          username: username,
           url: 'https://${record.rpId}',
           passkey: passkey,
         );
@@ -611,6 +635,7 @@ class PendingPasskeyAdoptionCoordinator {
     recordId: record.recordId,
     rpId: record.rpId,
     username: record.username,
+    createdAt: record.createdAt,
     candidateEntryIds: List.unmodifiable(candidates),
   );
 
@@ -623,6 +648,7 @@ class PendingPasskeyAdoptionCoordinator {
     recordId: record.recordId,
     rpId: record.rpId,
     username: record.username,
+    createdAt: record.createdAt,
     stage: stage,
     errorType: error is PlatformException
         ? 'PlatformException(${error.code})'

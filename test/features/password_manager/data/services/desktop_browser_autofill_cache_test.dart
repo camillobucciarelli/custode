@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -15,6 +16,8 @@ import 'package:password_manager/features/password_manager/domain/models/vault_p
 const _fixturePassword = 'KEYVAULT-FIXTURE-PASSWORD-VALUE';
 
 void main() {
+  _pendingAssociationsFileTests();
+
   group('DesktopBrowserAutofillCacheStore', () {
     test(
       'uses the dedicated Team-ID-prefixed macOS app group for browser cache',
@@ -219,7 +222,8 @@ void main() {
     });
 
     test(
-      'clearCredentials removes metadata and pending association files',
+      'clearCredentials removes metadata and descriptor, and keeps the pending '
+      'associations: a lock must not lose them',
       () async {
         final directory = await Directory.systemTemp.createTemp(
           'kv-desktop-cache-',
@@ -275,7 +279,11 @@ void main() {
         await store.clearCredentials();
 
         expect(await store.metadataFile!.exists(), isFalse);
-        expect(await store.pendingAssociationsFile!.exists(), isFalse);
+        expect(await store.pendingAssociationsFile!.exists(), isTrue);
+        expect(
+          (await store.readPendingAssociations()).single.databaseId,
+          'db-1',
+        );
         expect(await store.bridgeDescriptorFile!.exists(), isFalse);
       },
     );
@@ -570,4 +578,220 @@ VaultEntry _entry({
     notes: 'not published',
     customFields: customFields,
   );
+}
+
+/// The app and the native host, two processes, both rewrite this file, and no
+/// lock of the vault removes it any more.
+void _pendingAssociationsFileTests() {
+  group('pending associations file', () {
+    late Directory directory;
+    late DesktopBrowserAutofillCacheStore store;
+
+    setUp(() async {
+      directory = await Directory.systemTemp.createTemp('kv-pending-');
+      store = DesktopBrowserAutofillCacheStore(directory: directory);
+      await store.writeMetadataCache(
+        const DesktopBrowserAutofillMetadataCache(
+          version: desktopBrowserAutofillCacheVersion,
+          databaseId: 'db-1',
+          cacheGeneration: 'cache-gen-1',
+          generatedAtEpochMs: 1,
+          entries: [
+            DesktopBrowserAutofillCredentialMetadata(
+              id: 'entry-1',
+              title: 'Example',
+              username: 'alice',
+              displayService: 'example.com',
+              serviceIdentifiers: [],
+              updatedAtEpochMs: 1,
+            ),
+          ],
+        ),
+      );
+    });
+
+    tearDown(() => directory.delete(recursive: true));
+
+    Future<DesktopBrowserAutofillPendingAssociation?> save(String site) =>
+        store.savePendingAssociation(
+          entryId: 'entry-1',
+          target: DesktopBrowserAutofillAssociationTarget(
+            type: 'domain',
+            value: site,
+            displayService: site,
+          ),
+        );
+
+    Future<Process> spawn(List<String> args) => Process.start(
+      '${Platform.environment['FLUTTER_ROOT']}/bin/cache/dart-sdk/bin/dart',
+      [
+        'test/features/password_manager/data/services/'
+            'pending_associations_process.dart',
+        ...args,
+      ],
+    );
+
+    test('concurrent processes lose no record, and a reader never finds the '
+        'file gone', () async {
+      await save('first.example.com');
+      final writers = [
+        for (final name in ['a', 'b', 'c'])
+          await spawn(['save', directory.path, name, '20']),
+      ];
+      // Windows cannot delete the directory while one still runs.
+      addTearDown(() async {
+        for (final writer in writers) {
+          writer.kill();
+          await writer.exitCode;
+        }
+      });
+      var done = false;
+      final codes = Future.wait([for (final writer in writers) writer.exitCode])
+          .whenComplete(() => done = true);
+      // In this process too, as the app does while the host writes.
+      for (var i = 0; i < 20; i++) {
+        while (await save('app$i.example.com') == null) {}
+      }
+      while (!done) {
+        expect(await store.readPendingAssociations(), isNotEmpty);
+      }
+
+      expect(await codes, [0, 0, 0]);
+      expect(await store.readPendingAssociations(), hasLength(81));
+    }, timeout: const Timeout(Duration(minutes: 2)));
+
+    test('a taken lock fails the save in bounded time, and a killed holder '
+        'releases it', () async {
+      await save('first.example.com');
+      final holder = await spawn(['hold', directory.path]);
+      addTearDown(() async {
+        holder.kill();
+        await holder.exitCode;
+      });
+      await holder.stdout
+          .transform(utf8.decoder)
+          .firstWhere((line) => line.contains('locked'));
+
+      expect(await save('second.example.com'), isNull);
+      expect(await store.readPendingAssociations(), hasLength(1));
+
+      holder.kill(ProcessSignal.sigkill);
+      await holder.exitCode;
+      expect(await save('second.example.com'), isNotNull);
+    }, timeout: const Timeout(Duration(minutes: 2)));
+
+    test('the lock file is owner-only', () async {
+      await save('x.example.com');
+
+      final lock = File('${store.pendingAssociationsFile!.path}.lock');
+      expect(lock.statSync().modeString(), 'rw-------');
+    }, testOn: '!windows');
+
+    test('overlapping metadata writes all succeed', () async {
+      final cache = (await store.readMetadataCache())!;
+
+      for (var i = 0; i < 10; i++) {
+        await Future.wait([
+          store.writeMetadataCache(cache),
+          store.writeMetadataCache(cache),
+        ]);
+      }
+    });
+
+    group('a delete refused while the file is in use', () {
+      // Windows refuses these for real; elsewhere the refusal is simulated.
+      setUp(() => DesktopBrowserAutofillCacheStore.retryWhileInUse = true);
+      tearDown(
+        () => DesktopBrowserAutofillCacheStore.retryWhileInUse =
+            Platform.isWindows,
+      );
+
+      Future<void> refusing(
+        int times,
+        Future<void> Function(_BusyFile busy) body,
+      ) {
+        final busy = _BusyFile(store.metadataFile!, times);
+        return IOOverrides.runZoned(
+          () => body(busy),
+          createFile: (path) =>
+              path == busy.path ? busy : Zone.root.run(() => File(path)),
+        );
+      }
+
+      test('is tried again', () async {
+        await refusing(2, (busy) async {
+          await store.clearCredentials();
+          expect(busy.deletes, 3);
+        });
+        expect(store.metadataFile!.existsSync(), isFalse);
+      });
+
+      test('never removes what was written after it', () async {
+        final cache = (await store.readMetadataCache())!;
+        await refusing(8, (busy) async {
+          final cleared = store.clearCredentials();
+          await busy.refused.future;
+          await Future.wait([cleared, store.writeMetadataCache(cache)]);
+        });
+        expect(await store.readMetadataCache(), isNotNull);
+      });
+    });
+
+    test('a corrupt file is replaced by the next save', () async {
+      for (final bytes in [
+        utf8.encode('{'),
+        utf8.encode('{"not":"a list"}'),
+        [0xff, 0xfe],
+      ]) {
+        await store.pendingAssociationsFile!.writeAsBytes(bytes);
+        expect(await store.readPendingAssociations(), isEmpty);
+        expect(await save('example.org'), isNotNull);
+        expect(await store.readPendingAssociations(), hasLength(1));
+      }
+    });
+
+    test('a file that cannot be read is not overwritten', () async {
+      await save('first.example.com');
+      final path = store.pendingAssociationsFile!.path;
+      final before = await File(path).readAsString();
+      await Process.run('chmod', ['000', path]);
+
+      expect(await save('second.example.com'), isNull);
+
+      await Process.run('chmod', ['600', path]);
+      expect(await File(path).readAsString(), before);
+    }, skip: Platform.isWindows ? 'POSIX permissions' : false);
+  });
+}
+
+/// [file], refusing its first [refusals] deletes as Windows does while another
+/// process has it open.
+class _BusyFile implements File {
+  _BusyFile(this.file, this.refusals);
+
+  final File file;
+  final int refusals;
+  final refused = Completer<void>();
+  int deletes = 0;
+
+  @override
+  String get path => file.path;
+
+  @override
+  Directory get parent => file.parent;
+
+  @override
+  Future<bool> exists() => file.exists();
+
+  @override
+  Future<FileSystemEntity> delete({bool recursive = false}) async {
+    if (++deletes <= refusals) {
+      if (!refused.isCompleted) refused.complete();
+      throw FileSystemException('in use', path);
+    }
+    return file.delete();
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

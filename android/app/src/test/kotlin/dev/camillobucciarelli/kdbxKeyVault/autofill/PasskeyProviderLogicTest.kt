@@ -1,5 +1,6 @@
 package dev.camillobucciarelli.kdbxKeyVault.autofill
 
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -48,6 +49,23 @@ class PasskeyProviderLogicTest {
         assertNull(PasskeyProviderLogic.parseCreation("not json"))
         assertNull(PasskeyProviderLogic.parseCreation("""{"challenge":"x"}"""))
         assertNull(PasskeyProviderLogic.parseCreation("""{"rp":{"id":"a.com"}}"""))
+    }
+
+    @Test
+    fun rpIdMustBeAHostname() {
+        fun parsed(rpId: String) = PasskeyProviderLogic.parseCreation(
+            JSONObject().put("rp", JSONObject().put("id", rpId)).put("challenge", "Y2g").toString(),
+        )?.rpId
+        for (host in listOf("example.com", "localhost", "xn--bcher-kva.example", "a_b.example.com")) {
+            assertEquals(host, parsed(host))
+        }
+        for (bad in listOf(
+            "{PASSWORD}", "{ref:p@i:46c9}.example.com", "example.com/{password}", "example.com:8443",
+            "https://example.com", "a b.com", "example.com\u202e", "a\nb.com", ".com", "example..com",
+            "example.com.", "%temp%.example.com", "b\u00fccher.example", "a".repeat(254),
+        )) {
+            assertNull(bad, parsed(bad))
+        }
     }
 
     @Test

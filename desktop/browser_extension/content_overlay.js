@@ -2111,6 +2111,7 @@
     updated: "Password updated in Custode.",
     gone: "This request expired. Nothing was saved.",
     changed: "This account changed in Custode in the meantime. Nothing was saved.",
+    refused: "Not saved: other KeePass apps would change this password. See Custode.",
     failed: "Custode could not write to the vault. Nothing was saved.",
     locked: "Custode is closed or locked. Nothing was saved.",
     timeout: "Custode did not answer in time. Check the account in the app.",

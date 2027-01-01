@@ -145,6 +145,44 @@ void main() {
     expect(capture(username: '', isNewPassword: true), isNull);
   });
 
+  test('a password another KeePass app would change is refused, save or '
+      'update, and the app is told the site only', () async {
+    open([_entry()]);
+    for (final username in ['bob', 'alice']) {
+      final id = capture(username: username, password: 'x{REF:P@T:Bank}')!;
+      final kind = service.offer(id, origin: _origin)!.kind;
+      expect(
+        await service.accept(id, origin: _origin, kind: kind),
+        BrowserSaveResult.refused,
+      );
+      expect(service.refusedSite.value, _origin);
+      expect(service.pendingCount, 0);
+      service.refusedSite.value = null;
+    }
+    expect(writes, isEmpty);
+
+    // A brace is not a placeholder.
+    final id = capture(password: 'x{y}z')!;
+    expect(
+      await service.accept(id, origin: _origin, kind: BrowserSaveKind.update),
+      BrowserSaveResult.updated,
+    );
+    expect(service.refusedSite.value, isNull);
+  });
+
+  test('a user name cannot bring a placeholder into the vault, and still '
+      'finds its account', () async {
+    open([]);
+    final id = capture(username: '{PASSWORD}\u0001')!;
+    await service.accept(id, origin: _origin, kind: BrowserSaveKind.save);
+    expect(writes.single.username, '(PASSWORD)');
+
+    for (final stored in ['(PASSWORD)', '{PASSWORD}']) {
+      open([_entry(username: stored)]);
+      expect(capture(username: '{PASSWORD}', password: 'old'), isNull);
+    }
+  });
+
   test('accept writes once, and only what was agreed to', () async {
     open([_entry()]);
     final id = capture()!;

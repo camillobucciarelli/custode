@@ -243,6 +243,54 @@ void main() {
     // secrets must already be gone and the generate endpoint already dead.
     // Otherwise a native host holding the old descriptor could still reach a
     // live endpoint (or a live pending record) during the teardown window.
+    test('a republish of the same vault keeps generated passwords; another '
+        'vault and a clear drop them', () async {
+      final directory = await Directory.systemTemp.createTemp(
+        'kv-desktop-coordinator-',
+      );
+      addTearDown(() => directory.delete(recursive: true));
+      final store = DesktopBrowserAutofillCacheStore(directory: directory);
+      const mapper = DesktopBrowserAutofillMetadataMapper();
+      final pending = DesktopBrowserPendingGenerationService();
+      final coordinator = DesktopBrowserAutofillCoordinator(
+        store: store,
+        mapper: mapper,
+        revealBridge: DesktopBrowserAutofillRevealBridgeService(
+          store: store,
+          mapper: mapper,
+        ),
+        pendingGeneration: pending,
+      );
+      addTearDown(coordinator.clearCredentials);
+      Future<void> publish(String path) =>
+          coordinator.publishVault(databasePath: path, entries: const []);
+      String generate() => pending
+          .create(
+            databaseId: 'db',
+            cacheGeneration: 'c',
+            bridgeGeneration: 'b',
+            settingsRevision: 1,
+            origin: 'https://example.com',
+            password: ['kv', 'test', 'value'].join('-'),
+          )
+          .id;
+
+      await publish('/vaults/a.kdbx');
+      final first = generate();
+      generate();
+      // Saving one reloads the vault, which republishes.
+      pending.consume(first, origin: 'https://example.com');
+      await publish('/vaults/a.kdbx');
+      expect(pending.pendingCount, 1);
+
+      await publish('/vaults/b.kdbx');
+      expect(pending.pendingCount, 0);
+
+      generate();
+      await coordinator.clearCredentials();
+      expect(pending.pendingCount, 0);
+    });
+
     test('clear paths drop pending secrets and stop the endpoint before the '
         'descriptor removal completes', () async {
       final directory = await Directory.systemTemp.createTemp(

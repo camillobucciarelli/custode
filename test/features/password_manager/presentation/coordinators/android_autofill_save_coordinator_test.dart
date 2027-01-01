@@ -26,6 +26,10 @@ void main() {
     );
   });
 
+  Future<AndroidAutofillPendingSave?> next([
+    List<VaultEntry> entries = const [],
+  ]) async => (await coordinator.takePendingSave(entries: entries)).firstOrNull;
+
   AndroidAutofillCapture capture({
     String username = 'alice',
     String password = 'submitted-secret',
@@ -38,7 +42,7 @@ void main() {
       password: password,
       packageName: packageName,
       webDomain: webDomain,
-      capturedAtEpochMs: 1,
+      capturedAtEpochMs: DateTime.now().millisecondsSinceEpoch,
     );
   }
 
@@ -119,18 +123,33 @@ void main() {
   });
 
   group('confirm', () {
+    // Through takePendingSave: the password never leaves the coordinator.
+    Future<AndroidAutofillPendingSave> take(
+      AndroidAutofillCapture submitted, {
+      List<VaultEntry> entries = const [],
+    }) async {
+      client
+        ..pendingToken = submitted.token
+        ..capture = submitted;
+      final pending = await next(entries);
+      client
+        ..pendingToken = null
+        ..capture = null;
+      return pending!;
+    }
+
     test(
       'a new capture is written as a new entry and resolves saved',
       () async {
         final result = await coordinator.confirm(
-          pending: coordinator.decide(capture: capture(), entries: const []),
+          pending: await take(capture()),
           databasePath: '/vault.kdbx',
           groupId: 'root',
         );
 
         expect(result.status, AndroidAutofillSaveStatus.created);
         expect(vaultKdbxService.createdPasswords, ['submitted-secret']);
-        expect(vaultKdbxService.updatedEntryIds, isEmpty);
+        expect(vaultKdbxService.patches, isEmpty);
         expect(client.resolved, [
           ('token-1', AndroidAutofillCaptureOutcome.saved),
         ]);
@@ -141,8 +160,8 @@ void main() {
       final existing = entry(url: 'https://example.com');
 
       final result = await coordinator.confirm(
-        pending: coordinator.decide(
-          capture: capture(packageName: null, webDomain: 'example.com'),
+        pending: await take(
+          capture(packageName: null, webDomain: 'example.com'),
           entries: [existing],
         ),
         databasePath: '/vault.kdbx',
@@ -150,74 +169,182 @@ void main() {
       );
 
       expect(result.status, AndroidAutofillSaveStatus.updated);
-      expect(vaultKdbxService.updatedEntryIds, ['entry-1']);
-      expect(vaultKdbxService.updatedPasswords, ['submitted-secret']);
-      expect(vaultKdbxService.updatedTitles, ['Example']);
+      expect(vaultKdbxService.patches, [
+        (
+          'entry-1',
+          (password: 'submitted-secret', url: null, customFields: null),
+        ),
+      ]);
       expect(client.resolved, [
         ('token-1', AndroidAutofillCaptureOutcome.updated),
       ]);
     });
 
-    test('a locked vault writes nothing and reports not saved', () async {
+    test('an update whose entry is gone writes nothing, keeps the capture, and '
+        'is offered again as a new login', () async {
+      final pending = await take(
+        capture(packageName: null, webDomain: 'example.com'),
+        entries: [entry(url: 'https://example.com')],
+      );
+      vaultKdbxService.entryGone = true;
+
+      final result = await coordinator.confirm(
+        pending: pending,
+        databasePath: '/vault.kdbx',
+        groupId: 'root',
+      );
+
+      expect(result.status, AndroidAutofillSaveStatus.entryGone);
+      expect(vaultKdbxService.createdPasswords, isEmpty);
+      expect(client.resolved, isEmpty);
+      expect((await next())?.kind, AndroidAutofillSaveKind.create);
+    });
+
+    test('a lock between the prompt and the answer writes nothing and keeps '
+        'the capture', () async {
+      final pending = await take(capture());
       sessionSecretHolder.clear();
 
       final result = await coordinator.confirm(
-        pending: coordinator.decide(capture: capture(), entries: const []),
+        pending: pending,
+        databasePath: '/vault.kdbx',
+        groupId: 'root',
+      );
+
+      expect(result.status, AndroidAutofillSaveStatus.failed);
+      expect(vaultKdbxService.createdPasswords, isEmpty);
+      expect(client.resolved, isEmpty);
+      expect(await next(const []), isNotNull);
+    });
+
+    // The native side hands the password over once: a failed write must not
+    // be the end of it.
+    AndroidAutofillCapture submittedAgo(Duration age) => AndroidAutofillCapture(
+      token: 'token-1',
+      username: 'alice',
+      password: 'submitted',
+      packageName: 'com.example.app',
+      webDomain: 'example.com',
+      capturedAtEpochMs: DateTime.now().subtract(age).millisecondsSinceEpoch,
+    );
+
+    test('a failed write keeps the capture for the next ask', () async {
+      client.pendingToken = 'token-1';
+      client.capture = submittedAgo(Duration.zero);
+      final pending = await next(const []);
+      vaultKdbxService.failCreate = true;
+
+      final result = await coordinator.confirm(
+        pending: pending!,
+        databasePath: '/vault.kdbx',
+        groupId: 'root',
+      );
+
+      expect(result.status, AndroidAutofillSaveStatus.failed);
+      expect(client.resolved, isEmpty);
+
+      client
+        ..pendingToken = null
+        ..capture = null;
+      final again = await next(const []);
+      expect(again?.capture.password, isEmpty);
+
+      vaultKdbxService.failCreate = false;
+      await coordinator.confirm(
+        pending: again!,
+        databasePath: '/vault.kdbx',
+        groupId: 'root',
+      );
+      expect(vaultKdbxService.createdPasswords, ['submitted']);
+      expect(client.resolved, [
+        ('token-1', AndroidAutofillCaptureOutcome.saved),
+      ]);
+      expect(await next(const []), isNull);
+    });
+
+    test('the held password is dropped five minutes after submission, even '
+        'while the prompt is up', () async {
+      final pending = await take(
+        submittedAgo(const Duration(minutes: 4, seconds: 59)),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 1100));
+
+      final result = await coordinator.confirm(
+        pending: pending,
         databasePath: '/vault.kdbx',
         groupId: 'root',
       );
 
       expect(result.status, AndroidAutofillSaveStatus.notSaved);
       expect(vaultKdbxService.createdPasswords, isEmpty);
+      expect(await next(const []), isNull);
+    });
+
+    test('closing the vault drops the held capture', () async {
+      await take(capture());
+
+      await coordinator.discardCapture();
+
       expect(client.resolved, [
         ('token-1', AndroidAutofillCaptureOutcome.cancelled),
       ]);
+      expect(await next(const []), isNull);
     });
 
-    test('a failed write still resolves the token', () async {
-      vaultKdbxService.failCreate = true;
-
-      final result = await coordinator.confirm(
-        pending: coordinator.decide(capture: capture(), entries: const []),
-        databasePath: '/vault.kdbx',
-        groupId: 'root',
+    test('a held capture is not offered to another vault', () async {
+      var vault = 'a';
+      coordinator = AndroidAutofillSaveCoordinator(
+        client: client,
+        mapper: const AppleAutofillV2PayloadMapper(),
+        vaultKdbxService: vaultKdbxService,
+        sessionSecretHolder: sessionSecretHolder,
+        activeDatabaseId: () async => vault,
       );
+      await take(capture());
+      expect(await next(const []), isNotNull);
 
-      expect(result.status, AndroidAutofillSaveStatus.failed);
-      expect(client.resolved, [
-        ('token-1', AndroidAutofillCaptureOutcome.failed),
-      ]);
+      vault = 'b';
+
+      expect(await next(const []), isNull);
+      vault = 'a';
+      expect(await next(const []), isNull);
     });
   });
 
   group('takePendingSave', () {
     test('no pending token yields nothing', () async {
-      expect(await coordinator.takePendingSave(entries: const []), isNull);
+      expect(await next(const []), isNull);
     });
 
     test('a pending token is read and decided', () async {
       client.pendingToken = 'token-1';
       client.capture = capture();
 
-      final pending = await coordinator.takePendingSave(entries: const []);
+      final pending = await next(const []);
 
       expect(pending?.kind, AndroidAutofillSaveKind.create);
       expect(client.resolved, isEmpty);
     });
 
-    test('a capture that is already gone resolves nothing', () async {
-      client.pendingToken = 'token-1';
-      client.capture = null;
+    test(
+      'a claimed capture that is already gone is reported expired',
+      () async {
+        client.pendingToken = 'token-1';
+        client.capture = null;
 
-      expect(await coordinator.takePendingSave(entries: const []), isNull);
-      expect(client.resolved, isEmpty);
-    });
+        await expectLater(
+          coordinator.takePendingSave(entries: const []),
+          throwsA(isA<AndroidAutofillCaptureExpired>()),
+        );
+        expect(client.resolved, isEmpty);
+      },
+    );
 
     test('a read failure resolves the token as failed', () async {
       client.pendingToken = 'token-1';
       client.readError = StateError('channel down');
 
-      expect(await coordinator.takePendingSave(entries: const []), isNull);
+      expect(await next(const []), isNull);
       expect(client.resolved, [
         ('token-1', AndroidAutofillCaptureOutcome.failed),
       ]);
@@ -230,10 +357,11 @@ void main() {
       expect(await coordinator.hasPendingCapture(), isTrue);
       client.pendingToken = null;
 
-      final pending = await coordinator.takePendingSave(entries: const []);
+      final pending = await next(const []);
 
       expect(pending?.kind, AndroidAutofillSaveKind.create);
-      expect(client.tokenReads, 1);
+      // Asked again: a newer submission may be waiting behind the held one.
+      expect(client.tokenReads, 2);
     });
 
     test('abandoning a held capture cancels it right away', () async {
@@ -260,8 +388,39 @@ void main() {
     test('an unsupported platform is inert', () async {
       client.isSupported = false;
 
-      expect(await coordinator.takePendingSave(entries: const []), isNull);
+      expect(await next(const []), isNull);
     });
+  });
+
+  test('a second submission waits beside the first, and leaving the unlock '
+      'screen drops both', () async {
+    client
+      ..pendingToken = 'token-1'
+      ..capture = capture();
+    await coordinator.takePendingSave(entries: const []);
+    client
+      ..pendingToken = 'token-2'
+      ..capture = AndroidAutofillCapture(
+        token: 'token-2',
+        username: 'bob',
+        password: 'other',
+        packageName: 'com.example.app',
+        webDomain: null,
+        capturedAtEpochMs: DateTime.now().millisecondsSinceEpoch,
+      );
+
+    final waiting = await coordinator.takePendingSave(entries: const []);
+    expect([for (final w in waiting) w.capture.token], ['token-1', 'token-2']);
+    expect(coordinator.waitingCaptureCount, 2);
+
+    client.pendingToken = null;
+    await coordinator.abandonPendingCapture();
+
+    expect(client.resolved, [
+      ('token-1', AndroidAutofillCaptureOutcome.cancelled),
+      ('token-2', AndroidAutofillCaptureOutcome.cancelled),
+    ]);
+    expect(coordinator.waitingCaptureCount, 0);
   });
 
   test('declining is reported as declined so it is remembered', () async {
@@ -288,9 +447,8 @@ void main() {
 
 class _FakeVaultKdbxService implements VaultKdbxService {
   final List<String> createdPasswords = [];
-  final List<String> updatedEntryIds = [];
-  final List<String> updatedPasswords = [];
-  final List<String> updatedTitles = [];
+  final List<(String, VaultEntryPatch?)> patches = [];
+  bool entryGone = false;
   bool failCreate = false;
 
   @override
@@ -314,25 +472,29 @@ class _FakeVaultKdbxService implements VaultKdbxService {
   }
 
   @override
-  Future<bool> updateEntry({
+  Future<bool> patchEntry({
     required String databasePath,
     required String password,
     String? keyFilePath,
-    String? openedPassword,
     required String entryId,
-    required String title,
-    required String username,
-    required String entryPassword,
-    required String url,
-    required String notes,
-    List<VaultCustomField> customFields = const [],
-    List<String> addedAttachmentPaths = const [],
-    List<String> removedAttachmentKeys = const [],
+    required VaultEntryPatch? Function(VaultEntry current) change,
   }) async {
-    updatedEntryIds.add(entryId);
-    updatedPasswords.add(entryPassword);
-    updatedTitles.add(title);
-    return false;
+    if (entryGone) return false;
+    patches.add((
+      entryId,
+      change(
+        VaultEntry(
+          id: entryId,
+          groupId: 'root',
+          title: 'Edited',
+          username: 'alice',
+          password: 'old-password',
+          url: '',
+          notes: '',
+        ),
+      ),
+    ));
+    return true;
   }
 
   @override

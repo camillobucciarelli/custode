@@ -5,6 +5,7 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../../../core/utils/display_text.dart';
 import '../../domain/models/vault_entry.dart';
 import 'browser_exact_origin.dart';
 import 'desktop_browser_autofill_cache.dart';
@@ -24,6 +25,10 @@ enum BrowserSaveResult {
   /// The vault no longer matches what the banner said. Nothing was written.
   changed,
   failed,
+
+  /// The password holds a placeholder another KeePass app would replace, so it
+  /// would not be the password there. Nothing was written; the app says why.
+  refused,
 }
 
 /// [entryId] and [replaced], the password in place, are set for an update only.
@@ -124,6 +129,7 @@ class DesktopBrowserSaveService {
     _vault = null;
     _databasePath = null;
     _declines.clear();
+    refusedSite.value = null;
     _forgetAll();
   }
 
@@ -154,7 +160,8 @@ class DesktopBrowserSaveService {
     if (vault == null || isLocked || !_mayAsk(origin, username)) return null;
     final save = _PendingSave(
       origin: origin,
-      username: username,
+      // A page chose it, and it ends up in the vault.
+      username: siteFieldText(username),
       password: password,
       isNewPassword: isNewPassword,
       expiresAt: _clock().add(lifetime),
@@ -192,6 +199,10 @@ class DesktopBrowserSaveService {
     final save = _live(id, origin);
     if (vault == null || save == null) return BrowserSaveResult.gone;
     _drop(id);
+    if (hasFieldPlaceholder(save.password)) {
+      refusedSite.value = origin;
+      return BrowserSaveResult.refused;
+    }
     final session = _session;
     try {
       final decision = _decide(save, await vault.loadEntries());
@@ -232,6 +243,9 @@ class DesktopBrowserSaveService {
 
   /// Sites the user does not want to be asked about, as exact origins.
   ValueListenable<List<String>> get neverSites => _neverSites;
+
+  /// The site whose login was refused last, until the app has said why.
+  final refusedSite = ValueNotifier<String?>(null);
 
   /// "Never for this site", for the site of the waiting [id] only.
   Future<BrowserSaveResult> never(String id, {required String origin}) async {
@@ -335,7 +349,8 @@ class DesktopBrowserSaveService {
   }
 
   static bool _sameUser(String a, String b) =>
-      a.trim().toLowerCase() == b.trim().toLowerCase();
+      siteFieldText(a).trim().toLowerCase() ==
+      siteFieldText(b).trim().toLowerCase();
 
   /// A suspended computer stalls timers, so the age is checked on use too.
   _PendingSave? _live(String id, String origin) {

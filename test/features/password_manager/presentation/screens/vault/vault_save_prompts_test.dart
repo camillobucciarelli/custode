@@ -1,0 +1,185 @@
+// The two questions of the save flow that wait on the vault shell, against its
+// lock: a newer password about to be lost, and a login that was not saved.
+import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:password_manager/features/password_manager/data/datasources/biometric_data_source.dart';
+import 'package:password_manager/features/password_manager/data/services/desktop_browser_autofill_cache.dart';
+import 'package:password_manager/features/password_manager/data/services/desktop_browser_save_service.dart';
+import 'package:password_manager/features/password_manager/domain/errors/newer_password_lost.dart';
+import 'package:password_manager/features/password_manager/presentation/bloc/vault/vault_bloc.dart';
+import 'package:password_manager/features/password_manager/presentation/bloc/vault/vault_event.dart';
+import 'package:password_manager/features/password_manager/presentation/coordinators/vault_session_coordinator.dart';
+import 'package:password_manager/injection_container.dart' as di;
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'vault_navigation_fixture.dart';
+import 'vault_shell_test_utils.dart';
+
+const _question = 'Replace the newer password?';
+const _refusal = 'Login not saved';
+const _edit = UpdateVaultEntry(
+  entryId: 'entry-gmail',
+  title: 'Renamed',
+  username: 'me',
+  password: 'Typed-Pass-4w!z',
+  openedPassword: 'opened',
+  url: '',
+  notes: '',
+);
+
+class _Session implements VaultSessionCoordinator {
+  @override
+  Future<int?> getInactivityLockTimeoutForPath({
+    required String databasePath,
+  }) async => 2;
+
+  @override
+  Future<bool> getBiometricProtectionEnabledForPath({
+    required String databasePath,
+  }) async => false;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => Future<String?>.value();
+}
+
+/// Says no to the overlay's own first try, yes to the button.
+class _Biometric implements BiometricDataSource {
+  bool accepts = false;
+
+  @override
+  Future<bool> isBiometricAvailable() async => true;
+
+  @override
+  Future<bool> authenticate({required String reason}) async => accepts;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+void main() {
+  tearDown(resetVaultShellTestDi);
+
+  late NavigationFixtureVaultKdbxService kdbx;
+  late DesktopBrowserSaveService saves;
+  late _Biometric biometric;
+
+  Future<VaultBloc> pump(WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1024, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    kdbx = NavigationFixtureVaultKdbxService()
+      ..updateFailure = const NewerPasswordLost('Newer-Pass-7q!m');
+    final shell = await pumpableVaultShell(
+      vaultKdbxService: kdbx,
+      vaultSessionCoordinator: _Session(),
+    );
+    saves = DesktopBrowserSaveService(
+      mapper: const DesktopBrowserAutofillMetadataMapper(),
+      sharedPreferences: await SharedPreferences.getInstance(),
+    );
+    di.sl
+      ..registerSingleton(saves)
+      ..unregister<BiometricDataSource>()
+      ..registerSingleton<BiometricDataSource>(biometric = _Biometric());
+    await tester.pumpWidget(shell);
+    await tester.pumpAndSettle();
+    return tester.element(find.byType(Scaffold).first).read<VaultBloc>();
+  }
+
+  final lockCover = find.textContaining(
+    'is still open in memory',
+    skipOffstage: false,
+  );
+
+  Future<void> lock(WidgetTester tester) async {
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
+    expect(lockCover, findsOneWidget);
+  }
+
+  Future<void> unlock(WidgetTester tester) async {
+    biometric.accepts = true;
+    await tester.tap(find.text('Unlock with biometrics'));
+    await tester.pumpAndSettle();
+    expect(lockCover, findsNothing);
+  }
+
+  for (final replace in [true, false]) {
+    testWidgets('locked while asking: closed, nothing written, asked again '
+        'after the unlock, replace: $replace', (tester) async {
+      final bloc = await pump(tester);
+      bloc.add(_edit);
+      await tester.pumpAndSettle();
+      expect(find.text(_question), findsOneWidget);
+
+      await lock(tester);
+      expect(find.text(_question, skipOffstage: false), findsNothing);
+      expect(kdbx.calls, hasLength(1));
+
+      kdbx.updateFailure = null;
+      await unlock(tester);
+      expect(find.text(_question), findsOneWidget);
+      expect(kdbx.calls, hasLength(1));
+
+      await tester.tap(find.text(replace ? 'Replace' : 'Keep the newer one'));
+      await tester.pumpAndSettle();
+      expect(kdbx.calls, hasLength(2));
+      expect(
+        kdbx.lastEntryPassword,
+        replace ? 'Typed-Pass-4w!z' : 'Newer-Pass-7q!m',
+      );
+      expect(kdbx.lastOpenedPassword, 'Newer-Pass-7q!m');
+      expect(find.text(_question), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+    });
+  }
+
+  testWidgets('locked before asking: not asked until the unlock', (
+    tester,
+  ) async {
+    final bloc = await pump(tester);
+    await lock(tester);
+    bloc.add(_edit);
+    await tester.pumpAndSettle();
+    expect(bloc.state.pendingOverwrite, isNotNull);
+    expect(find.text(_question, skipOffstage: false), findsNothing);
+
+    await unlock(tester);
+    expect(find.text(_question), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('a tap outside is no answer: neither password is given up', (
+    tester,
+  ) async {
+    final bloc = await pump(tester);
+    bloc.add(_edit);
+    await tester.pumpAndSettle();
+    await tester.tapAt(const Offset(4, 4));
+    await tester.pumpAndSettle();
+    expect(kdbx.calls, hasLength(1));
+    expect(find.text(_question), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('a refused login is explained once, after the unlock too', (
+    tester,
+  ) async {
+    await pump(tester);
+    saves.refusedSite.value = 'https://example.com';
+    await tester.pumpAndSettle();
+    expect(find.text(_refusal), findsOneWidget);
+    expect(find.textContaining('for example.com contains'), findsOneWidget);
+
+    await lock(tester);
+    expect(find.text(_refusal, skipOffstage: false), findsNothing);
+    await unlock(tester);
+    await tester.tap(find.text('OK'));
+    await tester.pumpAndSettle();
+    expect(find.text(_refusal), findsNothing);
+    expect(saves.refusedSite.value, isNull);
+    await tester.pumpWidget(const SizedBox());
+  });
+}

@@ -27,6 +27,80 @@ void main() {
     }
   });
 
+  test('a stored name cannot form a placeholder', () {
+    for (final name in [
+      '{PASSWORD}',
+      'ada {REF:P@I:46C9B1FFBD4ABC4BBB260C6190BAD20C}',
+      '{PASS\u200bWORD}{{URL}}',
+      '{S:KPEX_PASSKEY_PRIVATE_KEY_PEM}',
+      '{\u0000TITLE\u0001}',
+      '{T-CONV:/{PASSWORD}/Raw/}',
+      'a{',
+      '}{',
+    ]) {
+      expect(siteFieldText(name), isNot(matches(RegExp('[{}]'))), reason: name);
+    }
+    expect(siteFieldText('{PASSWORD}'), '(PASSWORD)');
+  });
+
+  test('a password another KeePass app would change is told apart', () {
+    for (final password in [
+      '{TITLE}',
+      'a{password}b',
+      '{{USERNAME}',
+      'x{URL:host}',
+      '{DT_UTC_YEAR}',
+      '{REF:P@I:46C9B1FFBD4ABC4BBB260C6190BAD20C}',
+      '{ref:p@t:{TITLE}}',
+      '{S:KPEX_PASSKEY_PRIVATE_KEY_PEM}',
+      '{T-CONV:/a/Upper/}',
+      '{t-replace-rx:/a/b/c/}',
+      '{CMD:/id/O=1/}',
+      '{C:x}',
+      '{PICKCHARS}',
+      '{PICKCHARS:Password:C=1}',
+      '{TOTP}',
+      r'\{abc\}',
+    ]) {
+      expect(hasFieldPlaceholder(password), isTrue, reason: password);
+    }
+  });
+
+  test('braces alone do not make a placeholder', () {
+    for (final password in [
+      '{}',
+      '}TITLE{',
+      '{TITLE',
+      'TITLE}',
+      '{ TITLE }',
+      '{TITLES}',
+      '{MYPASSWORD}',
+      '{URL:}',
+      '{abc:def}',
+      '{S:}',
+      '{REF:X@I:a}',
+      '{DT_NOW}',
+      r'x\{abc\}',
+      '(TITLE)',
+      'k{9v]!x}2',
+    ]) {
+      expect(hasFieldPlaceholder(password), isFalse, reason: password);
+    }
+  });
+
+  test('a stored name is otherwise the name', () {
+    for (final name in [
+      'ada@example.com',
+      'O’Brien (work) [1] 100%',
+      'Zoë\u202e 😀 👩\u200d💻',
+      'محمد\u200cعلی',
+      'x' * 512,
+    ]) {
+      expect(siteFieldText(name), name);
+    }
+    expect(siteFieldText('a\u0000\uD800\uFFFEb'), 'ab');
+  });
+
   test('cuts long text without splitting a character', () {
     expect(displayText('x' * 64), 'x' * 64);
     final cut = displayText('😀' * 100);

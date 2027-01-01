@@ -109,8 +109,7 @@ class KvVerifiedSite extends StatelessWidget {
 /// the dialog has its own deadline. A dead dialog is worse than no dialog: the
 /// user presses the positive action and nothing happens.
 ///
-/// Pops through the dialog's own context, so it can only ever close this route
-/// and never something pushed over it.
+/// Closes its own route only, never something pushed over it.
 class KvClosableDialog extends StatefulWidget {
   const KvClosableDialog({super.key, required this.child, this.closeWhen});
 
@@ -136,11 +135,15 @@ class _KvClosableDialogState extends State<KvClosableDialog> {
 
   void _onCloseWhen() {
     if (widget.closeWhen?.value != true || !mounted) return;
-    // Already popped and on its way out: a pop now would take whatever is
-    // underneath.
-    if (ModalRoute.of(context)?.isActive == false) return;
+    final route = ModalRoute.of(context);
+    if (route == null || !route.isActive) return;
     final navigator = Navigator.of(context);
-    if (navigator.canPop()) navigator.pop();
+    // Never a bare pop: something else may have been pushed over this one.
+    if (route.isCurrent) {
+      if (navigator.canPop()) navigator.pop();
+    } else {
+      navigator.removeRoute(route);
+    }
   }
 
   @override

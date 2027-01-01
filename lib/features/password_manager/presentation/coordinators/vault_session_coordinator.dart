@@ -80,7 +80,11 @@ class VaultSessionCoordinator {
     required this.sessionSecretHolder,
     this.appleAutofillV2Coordinator = const NoopAppleAutofillV2Coordinator(),
     this.syncMergeCoordinator,
+    this.onDatabaseClosed,
   });
+
+  /// What else must not outlive the open database; a lock keeps it.
+  final Future<void> Function()? onDatabaseClosed;
 
   /// spec 008 T102: every database file mutation (rename, rollback rename,
   /// pre-rekey backup copy) goes through this domain port; the coordinator
@@ -147,6 +151,7 @@ class VaultSessionCoordinator {
   Future<void> changeDatabase({required String currentDatabasePath}) async {
     await _invalidateSyncMerge(currentDatabasePath);
     sessionSecretHolder.clear();
+    await onDatabaseClosed?.call();
     var autofillCleared = true;
     var deselected = true;
     try {

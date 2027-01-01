@@ -34,14 +34,23 @@ internal data class PasskeyOffer(
 
 internal object PasskeyProviderLogic {
     private const val COSE_ES256 = -7
+    private val HOSTNAME = Regex("[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+)*")
 
-    /** Null when the JSON is not a usable creation request (no rp id or challenge). */
+    /**
+     * A hostname and nothing more. Credential Manager hands over whatever rp id
+     * the calling app wrote, and adoption makes it the title and website of a
+     * vault record. Same rule as `isPlainHostname` in the app, which would
+     * refuse to adopt anything else.
+     */
+    fun isHostname(value: String): Boolean = value.length <= 253 && HOSTNAME.matches(value)
+
+    /** Null when the JSON is not a usable creation request (no challenge, or no hostname as rp id). */
     fun parseCreation(requestJson: String): PasskeyCreationOptions? = try {
         val json = JSONObject(requestJson)
         val rpId = json.optJSONObject("rp")?.optString("id")?.trim()?.lowercase().orEmpty()
         val challenge = json.optString("challenge")
         val user = json.optJSONObject("user")
-        if (rpId.isEmpty() || challenge.isEmpty()) {
+        if (!isHostname(rpId) || challenge.isEmpty()) {
             null
         } else {
             PasskeyCreationOptions(

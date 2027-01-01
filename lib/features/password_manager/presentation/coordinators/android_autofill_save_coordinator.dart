@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:equatable/equatable.dart';
 import 'package:loggy/loggy.dart';
 
@@ -40,8 +42,20 @@ class AndroidAutofillPendingSave extends Equatable {
   List<Object?> get props => [capture, kind, existingEntry];
 }
 
-/// What happened to a capture. The token is resolved on every one of these.
-enum AndroidAutofillSaveStatus { created, updated, notSaved, failed }
+/// A held capture, with the vault it was offered to.
+typedef _Held = ({AndroidAutofillCapture capture, String? vault, Timer expiry});
+
+/// A capture the app was launched for that the native side no longer holds:
+/// it outlived its five minutes, or the process that held it died.
+class AndroidAutofillCaptureExpired implements Exception {
+  const AndroidAutofillCaptureExpired();
+}
+
+/// What happened to a capture. [failed] and [entryGone] keep it waiting.
+///
+/// [entryGone]: the entry to update is no longer in the vault. Nothing was
+/// written and the capture still waits.
+enum AndroidAutofillSaveStatus { created, updated, notSaved, failed, entryGone }
 
 class AndroidAutofillSaveResult extends Equatable {
   const AndroidAutofillSaveResult(this.status, {this.entryTitle});
@@ -58,16 +72,23 @@ class AndroidAutofillSaveResult extends Equatable {
 /// Sequencing only: the write goes through [VaultKdbxService], so it inherits
 /// the existing backup, safe-writer and `DatabasePathMutex` protections
 /// (FR-009), and the previous password lands in the entry's history because
-/// that is what the KDBX writer already does on every edit. The native token is
-/// resolved on every path, success and failure alike, so a capture never
-/// lingers in the service's memory.
+/// that is what the KDBX writer already does on every edit.
+///
+/// The submitted password stays here and nowhere else on this side: the pending
+/// save handed out carries none. It is dropped when the user answers, when the
+/// vault is closed or the unlock screen is left, and at the latest [captureLifetime] after submission. A
+/// failed write keeps it until then, to be asked about again.
 class AndroidAutofillSaveCoordinator {
   AndroidAutofillSaveCoordinator({
     required this.client,
     required this.mapper,
     required this.vaultKdbxService,
     required this.sessionSecretHolder,
+    this.activeDatabaseId,
   });
+
+  /// Which vault a held capture was offered to. Null in hosts with only one.
+  final Future<String?> Function()? activeDatabaseId;
 
   final AppleAutofillV2Client client;
   final AppleAutofillV2PayloadMapper mapper;
@@ -79,11 +100,34 @@ class AndroidAutofillSaveCoordinator {
   /// and the vault may still be locked when that happens.
   String? _heldToken;
 
+  /// Every capture waiting for an answer, oldest first. The native side hands
+  /// each password over once, so a second ask has to come from here.
+  final Map<String, _Held> _captures = {};
+  String? _writingToken;
+
+  final _dropped = StreamController<String>.broadcast();
+
+  /// Tokens of captures dropped without the user answering: expired, or their
+  /// vault closed. Whatever lists one must let it go.
+  Stream<String> get dropped => _dropped.stream;
+
+  /// `DEFAULT_TTL_MS` of the native capture holder.
+  static const captureLifetime = Duration(minutes: 5);
+
   /// Whether a capture has already been claimed, answered without waiting.
   ///
   /// Claiming happens once at startup, so anything built afterwards — the
   /// unlock prompt's wording included — can ask without a channel round-trip.
   bool get hasClaimedCapture => _heldToken != null;
+
+  /// The captures an unlock would offer, and leaving the unlock screen drops,
+  /// counted without waiting. Reads no vault and nothing on disk.
+  int get waitingCaptureCount =>
+      (_heldToken == null ? 0 : 1) +
+      _captures.keys.toList().where(holds).length;
+
+  /// Whether [token] is still the capture waiting for an answer.
+  bool holds(String token) => _liveCapture(token) != null;
 
   /// Whether a capture is waiting for a vault that is not open yet.
   ///
@@ -100,51 +144,98 @@ class AndroidAutofillSaveCoordinator {
     return _heldToken != null;
   }
 
-  /// The user walked away from the unlock screen. Drop the capture now instead
-  /// of leaving the submitted password in the service's memory until it
-  /// expires.
+  /// The user walked away from the unlock screen. Drop every capture now
+  /// instead of leaving submitted passwords in memory until they expire.
   Future<void> abandonPendingCapture() async {
     final token = _heldToken;
     _heldToken = null;
-    if (token == null) {
-      return;
+    if (token != null) {
+      await _resolve(token, AndroidAutofillCaptureOutcome.cancelled);
     }
-    await _resolve(token, AndroidAutofillCaptureOutcome.cancelled);
+    await discardCapture();
   }
 
-  /// Picks up a capture the app was launched for, if there is one.
+  /// Picks up what the app was launched for and returns every capture that
+  /// waits for an answer, oldest first. The one being written is left out.
   ///
-  /// Returns `null` when nothing is pending, when the capture is already gone
-  /// (process death, expiry, a second read), or on any platform without save
-  /// capture.
-  Future<AndroidAutofillPendingSave?> takePendingSave({
+  /// Empty when nothing is pending or on any platform without save capture.
+  /// Throws [AndroidAutofillCaptureExpired] when there was a new capture and it
+  /// is already gone.
+  Future<List<AndroidAutofillPendingSave>> takePendingSave({
     required List<VaultEntry> entries,
   }) async {
     if (!client.isSupported) {
-      return null;
+      return const [];
     }
 
-    final token = _heldToken ?? await _claimToken();
+    // One claimed for the unlock screen may have been followed by another.
+    final held = _heldToken;
     _heldToken = null;
-    if (token == null) {
-      return null;
+    final claimed = await _claimToken();
+    var expired = false;
+    for (final token in {?held, ?claimed}) {
+      final AndroidAutofillCapture? capture;
+      try {
+        capture = await client.readPendingCapture(token);
+      } on UnsupportedError {
+        return const [];
+      } catch (e, st) {
+        logWarning('Android autofill capture read failed.', e, st);
+        await _resolve(token, AndroidAutofillCaptureOutcome.failed);
+        continue;
+      }
+      if (capture == null) {
+        expired = true;
+        continue;
+      }
+      _hold(capture, await activeDatabaseId?.call());
     }
 
-    final AndroidAutofillCapture? capture;
-    try {
-      capture = await client.readPendingCapture(token);
-    } on UnsupportedError {
-      return null;
-    } catch (e, st) {
-      logWarning('Android autofill capture read failed.', e, st);
-      await _resolve(token, AndroidAutofillCaptureOutcome.failed);
-      return null;
+    final vault = await activeDatabaseId?.call();
+    final offers = <AndroidAutofillPendingSave>[];
+    for (final token in _captures.keys.toList()) {
+      if (_captures[token]?.vault != vault) {
+        await _cancelCapture(token);
+        continue;
+      }
+      final capture = _liveCapture(token);
+      if (capture != null && token != _writingToken) {
+        offers.add(_offer(capture, entries));
+      }
     }
-    if (capture == null) {
-      return null;
+    if (expired && offers.isEmpty) {
+      throw const AndroidAutofillCaptureExpired();
     }
+    return offers;
+  }
 
-    return decide(capture: capture, entries: entries);
+  AndroidAutofillPendingSave _offer(
+    AndroidAutofillCapture capture,
+    List<VaultEntry> entries,
+  ) => decide(
+    capture: AndroidAutofillCapture(
+      token: capture.token,
+      username: capture.username,
+      password: '',
+      packageName: capture.packageName,
+      webDomain: capture.webDomain,
+      capturedAtEpochMs: capture.capturedAtEpochMs,
+    ),
+    entries: entries,
+  );
+
+  /// Drops every held password, here and natively: the vault is being closed
+  /// and no capture must follow the user into another one.
+  Future<void> discardCapture() async {
+    for (final token in _captures.keys.toList()) {
+      await _cancelCapture(token);
+    }
+  }
+
+  Future<void> _cancelCapture(String token) async {
+    if (!_captures.containsKey(token)) return;
+    _drop(token);
+    await _resolve(token, AndroidAutofillCaptureOutcome.cancelled);
   }
 
   /// New-vs-update: an entry the vault already publishes for this association,
@@ -195,31 +286,44 @@ class AndroidAutofillSaveCoordinator {
     String? keyFilePath,
     required String groupId,
   }) async {
-    final capture = pending.capture;
-    if (!sessionSecretHolder.hasSecret) {
-      // The vault locked between the prompt and the confirmation.
-      await _resolve(capture.token, AndroidAutofillCaptureOutcome.cancelled);
+    final capture = _liveCapture(pending.capture.token);
+    if (capture == null) {
+      // Expired while the prompt was up.
+      await _resolve(
+        pending.capture.token,
+        AndroidAutofillCaptureOutcome.cancelled,
+      );
       return const AndroidAutofillSaveResult(
         AndroidAutofillSaveStatus.notSaved,
       );
     }
+    if (!sessionSecretHolder.hasSecret) {
+      // The vault locked between the prompt and the confirmation: a lock keeps
+      // what waits for an answer.
+      return const AndroidAutofillSaveResult(AndroidAutofillSaveStatus.failed);
+    }
 
+    _writingToken = capture.token;
     final password = sessionSecretHolder.read();
     try {
       final existing = pending.existingEntry;
       if (pending.kind == AndroidAutofillSaveKind.update && existing != null) {
-        await vaultKdbxService.updateEntry(
+        // [existing] is from when the capture was listed, and the entry may
+        // have been edited since: only the password is this capture's.
+        final found = await vaultKdbxService.patchEntry(
           databasePath: databasePath,
           password: password,
           keyFilePath: keyFilePath,
           entryId: existing.id,
-          title: existing.title,
-          username: existing.username,
-          entryPassword: capture.password,
-          url: existing.url,
-          notes: existing.notes,
-          customFields: existing.customFields,
+          change: (_) =>
+              (password: capture.password, url: null, customFields: null),
         );
+        if (!found) {
+          return const AndroidAutofillSaveResult(
+            AndroidAutofillSaveStatus.entryGone,
+          );
+        }
+        _forget(capture.token);
         await _resolve(capture.token, AndroidAutofillCaptureOutcome.updated);
         return AndroidAutofillSaveResult(
           AndroidAutofillSaveStatus.updated,
@@ -238,6 +342,7 @@ class AndroidAutofillSaveCoordinator {
         url: _urlForAssociation(capture),
         notes: '',
       );
+      _forget(capture.token);
       await _resolve(capture.token, AndroidAutofillCaptureOutcome.saved);
       return AndroidAutofillSaveResult(
         AndroidAutofillSaveStatus.created,
@@ -245,8 +350,9 @@ class AndroidAutofillSaveCoordinator {
       );
     } catch (e, st) {
       logError('Android autofill capture write failed.', e, st);
-      await _resolve(capture.token, AndroidAutofillCaptureOutcome.failed);
       return const AndroidAutofillSaveResult(AndroidAutofillSaveStatus.failed);
+    } finally {
+      _writingToken = null;
     }
   }
 
@@ -255,6 +361,7 @@ class AndroidAutofillSaveCoordinator {
   Future<AndroidAutofillSaveResult> decline(
     AndroidAutofillPendingSave pending,
   ) async {
+    _forget(pending.capture.token);
     await _resolve(
       pending.capture.token,
       AndroidAutofillCaptureOutcome.declined,
@@ -268,12 +375,45 @@ class AndroidAutofillSaveCoordinator {
   Future<AndroidAutofillSaveResult> cancel(
     AndroidAutofillPendingSave pending,
   ) async {
+    _forget(pending.capture.token);
     await _resolve(
       pending.capture.token,
       AndroidAutofillCaptureOutcome.cancelled,
     );
     return const AndroidAutofillSaveResult(AndroidAutofillSaveStatus.notSaved);
   }
+
+  void _hold(AndroidAutofillCapture capture, String? vault) {
+    _forget(capture.token);
+    _captures[capture.token] = (
+      capture: capture,
+      vault: vault,
+      expiry: Timer(_timeLeft(capture), () => _drop(capture.token)),
+    );
+  }
+
+  /// A suspended device stalls timers, so the age is checked on use too.
+  AndroidAutofillCapture? _liveCapture(String token) {
+    final capture = _captures[token]?.capture;
+    if (capture != null && _timeLeft(capture) <= Duration.zero) {
+      _drop(token);
+    }
+    return _captures[token]?.capture;
+  }
+
+  Duration _timeLeft(AndroidAutofillCapture capture) =>
+      captureLifetime -
+      DateTime.now().difference(
+        DateTime.fromMillisecondsSinceEpoch(capture.capturedAtEpochMs),
+      );
+
+  /// Forgets a held capture and says so.
+  void _drop(String token) {
+    if (_captures.containsKey(token)) _dropped.add(token);
+    _forget(token);
+  }
+
+  void _forget(String token) => _captures.remove(token)?.expiry.cancel();
 
   /// A browser capture carries the site it came from; an app capture has no
   /// URL to record, and its package stays out of the entry's `url` field.

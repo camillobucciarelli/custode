@@ -185,6 +185,11 @@ on **Save** or **Update**.
   Several matching entries: nothing, since choosing could overwrite the wrong
   one. An update keeps the old password in the entry's history, as far as the
   vault's history limits allow; the banner does not promise it.
+- **Placeholders.** Other KeePass apps replace text such as `{TITLE}` or
+  `{REF:P@I:...}` when a field is copied or typed. Braces in a user name are
+  stored as parentheses. A password cannot be changed, so one that holds such a
+  placeholder is refused on **Save** or **Update**, and the app says why without
+  showing it. Generated passwords never hold one.
 - **With the entry open in the editor.** The editor keeps a password updated
   meanwhile, unless the user typed another one: that is saved, the app says so,
   and the other one is in the history. If the vault's limits would drop it, the
