@@ -46,9 +46,9 @@ flutter pub run flutter_launcher_icons                       # after changing as
 
 ### Flutter toolchain pin
 
-Flutter is pinned to the exact version **3.50.0** (stable, revision `ab2912035e`, Dart 3.14.0).
+Flutter is pinned to the exact version **3.50.4** (stable, revision `fd84ba6db8`, Dart 3.14.4).
 
-**`.fvmrc` is the single source of truth.** It holds `{"flutter": "3.50.0"}` and
+**`.fvmrc` is the single source of truth.** It holds `{"flutter": "3.50.4"}` and
 nothing else restates the version:
 
 - Locally, `fvm flutter …` reads it.
