@@ -1,5 +1,6 @@
 import 'package:flutter/services.dart';
 
+import '../../../../core/utils/display_text.dart';
 import '../../domain/models/pending_passkey_registration.dart';
 import '../../domain/models/vault_entry.dart';
 import '../../domain/models/vault_passkey.dart';
@@ -464,11 +465,13 @@ class PendingPasskeyAdoptionCoordinator {
       keyFilePath: keyFilePath,
     );
     final rpId = record.rpId.toLowerCase();
+    final username = siteFieldText(record.username);
     bool matches(VaultEntry entry) {
       final host = host_identity.normalizedHost(entry.url);
       return host != null &&
           (host == rpId || host.endsWith('.$rpId')) &&
-          entry.username == record.username;
+          // Written here, or by the user as the site has it.
+          (entry.username == username || entry.username == record.username);
     }
 
     final found = snapshot.allEntries.where(matches).toList();
@@ -498,11 +501,12 @@ class PendingPasskeyAdoptionCoordinator {
       return;
     }
     final password = sessionSecretHolder.read();
+    final username = siteFieldText(record.username);
     final passkey = VaultPasskey(
       relyingPartyId: record.rpId,
       credentialId: record.credentialId,
       userHandle: record.userHandle,
-      username: record.username,
+      username: username,
       privateKeyPem: record.privateKeyPem,
       algorithm: record.algorithm,
       backupEligible: record.be,
@@ -523,7 +527,7 @@ class PendingPasskeyAdoptionCoordinator {
           keyFilePath: keyFilePath,
           groupId: snapshot.rootGroupId,
           title: record.rpId,
-          username: record.username,
+          username: username,
           url: 'https://${record.rpId}',
           passkey: passkey,
         );

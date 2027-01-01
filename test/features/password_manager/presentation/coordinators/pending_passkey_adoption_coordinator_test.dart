@@ -490,6 +490,17 @@ void main() {
     expect(port.resolved, ['r1']);
   });
 
+  test('an adopted name cannot hold a placeholder for other apps', () async {
+    port.pending = PendingPasskeyRegistrations(
+      records: [_record('r1', username: '{PASSWORD}')],
+    );
+    await adopt();
+    expect(
+      vault.writes.single,
+      'new:root:example.com:(PASSWORD):https://example.com',
+    );
+  });
+
   test(
     'the single entry with matching host and username is the target',
     () async {

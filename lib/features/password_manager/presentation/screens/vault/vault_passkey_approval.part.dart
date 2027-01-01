@@ -262,7 +262,13 @@ class _PasskeyApprovalListenerState extends State<_PasskeyApprovalListener> {
     PasskeyCreationPrompt prompt, {
     required ValueListenable<bool> stale,
   }) {
-    final username = displayText(prompt.username);
+    // What will be stored, not what the site sent.
+    final stored = siteFieldText(prompt.username).trim();
+    final username = displayText(stored);
+    final note = username == stored
+        ? ''
+        : 'The site’s name is too long to show or has hidden characters. All '
+              '${stored.runes.length} characters are saved.\n';
     return showKvConfirmDialog(
       context,
       title: 'No record for ${prompt.relyingPartyId}',
@@ -271,7 +277,7 @@ class _PasskeyApprovalListenerState extends State<_PasskeyApprovalListener> {
           'no record for it yet. Custode can create one and save the '
           'passkey in it:\n\n'
           'Title: ${prompt.relyingPartyId}\n'
-          'Username: ${username.isEmpty ? 'none' : username}\n'
+          'Username: ${username.isEmpty ? 'none' : username}\n$note'
           'Website: https://${prompt.relyingPartyId}\n\n'
           'The passkey is protected by your master password — not by hardware '
           'key isolation.',

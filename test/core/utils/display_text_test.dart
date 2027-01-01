@@ -27,6 +27,35 @@ void main() {
     }
   });
 
+  test('a stored name cannot form a placeholder', () {
+    for (final name in [
+      '{PASSWORD}',
+      'ada {REF:P@I:46C9B1FFBD4ABC4BBB260C6190BAD20C}',
+      '{PASS\u200bWORD}{{URL}}',
+      '{S:KPEX_PASSKEY_PRIVATE_KEY_PEM}',
+      '{\u0000TITLE\u0001}',
+      '{T-CONV:/{PASSWORD}/Raw/}',
+      'a{',
+      '}{',
+    ]) {
+      expect(siteFieldText(name), isNot(matches(RegExp('[{}]'))), reason: name);
+    }
+    expect(siteFieldText('{PASSWORD}'), '(PASSWORD)');
+  });
+
+  test('a stored name is otherwise the name', () {
+    for (final name in [
+      'ada@example.com',
+      'O’Brien (work) [1] 100%',
+      'Zoë\u202e 😀 👩\u200d💻',
+      'محمد\u200cعلی',
+      'x' * 512,
+    ]) {
+      expect(siteFieldText(name), name);
+    }
+    expect(siteFieldText('a\u0000\uD800\uFFFEb'), 'ab');
+  });
+
   test('cuts long text without splitting a character', () {
     expect(displayText('x' * 64), 'x' * 64);
     final cut = displayText('😀' * 100);

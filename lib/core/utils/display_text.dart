@@ -21,3 +21,18 @@ final _blank = RegExp(
   r'[\p{Cc}\p{Z}\u115F\u1160\u2800\u3164\uFFA0]+',
   unicode: true,
 );
+
+/// [value], chosen by a web page, made safe to store in a vault field.
+///
+/// Other KeePass apps expand `{PASSWORD}` or `{REF:P@I:…}` when a field is
+/// copied or typed, custom fields included, so a page could have the user
+/// paste another entry's password into it. Braces become parentheses, and no
+/// placeholder can form. Characters XML cannot hold go: they would make the
+/// file unreadable for those apps. Everything else is kept.
+String siteFieldText(String value) =>
+    value.replaceAll(_notXml, '').replaceAll('{', '(').replaceAll('}', ')');
+
+final _notXml = RegExp(
+  r'[\u0000-\u0008\u000B\u000C\u000E-\u001F\uD800-\uDFFF\uFFFE\uFFFF]',
+  unicode: true,
+);
