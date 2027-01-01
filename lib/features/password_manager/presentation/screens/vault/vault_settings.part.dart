@@ -308,10 +308,20 @@ class _VaultSettingsDestinationState extends State<_VaultSettingsDestination>
     if (!mounted) return;
     final previous = _keyFilePath;
     setState(() => _keyFilePath = keyFilePath);
-    if (!await _persist(databasePath) && mounted) {
+    final changed = await _persist(databasePath);
+    if (!mounted) return;
+    if (changed) {
+      _reopenWithNewCredentials();
+    } else {
       setState(() => _keyFilePath = previous);
     }
   }
+
+  /// The bloc took its credentials when the vault opened. After a re-key they
+  /// no longer open the file, so every read and write (an entry's history
+  /// included) would fail until the next unlock.
+  void _reopenWithNewCredentials() =>
+      context.read<VaultBloc>().add(const InitializeVault());
 
   /// 2026-08-31: the one capability the retired "Database settings" dialog
   /// had that no inline row covered — renaming the .kdbx file. Same
@@ -647,8 +657,8 @@ class _VaultSettingsDestinationState extends State<_VaultSettingsDestination>
                 title: 'Change master password',
                 subtitle: 'Re-encrypts the whole file',
                 onTap: () async {
-                  await Navigator.of(context).push(
-                    MaterialPageRoute<void>(
+                  final changed = await Navigator.of(context).push(
+                    MaterialPageRoute<bool>(
                       builder: (_) => ChangeMasterPasswordScreen(
                         databasePath: databasePath,
                         databaseName: context
@@ -663,7 +673,9 @@ class _VaultSettingsDestinationState extends State<_VaultSettingsDestination>
                     ),
                   );
                   _loadedForPath = null;
-                  if (mounted) setState(() {});
+                  if (!mounted) return;
+                  setState(() {});
+                  if (changed ?? false) _reopenWithNewCredentials();
                 },
               ),
               const SizedBox(height: 8),
