@@ -27,6 +27,26 @@ class AndroidAutofillCaptureHolderTest {
     )
 
     @Test
+    fun expiryDropsTheCaptureWithoutAnyoneAsking() {
+        var expire: (() -> Unit)? = null
+        var delay = 0L
+        val holder = AndroidAutofillCaptureHolder(
+            now = { now },
+            ttlMs = 60_000L,
+            later = { ms, action -> delay = ms; expire = action },
+        )
+        val token = holder.storeSample().token
+
+        now += delay
+        expire!!()
+        // Back inside the limit: only a removal already made explains a miss.
+        now = 1_000L
+
+        assertEquals(60_000L, delay)
+        assertNull(holder.resolve(token))
+    }
+
+    @Test
     fun theSecretIsHandedOutExactlyOnce() {
         val holder = holder()
         val token = holder.storeSample().token

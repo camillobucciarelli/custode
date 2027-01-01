@@ -75,6 +75,7 @@ void registerPasswordManagerPresentationDependencies(GetIt sl) {
       mapper: sl(),
       vaultKdbxService: sl(),
       sessionSecretHolder: sl(),
+      activeDatabaseId: sl<DatabaseRegistryRepository>().getActive,
     ),
   );
 
@@ -120,6 +121,8 @@ void registerPasswordManagerPresentationDependencies(GetIt sl) {
       sessionSecretHolder: sl(),
       appleAutofillV2Coordinator: sl(),
       syncMergeCoordinator: sl(),
+      onDatabaseClosed: () =>
+          sl<AndroidAutofillSaveCoordinator>().discardCapture(),
     ),
   );
 

@@ -16,9 +16,14 @@ class KvPillButton extends StatelessWidget {
     this.icon,
     this.expand = true,
     this.compact = false,
+    this.semanticsLabel,
   });
 
   final String label;
+
+  /// What assistive tech reads instead of [label], where the label alone does
+  /// not say what it acts on.
+  final String? semanticsLabel;
   final VoidCallback? onPressed;
   final IconData? icon;
   final bool expand;
@@ -51,13 +56,17 @@ class KvPillButton extends StatelessWidget {
         animationDuration: AppMotion.button,
       ),
       child: icon == null
-          ? Text(label)
+          ? Text(
+              label,
+              semanticsLabel: semanticsLabel,
+              textAlign: TextAlign.center,
+            )
           : Row(
               mainAxisSize: MainAxisSize.min,
               children: [
                 Icon(icon, size: 18),
                 const SizedBox(width: 8),
-                Text(label),
+                Text(label, semanticsLabel: semanticsLabel),
               ],
             ),
     );

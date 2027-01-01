@@ -3,6 +3,7 @@ package dev.camillobucciarelli.kdbxKeyVault.autofill
 import android.content.Context
 import android.content.ContextWrapper
 import java.io.File
+import kotlin.concurrent.thread
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -22,7 +23,7 @@ class AndroidAutofillStoreClearTest {
     private val declined = File(directory, "android_autofill_declined_saves_v2.json")
     private val pending = File(directory, "android_autofill_pending_associations_v2.json")
     private val session = File(directory, "android_autofill_session_v2.json")
-    private val all = listOf(metadata, encrypted, declined, pending)
+    private val all = listOf(metadata, encrypted, declined)
 
     @After
     fun tearDown() {
@@ -62,13 +63,12 @@ class AndroidAutofillStoreClearTest {
         assertLeftBehind(declined, true, "declined_saves_not_cleared")
 
     @Test
-    fun undeletablePendingAssociationsAreNotCleared() =
-        assertLeftBehind(pending, true, "pending_associations_not_cleared")
+    fun pendingAssociationsSurviveAClear() {
+        (all + pending).forEach { it.writeText("x") }
 
-    @Test
-    fun corruptPendingAssociationsAreDeleted() {
-        pending.writeText("{")
         assertCleared()
+
+        assertEquals("x", pending.readText())
     }
 
     @Test
@@ -84,7 +84,6 @@ class AndroidAutofillStoreClearTest {
             Triple(metadata, false, "cache_files_not_cleared"),
             Triple(encrypted, false, "cache_files_not_cleared"),
             Triple(declined, true, "declined_saves_not_cleared"),
-            Triple(pending, true, "pending_associations_not_cleared"),
         ).forEach { (file, identityStoreCleared, warning) ->
             assertLeftBehind(tmpOf(file), identityStoreCleared, warning)
             tmpOf(file).deleteRecursively()
@@ -92,19 +91,52 @@ class AndroidAutofillStoreClearTest {
     }
 
     @Test
-    fun databaseMismatchReportsLeftoverPendingAssociations() {
+    fun databaseMismatchKeepsPendingAssociations() {
         val cache = AndroidAutofillMetadataCache(ANDROID_AUTOFILL_CACHE_VERSION, "a", 0L, emptyList())
         metadata.writeText(AndroidAutofillJson.metadataCacheToJson(cache))
-        File(tmpOf(pending).apply { mkdirs() }, "child").writeText("x")
+        pending.writeText("x")
 
         val result = clear(databaseId = "b")
 
         assertEquals(false, result["cleared"])
-        assertEquals(
-            listOf("database_id_mismatch", "pending_associations_not_cleared"),
-            result["warnings"],
-        )
+        assertEquals(listOf("database_id_mismatch"), result["warnings"])
         assertTrue(metadata.exists())
+        assertTrue(pending.exists())
+    }
+
+    private fun save(site: String) =
+        AndroidAutofillStore(context).savePendingAssociation(
+            metadata = AndroidAutofillCredentialMetadata("entry", "t", "u", "d", emptyList(), 0L),
+            requestedTargets = listOf(
+                AndroidAutofillServiceIdentifier(AndroidAutofillServiceIdentifierType.Domain, site),
+            ),
+        )
+
+    private fun publishMetadata() = metadata.writeText(
+        AndroidAutofillJson.metadataCacheToJson(
+            AndroidAutofillMetadataCache(ANDROID_AUTOFILL_CACHE_VERSION, "a", 0L, emptyList()),
+        ),
+    )
+
+    @Test
+    fun concurrentSavesLoseNoRecord() {
+        publishMetadata()
+
+        (0 until 8)
+            .map { t -> thread { repeat(10) { save("s$t-$it.example.com") } } }
+            .forEach { it.join() }
+
+        assertEquals(80, AndroidAutofillStore(context).readPendingAssociations().size)
+    }
+
+    @Test
+    fun corruptPendingAssociationsAreReplacedBySave() {
+        publishMetadata()
+        pending.writeText("{")
+
+        save("example.com")
+
+        assertEquals(1, AndroidAutofillStore(context).readPendingAssociations().size)
     }
 
     @Test

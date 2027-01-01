@@ -1718,6 +1718,86 @@ void main() {
     },
   );
 
+  group('patchEntry', () {
+    Future<VaultEntry> only() async => (await service.loadAllEntries(
+      databasePath: databasePath,
+      password: password,
+    )).single;
+
+    Future<String> create() async => service.createEntry(
+      databasePath: databasePath,
+      password: password,
+      groupId: await _rootGroupId(service, databasePath, password),
+      title: 't',
+      username: 'u',
+      entryPassword: 'old',
+      url: 'https://a.example',
+      notes: 'n',
+      customFields: const [
+        VaultCustomField(key: 'pin', value: '1', isProtected: true),
+      ],
+    );
+
+    test('sets only what it is given, and keeps the old password in the '
+        'history', () async {
+      final id = await create();
+      final before = await only();
+
+      final found = await service.patchEntry(
+        databasePath: databasePath,
+        password: password,
+        entryId: id,
+        change: (current) {
+          expect(current, before);
+          return (password: 'new', url: null, customFields: null);
+        },
+      );
+
+      expect(found, isTrue);
+      final after = await only();
+      expect(after.password, 'new');
+      expect(
+        (after.title, after.username, after.url, after.notes),
+        ('t', 'u', 'https://a.example', 'n'),
+      );
+      expect(after.customFields, before.customFields);
+      final history = await service.loadEntryHistory(
+        databasePath: databasePath,
+        password: password,
+        entryId: id,
+      );
+      expect(history.revisions.single.password, 'old');
+    });
+
+    test('writes nothing for no change, a recycled entry or a missing '
+        'one', () async {
+      final id = await create();
+      Future<bool> patch(String entryId, {String? value}) => service.patchEntry(
+        databasePath: databasePath,
+        password: password,
+        entryId: entryId,
+        change: (_) => value == null
+            ? null
+            : (password: value, url: null, customFields: null),
+      );
+      Future<List<int>> bytes() => File(databasePath).readAsBytes();
+
+      var before = await bytes();
+      expect(await patch(id), isTrue);
+      expect(await bytes(), before);
+
+      await service.deleteEntry(
+        databasePath: databasePath,
+        password: password,
+        entryId: id,
+      );
+      before = await bytes();
+      expect(await patch(id, value: 'x'), isFalse);
+      expect(await patch('missing', value: 'x'), isFalse);
+      expect(await bytes(), before);
+    });
+  });
+
   group('mergeEntries', () {
     test(
       'copies notes from secondary to primary when primary notes is empty',

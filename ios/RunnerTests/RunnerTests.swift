@@ -605,7 +605,6 @@ final class PasskeyRegistrationAndPendingTests: XCTestCase {
       SharedAutofillPaths.metadataFileName: "cache_files_not_cleared",
       SharedAutofillPaths.encryptedCacheFileName: "cache_files_not_cleared",
       SharedAutofillPaths.legacyPlaintextFileNames[0]: "cache_files_not_cleared",
-      SharedAutofillPaths.pendingAssociationsFileName: "pending_associations_not_cleared",
     ]
     let store = SharedAutofillStore()
     func clear() throws -> AutofillClearOutcome {
@@ -644,6 +643,91 @@ final class PasskeyRegistrationAndPendingTests: XCTestCase {
       XCTAssertEqual(remaining(), [])
     }
     XCTAssertTrue(try clear().cleared, "already missing files are a success")
+#endif
+  }
+
+  /// A lock must not lose an association the user has not answered yet. iOS
+  /// simulator only, as above.
+  func testPendingAssociationsSurviveClearCredentials() throws {
+#if os(macOS)
+    throw XCTSkip("touches the real macOS App Group container and keychain")
+#else
+    let container = try XCTUnwrap(SharedAutofillPaths.containerURL())
+    let url = container.appendingPathComponent(SharedAutofillPaths.pendingAssociationsFileName)
+    try Data("[]".utf8).write(to: url)
+    defer { try? FileManager.default.removeItem(at: url) }
+
+    let cleared = expectation(description: "clear")
+    SharedAutofillStore().clearCredentials(databaseId: nil) { _ in cleared.fulfill() }
+    wait(for: [cleared], timeout: 30)
+
+    XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+#endif
+  }
+
+  /// The app and the extension both rewrite the file. iOS simulator only, as
+  /// above.
+  func testPendingAssociationsRewritesAreSerialized() throws {
+#if os(macOS)
+    throw XCTSkip("touches the real macOS App Group container")
+#else
+    let url = try XCTUnwrap(SharedAutofillPaths.pendingAssociationsURL())
+    defer { try? FileManager.default.removeItem(at: url) }
+    let ids = (0..<40).map { "p\($0)" }
+    func write() throws {
+      let records = ids.map {
+        AutofillPendingAssociation(
+          id: $0, databaseId: "db", entryId: "e", serviceIdentifierType: "domain",
+          serviceIdentifierValue: "example.com", displayService: "example.com",
+          createdAtEpochMs: 0, platform: nil)
+      }
+      try JSONEncoder().encode(records).write(to: url, options: [.atomic])
+    }
+
+    try write()
+    DispatchQueue.concurrentPerform(iterations: ids.count) { index in
+      _ = try? SharedAutofillStore().clearPendingAssociations(ids: [ids[index]])
+    }
+    XCTAssertEqual(SharedAutofillStore().readPendingAssociations(), [])
+
+    // A held lock fails the change after a bounded wait and changes nothing.
+    try write()
+    try SharedAutofillStore().withPendingAssociationsLock {
+      XCTAssertThrowsError(try SharedAutofillStore().clearPendingAssociations(ids: ["p0"]))
+    }
+    XCTAssertEqual(SharedAutofillStore().readPendingAssociations().count, ids.count)
+    XCTAssertEqual(try SharedAutofillStore().clearPendingAssociations(ids: ["p0"]), 1)
+#endif
+  }
+
+  /// A corrupt file is replaced by the next save: no lock removes it any more.
+  /// iOS simulator only, as above.
+  func testSaveReplacesACorruptPendingAssociationsFile() throws {
+#if os(macOS)
+    throw XCTSkip("touches the real macOS App Group container")
+#else
+    let url = try XCTUnwrap(SharedAutofillPaths.pendingAssociationsURL())
+    let metadataURL = try XCTUnwrap(SharedAutofillPaths.metadataURL())
+    defer {
+      try? FileManager.default.removeItem(at: url)
+      try? FileManager.default.removeItem(at: metadataURL)
+    }
+    try Data(#"{"version":2,"databaseId":"db","generatedAtEpochMs":0,"entries":[]}"#.utf8)
+      .write(to: metadataURL)
+    try Data("{".utf8).write(to: url)
+    let metadata = try JSONDecoder().decode(
+      AutofillCredentialMetadata.self,
+      from: Data(
+        #"{"id":"e","title":"t","username":"u","displayService":"d","serviceIdentifiers":[],"passkeys":[]}"#
+          .utf8))
+
+    SharedAutofillStore().savePendingAssociation(
+      for: metadata,
+      requestedServiceIdentifiers: [
+        ASCredentialServiceIdentifier(identifier: "example.com", type: .domain)
+      ])
+
+    XCTAssertEqual(SharedAutofillStore().readPendingAssociations().count, 1)
 #endif
   }
 

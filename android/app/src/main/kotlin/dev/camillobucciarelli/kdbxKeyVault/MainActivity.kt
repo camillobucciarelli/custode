@@ -95,6 +95,12 @@ class MainActivity : FlutterFragmentActivity() {
         null
     }
 
-    private fun Intent.captureToken(): String? =
-        getStringExtra(EXTRA_CAPTURE_TOKEN)?.trim()?.takeIf { it.isNotEmpty() }
+    // One delivery per launch. A recreated activity, or a relaunch from recents,
+    // would otherwise replay a used token and be told its capture expired.
+    private fun Intent.captureToken(): String? {
+        val token = getStringExtra(EXTRA_CAPTURE_TOKEN)?.trim()
+        removeExtra(EXTRA_CAPTURE_TOKEN)
+        val replayed = flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
+        return token?.takeIf { it.isNotEmpty() && !replayed }
+    }
 }

@@ -30,6 +30,7 @@ import 'package:password_manager/features/password_manager/domain/models/vault_s
 import 'package:password_manager/features/password_manager/domain/repositories/database_sync_repository.dart';
 import 'package:password_manager/features/password_manager/domain/services/password_generator_service.dart';
 import 'package:password_manager/features/password_manager/presentation/bloc/vault/vault_bloc.dart';
+import 'package:password_manager/features/password_manager/presentation/coordinators/android_autofill_save_coordinator.dart';
 import 'package:password_manager/features/password_manager/presentation/coordinators/apple_autofill_v2_coordinator.dart';
 import 'package:password_manager/features/password_manager/presentation/coordinators/duplicate_merge_coordinator.dart';
 import 'package:password_manager/features/password_manager/presentation/coordinators/entry_history_coordinator.dart';
@@ -97,6 +98,7 @@ Future<Widget> pumpableVaultShell({
   PendingPasskeyAdoptionCoordinator? pendingPasskeyAdoptionCoordinator,
   // Lets a caller tell the session's password from a dropped (blank) one.
   String sessionPassword = '',
+  AndroidAutofillSaveCoordinator? androidAutofillSaveCoordinator,
 }) async {
   SharedPreferences.setMockInitialValues({});
   final sharedPreferences = await SharedPreferences.getInstance();
@@ -166,6 +168,7 @@ Future<Widget> pumpableVaultShell({
       entryHistoryCoordinator: entryHistoryCoordinator,
       duplicateMergeCoordinator: duplicateMergeCoordinator,
       pendingPasskeyAdoptionCoordinator: pendingPasskeyAdoptionCoordinator,
+      androidAutofillSaveCoordinator: androidAutofillSaveCoordinator,
     ),
   );
 

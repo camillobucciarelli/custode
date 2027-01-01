@@ -44,9 +44,9 @@ final class OtpAuthDeepLinkForwarder {
 
   func receive(_ url: URL) {
     guard url.scheme?.lowercased() == "otpauth" else { return }
-    let urlString = url.absoluteString
-    pendingUrls.append(urlString)
-    channel?.invokeMethod("receiveOtpAuthUrl", arguments: urlString)
+    pendingUrls.append(url.absoluteString)
+    // No URL in the call: Dart takes the queue, so it sees each link once.
+    channel?.invokeMethod("receiveOtpAuthUrl", arguments: nil)
   }
 
   private func drainPendingUrls() -> [String] {

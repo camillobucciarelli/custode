@@ -38,11 +38,15 @@ class PendingPasskeyRef {
     required this.recordId,
     required this.rpId,
     required this.username,
+    this.createdAt,
   });
 
   final String recordId;
   final String rpId;
   final String username;
+
+  /// When the autofill surface created it; null where unknown.
+  final DateTime? createdAt;
 
   @override
   String toString() => 'PendingPasskeyRef($recordId, $rpId)';
@@ -71,6 +75,7 @@ class PasskeyClashRequest extends PendingPasskeyRef {
     required super.recordId,
     required super.rpId,
     required super.username,
+    super.createdAt,
     required this.candidateEntryIds,
   });
 
@@ -83,6 +88,7 @@ class PendingPasskeyOtherVault extends PendingPasskeyRef {
     required super.recordId,
     required super.rpId,
     required super.username,
+    super.createdAt,
     required this.databaseId,
     this.vaultName,
   });
@@ -99,6 +105,7 @@ class PendingPasskeyFailure extends PendingPasskeyRef {
     required super.recordId,
     required super.rpId,
     required super.username,
+    super.createdAt,
     required this.stage,
     required this.errorType,
     this.backupPath,
@@ -239,6 +246,7 @@ class PendingPasskeyAdoptionCoordinator {
             recordId: record.recordId,
             rpId: record.rpId,
             username: record.username,
+            createdAt: record.createdAt,
             databaseId: record.databaseId,
             vaultName: names[record.databaseId],
           ),
@@ -611,6 +619,7 @@ class PendingPasskeyAdoptionCoordinator {
     recordId: record.recordId,
     rpId: record.rpId,
     username: record.username,
+    createdAt: record.createdAt,
     candidateEntryIds: List.unmodifiable(candidates),
   );
 
@@ -623,6 +632,7 @@ class PendingPasskeyAdoptionCoordinator {
     recordId: record.recordId,
     rpId: record.rpId,
     username: record.username,
+    createdAt: record.createdAt,
     stage: stage,
     errorType: error is PlatformException
         ? 'PlatformException(${error.code})'

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 class OtpAuthDeepLinkCoordinator {
@@ -15,6 +16,20 @@ class OtpAuthDeepLinkCoordinator {
   bool _vaultAvailable = false;
   bool _initialized = false;
 
+  final _waiting = ValueNotifier<List<OtpAuthPayload>>(const []);
+
+  /// Links received and not yet saved or discarded, oldest first. Held in
+  /// memory until the app exits.
+  ValueListenable<List<OtpAuthPayload>> get waiting => _waiting;
+
+  /// Saved to the vault, or discarded by the user.
+  void remove(OtpAuthPayload payload) {
+    _waiting.value = [
+      for (final item in _waiting.value)
+        if (item.uri != payload.uri) item,
+    ];
+  }
+
   Stream<OtpAuthDeepLinkEvent> get events => _controller.stream;
 
   Future<void> initialize() async {
@@ -23,15 +38,17 @@ class OtpAuthDeepLinkCoordinator {
     }
     _initialized = true;
 
+    // The native side queues a link and then only announces it: taking the
+    // queue is the one way in, so a link that started the app arrives once.
     _channel.setMethodCallHandler((call) async {
       if (call.method == 'receiveOtpAuthUrl') {
-        final url = call.arguments;
-        if (url is String) {
-          receiveUrl(url);
-        }
+        await _takePendingUrls();
       }
     });
+    await _takePendingUrls();
+  }
 
+  Future<void> _takePendingUrls() async {
     final List<dynamic>? pending;
     try {
       pending = await _channel.invokeMethod<List<dynamic>>('takePendingUrls');
@@ -63,6 +80,11 @@ class OtpAuthDeepLinkCoordinator {
 
   void receiveUrl(String url) {
     final event = OtpAuthDeepLinkEvent.fromUrl(url);
+    final payload = event.otpAuth;
+    if (payload != null &&
+        !_waiting.value.any((item) => item.uri == payload.uri)) {
+      _waiting.value = [..._waiting.value, payload];
+    }
     if (_vaultAvailable) {
       _controller.add(event);
     } else {

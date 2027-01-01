@@ -116,6 +116,7 @@ class CreateVaultEntry extends VaultEvent {
     required this.notes,
     this.customFields = const [],
     this.attachmentPaths = const [],
+    this.onResult,
   });
 
   final String title;
@@ -125,6 +126,10 @@ class CreateVaultEntry extends VaultEvent {
   final String notes;
   final List<VaultCustomField> customFields;
   final List<String> attachmentPaths;
+
+  /// Told whether the record was written, for a caller holding a source item
+  /// that must survive a failed write.
+  final void Function(bool saved)? onResult;
 
   @override
   List<Object?> get props => [
@@ -589,15 +594,41 @@ class CheckAndroidAutofillCapture extends VaultEvent {
 }
 
 class ConfirmAndroidAutofillCapture extends VaultEvent {
-  const ConfirmAndroidAutofillCapture();
+  const ConfirmAndroidAutofillCapture(this.token);
+
+  final String token;
+
+  @override
+  List<Object?> get props => [token];
 }
 
 class DeclineAndroidAutofillCapture extends VaultEvent {
-  const DeclineAndroidAutofillCapture();
+  const DeclineAndroidAutofillCapture(this.token);
+
+  final String token;
+
+  @override
+  List<Object?> get props => [token];
 }
 
-class CancelAndroidAutofillCapture extends VaultEvent {
-  const CancelAndroidAutofillCapture();
+/// The coordinator dropped the capture: it expired, or its vault closed.
+class DropAndroidAutofillCapture extends VaultEvent {
+  const DropAndroidAutofillCapture(this.token);
+
+  final String token;
+
+  @override
+  List<Object?> get props => [token];
+}
+
+/// A save the screen ran itself (generated password, one-time code) failed.
+class ReportPendingSaveFailed extends VaultEvent {
+  const ReportPendingSaveFailed(this.id);
+
+  final String id;
+
+  @override
+  List<Object?> get props => [id];
 }
 
 // ---------------------------------------------------------------------------
@@ -732,16 +763,10 @@ class DeletePasskey extends VaultEvent {
 }
 
 /// Passkeys-all-platforms T014 / FR-8 — adopt passkeys the autofill surface
-/// queued. Sent after unlock and on app resume while unlocked.
+/// queued. Sent after unlock, on app resume while unlocked, and to try a
+/// failed one again.
 class AdoptPendingPasskeys extends VaultEvent {
-  /// [includeDeferred] forgets the "Decide later" answers of this session, so
-  /// their questions come back (the settings "Passkeys waiting" row).
-  const AdoptPendingPasskeys({this.includeDeferred = false});
-
-  final bool includeDeferred;
-
-  @override
-  List<Object?> get props => [includeDeferred];
+  const AdoptPendingPasskeys();
 }
 
 /// FR-8 (b): the user's answer to a clash. [replaceEntryId] is required for
@@ -776,18 +801,6 @@ class MovePendingPasskeyToThisVault extends VaultEvent {
 /// confirmed.
 class DiscardPendingPasskey extends VaultEvent {
   const DiscardPendingPasskey(this.recordId);
-
-  final String recordId;
-
-  @override
-  List<Object?> get props => [recordId];
-}
-
-/// The user closed a clash or other-vault question without answering: stop
-/// asking now. The record stays in the queue and is offered again on the next
-/// unlock or resume.
-class DeferPasskeyAdoptionPrompt extends VaultEvent {
-  const DeferPasskeyAdoptionPrompt(this.recordId);
 
   final String recordId;
 
