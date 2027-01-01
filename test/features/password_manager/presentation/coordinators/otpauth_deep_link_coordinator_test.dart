@@ -1,7 +1,12 @@
+import 'dart:ui' as ui;
+
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:password_manager/features/password_manager/presentation/coordinators/otpauth_deep_link_coordinator.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
   group('OtpAuthPayload', () {
     test('parses standard TOTP URI without exposing the secret', () {
       final payload = OtpAuthPayload.tryParse(
@@ -63,6 +68,58 @@ void main() {
 
       expect(event.isValid, isFalse);
       expect(event.errorMessage, contains('totp'));
+    });
+  });
+
+  // iOS/macOS queue the URL and then announce it: the announcement carries no
+  // URL, so a link that also started the app is imported once.
+  group('native hand-off', () {
+    const name = 'dev.camillobucciarelli.kdbxKeyVault/otpauth_deep_link';
+    const url = 'otpauth://totp/Acme:me?secret=JBSWY3DPEHPK3PXP&issuer=Acme';
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    late List<String> queue;
+
+    void announce() => ui.channelBuffers.push(
+      name,
+      const StandardMethodCodec().encodeMethodCall(
+        const MethodCall('receiveOtpAuthUrl'),
+      ),
+      (_) {},
+    );
+
+    setUp(() {
+      queue = [];
+      messenger.setMockMethodCallHandler(const MethodChannel(name), (_) async {
+        final urls = List<String>.of(queue);
+        queue.clear();
+        return urls;
+      });
+    });
+    tearDown(
+      () => messenger.setMockMethodCallHandler(const MethodChannel(name), null),
+    );
+
+    test('a cold-start link is delivered once', () async {
+      queue.add(url);
+      // Buffered until Dart listens, as on a real cold start.
+      announce();
+      final coordinator = OtpAuthDeepLinkCoordinator();
+      await coordinator.initialize();
+      await pumpEventQueue();
+
+      expect(coordinator.pendingCount, 1);
+    });
+
+    test('a link received while running is delivered once', () async {
+      final coordinator = OtpAuthDeepLinkCoordinator();
+      await coordinator.initialize();
+
+      queue.add(url);
+      announce();
+      await pumpEventQueue();
+
+      expect(coordinator.pendingCount, 1);
     });
   });
 }

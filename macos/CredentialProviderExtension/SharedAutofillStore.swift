@@ -19,6 +19,7 @@ enum SharedAutofillStoreError: Error, LocalizedError {
   case encryptionFailed
   case decryptionFailed
   case credentialNotFound
+  case pendingAssociationsBusy
 
   var errorDescription: String? {
     switch self {
@@ -38,6 +39,8 @@ enum SharedAutofillStoreError: Error, LocalizedError {
       return "Unable to encrypt AutoFill cache."
     case .decryptionFailed:
       return "Unable to decrypt AutoFill cache."
+    case .pendingAssociationsBusy:
+      return "Pending AutoFill associations are in use."
     case .credentialNotFound:
       return "Credential was not found in encrypted cache."
     }
@@ -571,15 +574,14 @@ final class SharedAutofillStore {
   ) {
     let legacyFilesCleared = wipeLegacyPlaintextArtifacts(reason: "clear")
 
-    let pendingAssociationsCleared = clearPendingAssociationsBestEffort()
-
+    // Pending associations stay: they hold no secret and wait for the user's
+    // answer, which only an unlocked vault can give.
     let currentDatabaseId = readMetadataCache()?.databaseId
     if let databaseId,
        let currentDatabaseId,
        currentDatabaseId != databaseId {
       storeLog.info("clearCredentials skipped: database mismatch")
-      var warnings = ["database_id_mismatch"]
-      if !pendingAssociationsCleared { warnings.append("pending_associations_not_cleared") }
+      let warnings = ["database_id_mismatch"]
       completion(.success(AutofillClearOutcome(
         cleared: false,
         identityStoreCleared: false,
@@ -595,12 +597,11 @@ final class SharedAutofillStore {
     let keyCleared = deleteKeyBestEffort()
     replaceCredentialIdentities([]) { identitySynced, warning in
       var warnings: [String] = []
-      if !pendingAssociationsCleared { warnings.append("pending_associations_not_cleared") }
       if !cacheFilesCleared { warnings.append("cache_files_not_cleared") }
       if !keyCleared { warnings.append("keychain_key_not_cleared") }
       if let warning { warnings.append(warning) }
       completion(.success(AutofillClearOutcome(
-        cleared: cacheFilesCleared && pendingAssociationsCleared,
+        cleared: cacheFilesCleared,
         identityStoreCleared: identitySynced,
         keychainKeyCleared: keyCleared,
         warnings: warnings
@@ -638,6 +639,10 @@ final class SharedAutofillStore {
   @discardableResult
   func clearPendingAssociations(ids: [String]? = nil) throws -> Int {
     wipeLegacyPlaintextArtifacts(reason: "pending associations clear")
+    return try withPendingAssociationsLock { try removePendingAssociations(ids: ids) }
+  }
+
+  private func removePendingAssociations(ids: [String]?) throws -> Int {
     guard let url = SharedAutofillPaths.pendingAssociationsURL() else {
       throw SharedAutofillStoreError.appGroupUnavailable
     }
@@ -687,22 +692,54 @@ final class SharedAutofillStore {
     }
 
     do {
-      var associations = try loadPendingAssociations()
-      associations.removeAll {
-        $0.databaseId == pending.databaseId &&
-          $0.entryId == pending.entryId &&
-          $0.serviceIdentifierType == pending.serviceIdentifierType &&
-          $0.serviceIdentifierValue == pending.serviceIdentifierValue
-      }
-      associations.append(pending)
-      if associations.count > 200 {
-        associations = Array(associations.suffix(200))
-      }
-      try writePendingAssociations(associations)
-      storeLog.info("pending association saved count=\(associations.count, privacy: .public)")
+      try withPendingAssociationsLock { try addPendingAssociation(pending) }
     } catch {
       storeLog.error("pending association save failed error=\(String(describing: type(of: error)), privacy: .public)")
     }
+  }
+
+  /// Serializes the read-modify-writes of the pending associations between the
+  /// app and the extension. The kernel releases the lock if the holder dies.
+  /// The wait is short: callers may be on the main thread, and the work under
+  /// the lock is one small file.
+  func withPendingAssociationsLock<T>(_ body: () throws -> T) throws -> T {
+    guard let url = SharedAutofillPaths.pendingAssociationsURL() else {
+      throw SharedAutofillStoreError.appGroupUnavailable
+    }
+    let descriptor = open(url.path + ".lock", O_CREAT | O_RDWR, S_IRUSR | S_IWUSR)
+    guard descriptor >= 0 else { throw SharedAutofillStoreError.pendingAssociationsBusy }
+    defer { close(descriptor) }
+    let deadline = Date().addingTimeInterval(0.5)
+    while flock(descriptor, LOCK_EX | LOCK_NB) != 0 {
+      guard errno == EWOULDBLOCK, Date() < deadline else {
+        throw SharedAutofillStoreError.pendingAssociationsBusy
+      }
+      usleep(10_000)
+    }
+    return try body()
+  }
+
+  private func addPendingAssociation(_ pending: AutofillPendingAssociation) throws {
+    // A file that no longer decodes is replaced, since no lock removes it. A
+    // read that fails (protected data) still aborts, keeping the records.
+    var associations: [AutofillPendingAssociation]
+    do {
+      associations = try loadPendingAssociations()
+    } catch is DecodingError {
+      associations = []
+    }
+    associations.removeAll {
+      $0.databaseId == pending.databaseId &&
+        $0.entryId == pending.entryId &&
+        $0.serviceIdentifierType == pending.serviceIdentifierType &&
+        $0.serviceIdentifierValue == pending.serviceIdentifierValue
+    }
+    associations.append(pending)
+    if associations.count > 200 {
+      associations = Array(associations.suffix(200))
+    }
+    try writePendingAssociations(associations)
+    storeLog.info("pending association saved count=\(associations.count, privacy: .public)")
   }
 
   func encryptedCredentialCacheExists() -> Bool {
@@ -1154,16 +1191,6 @@ final class SharedAutofillStore {
     }
     let data = try jsonEncoder.encode(associations)
     try writeProtected(data, to: url)
-  }
-
-  private func clearPendingAssociationsBestEffort() -> Bool {
-    do {
-      _ = try clearPendingAssociations(ids: nil)
-      return true
-    } catch {
-      storeLog.error("pending associations clear failed error=\(String(describing: type(of: error)), privacy: .public)")
-      return false
-    }
   }
 
   private var currentPlatform: String {

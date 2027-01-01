@@ -395,6 +395,14 @@ class DesktopBrowserAutofillCacheStore {
 
   final Directory? _directory;
 
+  /// POSIX file locks are per process, so two callers in this one would not
+  /// exclude each other without a queue. Not `DatabasePathMutex`: it imports
+  /// Flutter, which the native host cannot compile.
+  static final _pendingQueues = <String, Future<void>>{};
+  static final _writeQueues = <String, Future<void>>{};
+
+  static const _lockWait = Duration(seconds: 2);
+
   /// Test seam for [cleanupLegacyStore]; production always derives the legacy
   /// path from [legacyMacosDirectory].
   final Directory? _legacyDirectoryOverride;
@@ -613,10 +621,12 @@ class DesktopBrowserAutofillCacheStore {
   }
 
   /// Tries every file, then throws if any of them may still be there.
+  ///
+  /// Pending associations stay: they hold no secret and wait for the user's
+  /// answer, which only an unlocked vault can give.
   Future<void> clearCredentials() async {
     final deleted = [
       await _deleteFile(metadataFile),
-      await _deleteFile(pendingAssociationsFile),
       await _deleteFile(bridgeDescriptorFile),
     ];
     if (deleted.contains(false)) {
@@ -671,12 +681,30 @@ class DesktopBrowserAutofillCacheStore {
 
   Future<List<DesktopBrowserAutofillPendingAssociation>>
   readPendingAssociations() async {
+    try {
+      return await _loadPendingAssociations();
+    } on FileSystemException {
+      return const [];
+    }
+  }
+
+  /// Empty when there is no file, or when it no longer parses: such a file holds
+  /// nothing to recover and the next save replaces it. A file that cannot be
+  /// read throws, so a write never drops what it could not see.
+  Future<List<DesktopBrowserAutofillPendingAssociation>>
+  _loadPendingAssociations() async {
     final file = pendingAssociationsFile;
-    if (file == null || !await file.exists()) {
+    if (file == null) {
+      return const [];
+    }
+    final List<int> bytes;
+    try {
+      bytes = await file.readAsBytes();
+    } on PathNotFoundException {
       return const [];
     }
     try {
-      final decoded = jsonDecode(await file.readAsString());
+      final decoded = jsonDecode(utf8.decode(bytes));
       if (decoded is! List) {
         return const [];
       }
@@ -690,12 +718,50 @@ class DesktopBrowserAutofillCacheStore {
           .where((association) => association.entryId.isNotEmpty)
           .where((association) => association.serviceIdentifierValue.isNotEmpty)
           .toList(growable: false);
-    } catch (_) {
+    } on FormatException {
       return const [];
     }
   }
 
+  /// Runs [action], a read-modify-write of the pending associations, while
+  /// holding the lock the app and the native host share. The system releases it
+  /// if the holder dies. Throws [FileSystemException] when it stays taken.
+  Future<T> _withPendingLock<T>(File pending, Future<T> Function() action) {
+    final lockPath = '${pending.path}.lock';
+    final previous = _pendingQueues[lockPath] ?? Future<void>.value();
+    final result = previous.then((_) async {
+      await pending.parent.create(recursive: true);
+      final handle = await File(lockPath).open(mode: FileMode.append);
+      try {
+        await _chmodOwnerOnly(lockPath, isDirectory: false);
+        final waited = Stopwatch()..start();
+        while (true) {
+          try {
+            await handle.lock(FileLock.exclusive);
+            break;
+          } on FileSystemException {
+            if (waited.elapsed >= _lockWait) rethrow;
+            await Future<void>.delayed(const Duration(milliseconds: 10));
+          }
+        }
+        return await action();
+      } finally {
+        await handle.close(); // Releases the lock.
+      }
+    });
+    _pendingQueues[lockPath] = result.then((_) {}, onError: (_) {});
+    return result;
+  }
+
   Future<int> clearPendingAssociations({List<String>? ids}) async {
+    final file = pendingAssociationsFile;
+    if (file == null || !await file.exists()) {
+      return 0;
+    }
+    return _withPendingLock(file, () => _clearPendingAssociations(ids));
+  }
+
+  Future<int> _clearPendingAssociations(List<String>? ids) async {
     final file = pendingAssociationsFile;
     if (file == null || !await file.exists()) {
       return 0;
@@ -769,8 +835,20 @@ class DesktopBrowserAutofillCacheStore {
     if (file == null) {
       return null;
     }
+    try {
+      await _withPendingLock(file, () => _addPendingAssociation(file, pending));
+    } on FileSystemException {
+      return null;
+    }
+    return pending;
+  }
+
+  Future<void> _addPendingAssociation(
+    File file,
+    DesktopBrowserAutofillPendingAssociation pending,
+  ) async {
     final associations =
-        (await readPendingAssociations())
+        (await _loadPendingAssociations())
             .where(
               (association) =>
                   association.databaseId != pending.databaseId ||
@@ -792,20 +870,40 @@ class DesktopBrowserAutofillCacheStore {
       file,
       capped.map((association) => association.toJson()).toList(growable: false),
     );
-    return pending;
   }
 
-  Future<void> _writeJsonFile(File file, Object? jsonValue) async {
+  /// One write per file at a time, in call order: they share the temp file,
+  /// and the last call must win.
+  Future<void> _writeJsonFile(File file, Object? jsonValue) {
+    final previous = _writeQueues[file.path] ?? Future<void>.value();
+    final result = previous.then((_) => _replaceJsonFile(file, jsonValue));
+    _writeQueues[file.path] = result.then((_) {}, onError: (_) {});
+    return result;
+  }
+
+  Future<void> _replaceJsonFile(File file, Object? jsonValue) async {
     final parent = file.parent;
     await parent.create(recursive: true);
     await _chmodOwnerOnly(parent.path, isDirectory: true);
     final temp = File('${file.path}.tmp');
     await temp.writeAsString(jsonEncode(jsonValue), flush: true);
-    if (await file.exists()) {
-      await file.delete();
+    await _chmodOwnerOnly(temp.path, isDirectory: false);
+    await _renameOver(temp, file);
+  }
+
+  /// Replaces [target] in one step, so a reader sees the old file or the new
+  /// one, never none. Windows refuses while another process has the target
+  /// open, hence the retries.
+  static Future<void> _renameOver(File temp, File target) async {
+    for (var attempt = 1; ; attempt++) {
+      try {
+        await temp.rename(target.path);
+        return;
+      } on FileSystemException {
+        if (!Platform.isWindows || attempt == 20) rethrow;
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+      }
     }
-    await temp.rename(file.path);
-    await _chmodOwnerOnly(file.path, isDirectory: false);
   }
 
   /// False when the file may still be there.

@@ -1149,6 +1149,8 @@ class DatabaseSessionCoordinator {
       await databaseRegistryRepository.setActive(null);
     }
 
+    // Before the record goes: it holds the id the associations are filed under.
+    await _discardPendingAssociations(trimmed);
     await _removeRecordByPath(trimmed);
     await _clearAutofillBestEffort();
     try {
@@ -1606,6 +1608,18 @@ class DatabaseSessionCoordinator {
   Future<void> _clearSessionCredentials() async {
     sessionSecretHolder.clear();
     await _clearAutofillBestEffort();
+  }
+
+  /// Locking keeps pending AutoFill associations; forgetting a database does
+  /// not. Neither call throws.
+  Future<void> _discardPendingAssociations(String databasePath) async {
+    final pending = await appleAutofillV2Coordinator.readPendingAssociations(
+      databasePath: databasePath,
+    );
+    if (pending.isEmpty) return;
+    await appleAutofillV2Coordinator.clearPendingAssociations(
+      ids: [for (final association in pending) association.id],
+    );
   }
 
   /// A failed clear must not stop a database from being opened or removed.

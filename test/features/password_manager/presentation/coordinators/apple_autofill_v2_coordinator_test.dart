@@ -161,22 +161,6 @@ void main() {
         await expectLater(coordinator.clearCredentials(), surfaced);
       });
 
-      test(
-        'surfaces pending associations left by a database mismatch',
-        () async {
-          client.clearResult = result(
-            cleared: false,
-            identities: false,
-            key: false,
-            warnings: [
-              'database_id_mismatch',
-              'pending_associations_not_cleared',
-            ],
-          );
-          await expectLater(coordinator.clearCredentials(), surfaced);
-        },
-      );
-
       test('is no failure where there was nothing to remove', () async {
         client.clearResult = const AppleAutofillV2ClearResult.unsupported();
         await coordinator.clearCredentials();

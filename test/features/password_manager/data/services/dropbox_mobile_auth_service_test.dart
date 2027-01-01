@@ -579,10 +579,11 @@ void main() {
     final result = await leaveForBrowser(tester, process());
 
     await deliver(tester, approved());
+    cold = ['${link}Warm'];
     await messenger().handlePlatformMessage(
       _otpChannelName,
       const StandardMethodCodec().encodeMethodCall(
-        const MethodCall('receiveOtpAuthUrl', '${link}Warm'),
+        const MethodCall('receiveOtpAuthUrl'),
       ),
       (_) {},
     );
