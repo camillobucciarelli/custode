@@ -309,7 +309,9 @@ void main() {
       expect(find.byType(Dialog).evaluate().length, dialogsBefore);
       expect(find.byType(AlertDialog), findsNothing);
       expect(find.byType(BottomSheet).evaluate().length, sheetsBefore);
-      expect(find.text('Both versions changed'), findsNothing);
+      // The header line says so, once; the sheet that would repeat it is not
+      // open.
+      expect(find.text('Both versions changed'), findsOneWidget);
       expect(
         find
             .byType(ModalBarrier)

@@ -36,6 +36,7 @@ import 'package:password_manager/features/password_manager/domain/usecases/link_
 import 'package:password_manager/features/password_manager/domain/usecases/sync_database_now_usecase.dart';
 
 import '../../../../support/fake_google_sign_in_gateway.dart';
+import '../screens/vault/vault_waiting_fixture.dart' show PatchesLoadedEntry;
 
 void main() {
   _autoSyncAfterMutationTests();
@@ -384,6 +385,35 @@ void main() {
       },
     );
 
+    test('confirm adds to the record in the file, not the one last '
+        'loaded', () async {
+      final kdbx = _FakeVaultKdbxService()
+        ..snapshot = _snapshotWithEntry(_entry(url: ''));
+      final pending = _pendingAssociation();
+      final appleAutofill = _FakeAppleAutofillV2Coordinator()
+        ..pendingAssociations = [pending];
+      final bloc = _makeBloc(
+        _FakeSyncRepo(),
+        kdbx,
+        appleAutofillV2Coordinator: appleAutofill,
+      );
+      addTearDown(bloc.close);
+      bloc.add(const InitializeVault());
+      await _waitUntil(
+        () => bloc.state.pendingAppleAutofillAssociations.length == 1,
+      );
+
+      // A sync replaced the file behind the loaded state.
+      kdbx.snapshot = _snapshotWithEntry(_entry(url: 'https://synced.test'));
+      bloc.add(ConfirmAppleAutofillPendingAssociation(pending.id));
+      await _waitUntil(
+        () => bloc.state.pendingAppleAutofillAssociations.isEmpty,
+      );
+
+      expect(kdbx.lastUpdatedUrl, 'https://synced.test');
+      expect(kdbx.lastUpdatedCustomFields, hasLength(1));
+    });
+
     test('reject clears pending and does not update', () async {
       final entry = _entry(url: '');
       final kdbx = _FakeVaultKdbxService()
@@ -663,6 +693,39 @@ void main() {
       // _reload is called: loadVault must have been called at least once
       expect(kdbx.loadCallCount, greaterThanOrEqualTo(1));
       expect(bloc.state.isSyncReloadPending, isFalse);
+    });
+
+    test('a write that starts while the provider is being asked stops the '
+        'sync', () async {
+      final kdbx = _FakeVaultKdbxService();
+      final bloc = _makeBloc(repo, kdbx);
+      addTearDown(bloc.close);
+      bloc.add(const InitializeVault());
+      await _waitUntil(() => kdbx.loadCallCount >= 2 && !bloc.state.isSyncing);
+      final syncs = repo.syncNowCallCount;
+
+      final gate = repo.isConnectedGate = Completer<void>();
+      final asked = repo.isConnectedProviderIds.length;
+      bloc.add(const BackgroundDriveSync());
+      await _waitUntil(() => repo.isConnectedProviderIds.length > asked);
+      kdbx.createEntryCompleter = Completer<String>();
+      bloc.add(
+        const CreateVaultEntry(
+          title: 'Example',
+          username: 'user',
+          password: 'pass',
+          url: 'https://example.com',
+          notes: '',
+        ),
+      );
+      await _waitUntil(() => bloc.state.isSaving);
+      repo.isConnectedGate = null;
+      gate.complete();
+      await pumpEventQueue();
+
+      expect(repo.syncNowCallCount, syncs);
+      kdbx.createEntryCompleter!.complete('entry-1');
+      await _waitUntil(() => !bloc.state.isSaving);
     });
 
     test('runs deferred sync reload after save completes', () async {
@@ -1169,6 +1232,34 @@ void _autoSyncAfterMutationTests() {
       },
     );
 
+    test('a provider that reported disconnected at unlock is asked again, and '
+        'the edit is synced', () async {
+      repo.isConnectedResult = false;
+      bloc.add(const InitializeVault());
+      await _waitUntil(
+        () => bloc.state.currentGroupId == 'root' && bloc.state.isDriveLinked,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(repo.syncNowCallCount, 0);
+      repo.isConnectedResult = true;
+
+      bloc.add(
+        const UpdateVaultEntry(
+          entryId: 'entry-1',
+          title: 'Renamed',
+          username: 'user',
+          password: 'pw',
+          url: '',
+          notes: '',
+        ),
+      );
+
+      await _waitUntil(
+        () => repo.syncNowCallCount == 1,
+        timeout: const Duration(seconds: 10),
+      );
+    });
+
     test('no auto-sync when autoSyncEnabled is false', () async {
       repo.mapping = _testMapping.copyWith(autoSyncEnabled: false);
       bloc.add(const InitializeVault());
@@ -1396,7 +1487,9 @@ VaultSnapshot _snapshotReplacingEntry(
 
 // --- Fakes ---
 
-class _FakeVaultKdbxService implements VaultKdbxService {
+class _FakeVaultKdbxService
+    with PatchesLoadedEntry
+    implements VaultKdbxService {
   _FakeVaultKdbxService({List<String>? operations})
     : operations = operations ?? <String>[];
 
@@ -1503,6 +1596,7 @@ class _FakeSyncRepo implements DatabaseSyncRepository {
   DatabaseSyncMapping? mapping;
   bool isConnectedResult = false;
   Object? isConnectedError;
+  Completer<void>? isConnectedGate;
   final List<String> isConnectedProviderIds = [];
   SyncNowResult syncResult = const SyncNowSuccess();
   int syncNowCallCount = 0;
@@ -1517,6 +1611,7 @@ class _FakeSyncRepo implements DatabaseSyncRepository {
   @override
   Future<bool> isConnected({required String providerId}) async {
     isConnectedProviderIds.add(providerId);
+    await isConnectedGate?.future;
     final error = isConnectedError;
     if (error != null) throw error;
     return isConnectedResult;

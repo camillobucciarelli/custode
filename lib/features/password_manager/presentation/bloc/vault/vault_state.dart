@@ -15,7 +15,7 @@ import '../../../domain/models/vault_group.dart';
 import '../../../domain/models/vault_health_report.dart';
 import '../../coordinators/android_autofill_save_coordinator.dart';
 import '../../coordinators/pending_passkey_adoption_coordinator.dart'
-    show PasskeyClashRequest, PendingPasskeyOtherVault;
+    show PasskeyClashRequest, PendingPasskeyFailure, PendingPasskeyOtherVault;
 import '../../../data/services/vault_csv_import_service.dart'
     show CsvImportOutcome;
 
@@ -66,9 +66,12 @@ class VaultState extends Equatable {
     this.duplicateGroups = const [],
     this.isDuplicatesLoading = false,
     this.pendingAppleAutofillAssociations = const [],
-    this.pendingAndroidAutofillSave,
+    this.pendingAndroidAutofillSaves = const [],
     this.passkeyClashes = const [],
     this.passkeyOtherVault = const [],
+    this.passkeyFailures = const [],
+    this.passkeyUnreadableCount = 0,
+    this.pendingFailedIds = const {},
     this.healthReport = VaultHealthReport.empty,
     this.lastCsvImportOutcome,
     this.mergeReview,
@@ -176,12 +179,20 @@ class VaultState extends Equatable {
   /// spec-016 US3: a credential submitted to another app, waiting for the
   /// user to confirm whether it becomes a new entry or updates one. The
   /// captured password lives inside it and is never rendered.
-  final AndroidAutofillPendingSave? pendingAndroidAutofillSave;
+  final List<AndroidAutofillPendingSave> pendingAndroidAutofillSaves;
 
   /// Passkeys-all-platforms T014: adoption questions still waiting on the
   /// user. Ids and labels only, never key material (SR-1).
   final List<PasskeyClashRequest> passkeyClashes;
   final List<PendingPasskeyOtherVault> passkeyOtherVault;
+
+  /// Queued passkeys the automatic adoption could not write.
+  final List<PendingPasskeyFailure> passkeyFailures;
+  final int passkeyUnreadableCount;
+
+  /// Waiting items whose last answer could not be saved: a passkey record id,
+  /// a site link id, a capture token, or a screen-assigned id.
+  final Set<String> pendingFailedIds;
 
   /// spec-005 T3: computed on unlock and after every write (never per
   /// keystroke) — see `VaultBloc._computeHealth`.
@@ -280,9 +291,12 @@ class VaultState extends Equatable {
     List<DuplicateGroup>? duplicateGroups,
     bool? isDuplicatesLoading,
     List<AppleAutofillV2PendingAssociation>? pendingAppleAutofillAssociations,
-    AndroidAutofillPendingSave? pendingAndroidAutofillSave,
+    List<AndroidAutofillPendingSave>? pendingAndroidAutofillSaves,
     List<PasskeyClashRequest>? passkeyClashes,
     List<PendingPasskeyOtherVault>? passkeyOtherVault,
+    List<PendingPasskeyFailure>? passkeyFailures,
+    int? passkeyUnreadableCount,
+    Set<String>? pendingFailedIds,
     VaultHealthReport? healthReport,
     CsvImportOutcome? lastCsvImportOutcome,
     MergeReviewSummary? mergeReview,
@@ -303,7 +317,6 @@ class VaultState extends Equatable {
     bool clearSyncConflict = false,
     bool clearSyncReloadPending = false,
     bool clearCsvImportOutcome = false,
-    bool clearPendingAndroidAutofillSave = false,
     bool clearMergeReview = false,
     bool clearMergeCommitOutcome = false,
     bool clearMergeFailureCode = false,
@@ -366,11 +379,14 @@ class VaultState extends Equatable {
       pendingAppleAutofillAssociations:
           pendingAppleAutofillAssociations ??
           this.pendingAppleAutofillAssociations,
-      pendingAndroidAutofillSave: clearPendingAndroidAutofillSave
-          ? null
-          : pendingAndroidAutofillSave ?? this.pendingAndroidAutofillSave,
+      pendingAndroidAutofillSaves:
+          pendingAndroidAutofillSaves ?? this.pendingAndroidAutofillSaves,
       passkeyClashes: passkeyClashes ?? this.passkeyClashes,
       passkeyOtherVault: passkeyOtherVault ?? this.passkeyOtherVault,
+      passkeyFailures: passkeyFailures ?? this.passkeyFailures,
+      passkeyUnreadableCount:
+          passkeyUnreadableCount ?? this.passkeyUnreadableCount,
+      pendingFailedIds: pendingFailedIds ?? this.pendingFailedIds,
       healthReport: healthReport ?? this.healthReport,
       lastCsvImportOutcome: clearCsvImportOutcome
           ? null
@@ -483,9 +499,12 @@ class VaultState extends Equatable {
     duplicateGroups,
     isDuplicatesLoading,
     pendingAppleAutofillAssociations,
-    pendingAndroidAutofillSave,
+    pendingAndroidAutofillSaves,
     passkeyClashes,
     passkeyOtherVault,
+    passkeyFailures,
+    passkeyUnreadableCount,
+    pendingFailedIds,
     // Deliberately NOT `healthReport` itself (plan.md risk: "Adding
     // healthReport to VaultState triggers rebuild storms" — its
     // categories carry full entryIds lists that would make every
@@ -552,8 +571,8 @@ class VaultState extends Equatable {
         'isDuplicatesLoading: $isDuplicatesLoading, '
         'pendingAppleAutofillAssociations: '
         '${pendingAppleAutofillAssociations.length}, '
-        'pendingAndroidAutofillSave: '
-        '${pendingAndroidAutofillSave != null}, '
+        'pendingAndroidAutofillSaves: '
+        '${pendingAndroidAutofillSaves.length}, '
         'healthReport.score: ${healthReport.score}, '
         'lastCsvImportOutcome: ${lastCsvImportOutcome != null}, '
         'mergeReview: ${mergeReview?.phase}, '

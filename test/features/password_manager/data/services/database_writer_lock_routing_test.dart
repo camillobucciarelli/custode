@@ -183,6 +183,18 @@ void main() {
       );
     });
 
+    test('patchEntry', () async {
+      final entryId = await newEntry();
+      await check(
+        (service) => service.patchEntry(
+          databasePath: databasePath,
+          password: _password,
+          entryId: entryId,
+          change: (_) => (password: 'p2', url: null, customFields: null),
+        ),
+      );
+    });
+
     test('mergeEntries', () async {
       final primary = await newEntry(title: 'a');
       final secondary = await newEntry(title: 'b');

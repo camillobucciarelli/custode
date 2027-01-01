@@ -570,66 +570,6 @@ class _UnlockMissingView extends StatelessWidget {
   }
 }
 
-/// spec-016: an autofill save is waiting on this unlock.
-///
-/// It sits above every unlock phase, not inside the password form: with
-/// biometrics enabled that form is never shown, and that is exactly the case
-/// where the user is most likely to walk away without knowing what it costs.
-///
-/// Styled as part of the screen rather than as a coloured block: the system
-/// biometric prompt covers the app while it is up, so this has to still read
-/// as the screen's own message once the prompt is dismissed.
-class _PendingCaptureNotice extends StatelessWidget {
-  const _PendingCaptureNotice();
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = Theme.of(context).extension<CustodeColors>()!;
-
-    return SafeArea(
-      bottom: false,
-      child: Container(
-        width: double.infinity,
-        margin: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-        padding: const EdgeInsets.all(14),
-        decoration: BoxDecoration(
-          color: colors.surface,
-          borderRadius: BorderRadius.circular(AppRadii.rowNested),
-          border: Border.all(color: colors.attentionText, width: 1.5),
-        ),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Icon(AppIcons.save, size: 20, color: colors.attentionText),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'A password is waiting to be saved',
-                    style: AppTextStyles.rowTitle.copyWith(
-                      color: colors.textPrimary,
-                    ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    'You just submitted it in another app. Unlock to save it — '
-                    'leave this screen and it is discarded.',
-                    style: AppTextStyles.secondary.copyWith(
-                      color: colors.textSecondary,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
 /// Single caption-style link: "Use master password instead" (biometric
 /// gate).
 class _UnlockCaptionLink extends StatelessWidget {
@@ -654,22 +594,34 @@ class _UnlockCaptionLink extends StatelessWidget {
   }
 }
 
-/// Passkeys-all-platforms FR-9: a passkey created in the autofill surface is
-/// waiting for this unlock. Same styling as [_PendingCaptureNotice].
-class _WaitingPasskeysNotice extends StatelessWidget {
-  const _WaitingPasskeysNotice({required this.count});
+/// What is waiting for this unlock: a count only, never a site or a username.
+///
+/// Styled as part of the screen rather than as a coloured block: the system
+/// biometric prompt covers the app while it is up, so this has to still read
+/// as the screen's own message once the prompt is dismissed.
+class _WaitingNotice extends StatelessWidget {
+  const _WaitingNotice({
+    required this.count,
+    required this.passwordsDiscardedOnLeave,
+  });
 
   final int count;
+
+  /// Passwords submitted in another app are dropped by leaving this screen:
+  /// say so before it happens.
+  final int passwordsDiscardedOnLeave;
 
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).extension<CustodeColors>()!;
-    final title = count == 1
-        ? '1 passkey is waiting'
-        : '$count passkeys are waiting';
-    const body =
-        'Created on this device and not yet in your vault. Unlock to add '
-        'them. Until then they exist only on this device.';
+    final title = lockedWaitingTitle(count);
+    final body = [
+      lockedWaitingBody(count),
+      if (passwordsDiscardedOnLeave > 0)
+        'Leaving this screen discards the '
+            '${passwordsDiscardedOnLeave == 1 ? 'password' : 'passwords'} '
+            'to save.',
+    ].join(' ');
 
     return SafeArea(
       bottom: false,

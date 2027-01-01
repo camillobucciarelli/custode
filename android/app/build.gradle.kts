@@ -32,6 +32,9 @@ plugins {
 }
 
 android {
+    // The store logs what it saves; android.util.Log is a throwing stub on the JVM.
+    testOptions { unitTests.isReturnDefaultValues = true }
+
     namespace = "dev.camillobucciarelli.kdbxKeyVault"
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion

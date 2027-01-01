@@ -113,6 +113,48 @@ void main() {
       ]);
     });
 
+    testWidgets('counts every capture, warns, and leaving drops them all', (
+      tester,
+    ) async {
+      final client = _CapturingAutofillClient();
+      final result = await pumpableUnlockScreen(
+        databasePath: path,
+        records: records,
+        securityProfiles: profiles,
+      );
+      final coordinator = AndroidAutofillSaveCoordinator(
+        client: client,
+        mapper: const AppleAutofillV2PayloadMapper(),
+        vaultKdbxService: _UnusedVaultKdbxService(),
+        sessionSecretHolder: SessionSecretHolder(),
+      );
+      di.sl.registerSingleton<AndroidAutofillSaveCoordinator>(coordinator);
+      addTearDown(() => di.sl.unregister<AndroidAutofillSaveCoordinator>());
+      // Two left unanswered by an earlier session, none claimed since.
+      for (final token in ['a', 'b']) {
+        client.nextToken = token;
+        await coordinator.takePendingSave(entries: const []);
+      }
+      client.tokenCompleter.complete(null);
+
+      await tester.pumpWidget(result.widget);
+      await tester.pumpAndSettle();
+      expect(find.text('2 items are waiting'), findsOneWidget);
+      expect(
+        find.textContaining(
+          'Leaving this screen discards the passwords to save.',
+        ),
+        findsOneWidget,
+      );
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+      expect(client.resolved, [
+        ('a', AndroidAutofillCaptureOutcome.cancelled),
+        ('b', AndroidAutofillCaptureOutcome.cancelled),
+      ]);
+    });
+
     testWidgets('nothing pending resolves nothing', (tester) async {
       final client = _CapturingAutofillClient()..tokenCompleter.complete(null);
       final result = await pumpableUnlockScreen(
@@ -138,8 +180,8 @@ void main() {
     });
   });
 
-  // Passkeys-all-platforms FR-9: the pre-unlock banner.
-  group('Waiting passkeys banner', () {
+  // Passkeys-all-platforms FR-9: the pre-unlock count.
+  group('Waiting items notice', () {
     Future<void> pumpWith(WidgetTester tester, int? waiting) async {
       final result = await pumpableUnlockScreen(
         databasePath: path,
@@ -158,14 +200,14 @@ void main() {
     testWidgets('shows the count before unlock', (tester) async {
       await pumpWith(tester, 2);
 
-      expect(find.text('2 passkeys are waiting'), findsOneWidget);
-      expect(find.textContaining('Unlock to add them'), findsOneWidget);
+      expect(find.text('2 items are waiting'), findsOneWidget);
+      expect(find.text('Unlock to review them.'), findsOneWidget);
     });
 
     testWidgets('singular wording for one', (tester) async {
       await pumpWith(tester, 1);
 
-      expect(find.text('1 passkey is waiting'), findsOneWidget);
+      expect(find.text('1 item is waiting'), findsOneWidget);
     });
 
     testWidgets('hidden at zero', (tester) async {
@@ -1097,7 +1139,25 @@ class _CapturingAutofillClient implements AppleAutofillV2Client {
   bool get isSupported => true;
 
   @override
-  Future<String?> takePendingCaptureToken() => tokenCompleter.future;
+  Future<String?> takePendingCaptureToken() {
+    final token = nextToken;
+    nextToken = null;
+    return token == null ? tokenCompleter.future : Future.value(token);
+  }
+
+  /// Handed over before [tokenCompleter] is asked.
+  String? nextToken;
+
+  @override
+  Future<AndroidAutofillCapture?> readPendingCapture(String token) async =>
+      AndroidAutofillCapture(
+        token: token,
+        username: 'ada',
+        password: 'submitted',
+        packageName: null,
+        webDomain: 'example.com',
+        capturedAtEpochMs: DateTime.now().millisecondsSinceEpoch,
+      );
 
   @override
   Future<AppleAutofillV2ClearPendingAssociationsResult> resolvePendingCapture({

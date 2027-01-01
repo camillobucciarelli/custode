@@ -46,6 +46,13 @@ class _OpenVault {
   final Uint8List bytes;
 }
 
+/// The fields [VaultKdbxService.patchEntry] sets; a null one is left alone.
+typedef VaultEntryPatch = ({
+  String? password,
+  String? url,
+  List<VaultCustomField>? customFields,
+});
+
 class VaultKdbxService implements PasskeyAdoptionVaultPort {
   VaultKdbxService({
     this.credentialTempWriter,
@@ -524,6 +531,54 @@ class VaultKdbxService implements PasskeyAdoptionVaultPort {
       }
 
       await _save(databasePath, file);
+    });
+  }
+
+  /// Edits an entry as it is in the file now, under one lock, for a caller
+  /// whose own copy may be old: [change] gets the current entry and answers
+  /// with the fields to set, or null to leave it as it is.
+  ///
+  /// False when the entry is gone or in the recycle bin: nothing is written.
+  Future<bool> patchEntry({
+    required String databasePath,
+    required String password,
+    String? keyFilePath,
+    required String entryId,
+    required VaultEntryPatch? Function(VaultEntry current) change,
+  }) {
+    return _mutex.withDatabaseLock([databasePath], () async {
+      final file = await _openFile(
+        databasePath: databasePath,
+        password: password,
+        keyFilePath: keyFilePath,
+      );
+      final rootGroup = file.body.rootGroup;
+      final entry = rootGroup
+          .getAllEntries()
+          .where((entry) => entry.uuid.uuid == entryId)
+          .firstOrNull;
+      if (entry == null ||
+          _isInsideRecycleBin(entry, file.recycleBin?.uuid.uuid)) {
+        return false;
+      }
+      final patch = change(
+        _mapEntry(entry.parent?.uuid.uuid ?? rootGroup.uuid.uuid, entry),
+      );
+      if (patch == null) return true;
+      if (patch.password case final value?) {
+        entry.setString(
+          KdbxKeyCommon.PASSWORD,
+          ProtectedValue.fromString(value),
+        );
+      }
+      if (patch.url case final value?) {
+        entry.setString(KdbxKeyCommon.URL, PlainValue(value));
+      }
+      if (patch.customFields case final fields?) {
+        _setCustomFields(entry, fields);
+      }
+      await _save(databasePath, file);
+      return true;
     });
   }
 

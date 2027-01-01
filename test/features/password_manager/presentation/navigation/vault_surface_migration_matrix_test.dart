@@ -107,7 +107,7 @@ final Map<String, VaultSurface<VaultDone>> _surfaceByRow = {
   '16': DatabaseSettingsSurface<VaultDone>(builder: _noop),
   '17': ConfirmationSurface<VaultDone>(builder: _noop),
   '18': ConfirmationSurface<VaultDone>(builder: _noop),
-  '19': ConfirmationSurface<VaultDone>(builder: _noop),
+  '19': WaitingSurface<VaultDone>(builder: _noop),
 };
 
 /// Extra BLoC event / coordinator-callback names each row must preserve
@@ -194,7 +194,7 @@ void main() {
   }
 
   test('every row maps to a distinct surface family or a documented reuse', () {
-    // 05/14/17/18/19 (confirmation sheets) and 02/12 (entry surface)
+    // 05/14/17/18 (confirmation sheets) and 02/12 (entry surface)
     // intentionally share a surface family per FR-6; every other row must
     // be unique. Row 13 (Database settings) was retired 2026-08-31, which
     // leaves row 16 (CSV import) as the sole DatabaseSettingsSurface user. spec-005 gave row
