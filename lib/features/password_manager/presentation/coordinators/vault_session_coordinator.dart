@@ -234,6 +234,10 @@ class VaultSessionCoordinator {
   Future<DatabaseSettingsUpdateResult> updateDatabaseSettings(
     DatabaseSettingsUpdateRequest request,
   ) async {
+    // A lock or close can land at any await below. The data is still written;
+    // the session is then left alone.
+    final session = sessionSecretHolder.endedSessions;
+    bool ended() => sessionSecretHolder.endedSessions != session;
     final normalizedName = _normalizeFileName(request.fileName);
     final normalizedKeyFilePath = _normalizeKeyFilePath(request.keyFilePath);
     if (normalizedKeyFilePath != null &&
@@ -351,7 +355,7 @@ class VaultSessionCoordinator {
         );
       }
 
-      if (request.changePassword) {
+      if (request.changePassword && !ended()) {
         sessionSecretHolder.set(newPassword!);
       }
       // spec-011 FR-3/FR-5: the keystore mirrors the biometric flag being
@@ -378,7 +382,7 @@ class VaultSessionCoordinator {
         ),
       );
       await databaseSecurityRepository.saveProfile(profile);
-      sessionSecretHolder.keyFileOverride = null;
+      if (!ended()) sessionSecretHolder.keyFileOverride = null;
 
       if (credentialChange != null) {
         try {
@@ -403,6 +407,7 @@ class VaultSessionCoordinator {
         databasePath: currentPath,
         keyFilePath: currentKeyFilePath,
         password: storedPassword,
+        sessionEnded: ended,
       );
       if (mappingMoved) {
         try {
@@ -431,6 +436,7 @@ class VaultSessionCoordinator {
     required String databasePath,
     required String? keyFilePath,
     required String? password,
+    required bool Function() sessionEnded,
   }) async {
     try {
       await databaseRegistryRepository.upsert(record);
@@ -443,10 +449,13 @@ class VaultSessionCoordinator {
       }
     } catch (_) {}
     try {
-      if (password == null) {
-        sessionSecretHolder.clear();
-      } else {
-        sessionSecretHolder.set(password);
+      // Asked here: the awaits above give a lock time to land.
+      if (!sessionEnded()) {
+        if (password == null) {
+          sessionSecretHolder.clear();
+        } else {
+          sessionSecretHolder.set(password);
+        }
       }
       // spec-011 FR-3: re-establish the keystore entry only when the
       // restored profile has biometric protection enabled (FR-5 keeps it

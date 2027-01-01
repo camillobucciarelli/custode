@@ -527,16 +527,13 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
     var path = databasePath;
     var failed = false;
     try {
-      final coordinator = di.sl<VaultSessionCoordinator>();
-      await coordinator.lockVault(currentDatabasePath: path);
-      if (renaming != null) {
-        path = await renaming ?? path;
-        // Again: a rename that fails puts the session secret back.
-        await coordinator.lockVault(currentDatabasePath: path);
-      }
+      await di.sl<VaultSessionCoordinator>().lockVault(
+        currentDatabasePath: path,
+      );
     } catch (_) {
       failed = true;
     }
+    if (renaming != null) path = await renaming ?? path;
     // The session is over either way: fail towards the unlock screen.
     _leaveFor(DatabaseUnlockScreen(databasePath: path));
     if (failed) {

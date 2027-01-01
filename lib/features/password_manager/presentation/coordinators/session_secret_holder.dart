@@ -28,6 +28,11 @@ class SessionSecretHolder {
   /// wins over the profile; `path` is null for an unlock without a key file.
   ({String? path})? keyFileOverride;
 
+  /// Counts every [clear], so that work begun in a session can tell that it
+  /// ended and must not put its secret back.
+  int get endedSessions => _endedSessions;
+  int _endedSessions = 0;
+
   bool get hasSecret => _secret != null;
 
   void set(String secret) {
@@ -45,6 +50,7 @@ class SessionSecretHolder {
   }
 
   void clear() {
+    _endedSessions++;
     _secret = null;
     keyFileOverride = null;
     _onClear?.call();

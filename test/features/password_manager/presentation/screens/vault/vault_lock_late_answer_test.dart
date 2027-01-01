@@ -259,8 +259,19 @@ void main() {
 
     expect(find.byType(VaultScreen), findsNothing);
     expect(unlockPath(tester), '/tmp/renamed.kdbx');
-    // Again once renamed: a failed rename puts the secret back.
-    expect(session.locked.last, '/tmp/renamed.kdbx');
+  }, variant: macOS);
+
+  testWidgets('a lock that could not clear autofill still waits for the '
+      'rename', (tester) async {
+    await pumpShell(tester);
+    await rename(tester);
+    session.failLock = true;
+    fullLock(tester);
+    await tester.pump();
+    await renamed(tester);
+
+    expect(unlockPath(tester), '/tmp/renamed.kdbx');
+    expect(find.textContaining('may not have been removed'), findsWidgets);
   }, variant: macOS);
 
   testWidgets('a full lock during a rename that fails keeps the old file', (
@@ -382,6 +393,7 @@ class _Session implements VaultSessionCoordinator {
   final int? timeout;
 
   final locked = <String>[];
+  bool failLock = false;
   late Completer<DatabaseSettingsUpdateResult> renaming;
 
   @override
@@ -390,8 +402,10 @@ class _Session implements VaultSessionCoordinator {
   ) => (renaming = Completer()).future;
 
   @override
-  Future<void> lockVault({required String currentDatabasePath}) async =>
-      locked.add(currentDatabasePath);
+  Future<void> lockVault({required String currentDatabasePath}) async {
+    locked.add(currentDatabasePath);
+    if (failLock) throw Exception('autofill');
+  }
 
   @override
   Future<String?> getSelectedKeyFilePath() async => '/keys/vault.key';
