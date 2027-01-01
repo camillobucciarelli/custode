@@ -214,6 +214,8 @@ String _formatEntryDateTime(DateTime? value) {
 // FR-8/T17: shared with the legacy sync-strip overflow menu
 // (`_SyncStripMenuButton`) and the new Backups destination — one
 // implementation, "unchanged in behaviour" per FR-8.
+const _kLockedExportNotice = 'Vault locked: nothing was exported.';
+
 Future<void> _exportDatabaseBackup(
   BuildContext context,
   String databasePath, {
@@ -243,11 +245,16 @@ Future<void> _exportDatabaseBackup(
   final defaultName = path.basenameWithoutExtension(
     databaseLabel ?? path.basename(databasePath),
   );
-  final savePath = await FilePicker.saveFile(
-    dialogTitle: 'Export database backup',
-    fileName: defaultName,
-    type: FileType.custom,
-    allowedExtensions: const ['kdbx'],
+  if (!context.mounted) return;
+  final savePath = await AppCover.unlessLocked(
+    context,
+    FilePicker.saveFile(
+      dialogTitle: 'Export database backup',
+      fileName: defaultName,
+      type: FileType.custom,
+      allowedExtensions: const ['kdbx'],
+    ),
+    notice: _kLockedExportNotice,
   );
   if (savePath == null || savePath.trim().isEmpty) {
     return;
@@ -288,11 +295,16 @@ Future<void> _exportKeyFileBackup(BuildContext context) async {
 
   // Same double-extension fix as the database export above.
   final defaultName = path.basenameWithoutExtension(keyPath);
-  final savePath = await FilePicker.saveFile(
-    dialogTitle: 'Export key file backup',
-    fileName: defaultName,
-    type: FileType.custom,
-    allowedExtensions: const ['key'],
+  if (!context.mounted) return;
+  final savePath = await AppCover.unlessLocked(
+    context,
+    FilePicker.saveFile(
+      dialogTitle: 'Export key file backup',
+      fileName: defaultName,
+      type: FileType.custom,
+      allowedExtensions: const ['key'],
+    ),
+    notice: _kLockedExportNotice,
   );
   if (savePath == null || savePath.trim().isEmpty) {
     return;

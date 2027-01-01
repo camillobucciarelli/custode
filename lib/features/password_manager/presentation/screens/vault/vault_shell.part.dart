@@ -577,6 +577,7 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
                 databaseLabel: state.databaseLabel,
                 lockedAt: lockedAt,
                 onUnlocked: _dismissLock,
+                isLeaving: () => _leavingVault,
                 // The lock's context: the confirmation must be above it.
                 onCloseDatabase: () =>
                     _closeCurrentDatabaseAndSelectAnother(lockContext),

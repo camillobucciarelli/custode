@@ -185,6 +185,20 @@ void main() {
     });
   });
 
+  test('a decline never asks the shell whether it is locked', () async {
+    // The check can put the lock up, which a shell being torn down cannot.
+    final service = build()..lockCheck = () => throw StateError('torn down');
+    addTearDown(service.dispose);
+
+    final assertion = service.request(assertionPrompt);
+    service.resolve(null);
+    expect(await assertion, isNull);
+
+    final creation = service.requestCreation(creationPrompt);
+    service.resolveCreation(null);
+    expect(await creation, isNull);
+  });
+
   test('a written passkey is announced exactly once per write', () {
     final service = build();
     addTearDown(service.dispose);

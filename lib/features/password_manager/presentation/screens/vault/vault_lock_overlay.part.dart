@@ -67,6 +67,7 @@ class _LockOverlay extends StatefulWidget {
     required this.databaseLabel,
     required this.lockedAt,
     required this.onUnlocked,
+    required this.isLeaving,
     required this.onCloseDatabase,
   });
 
@@ -77,6 +78,10 @@ class _LockOverlay extends StatefulWidget {
   final String databaseLabel;
   final DateTime lockedAt;
   final VoidCallback onUnlocked;
+
+  /// True once a full lock or a close has started: the screen that replaces
+  /// the shell asks for itself, and this one is only fading out.
+  final bool Function() isLeaving;
   final Future<void> Function() onCloseDatabase;
 
   @override
@@ -131,7 +136,7 @@ class _LockOverlayState extends State<_LockOverlay>
   }
 
   Future<void> _triggerBiometric() async {
-    if (_isAuthenticating || !mounted) return;
+    if (_isAuthenticating || !mounted || widget.isLeaving()) return;
     _promptOnFocus = false;
     setState(() => _isAuthenticating = true);
     final ok = await di.sl<BiometricDataSource>().authenticate(

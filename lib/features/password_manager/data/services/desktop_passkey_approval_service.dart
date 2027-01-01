@@ -166,7 +166,7 @@ class DesktopPasskeyApprovalService {
     _creationCompleter = null;
     _pendingCreation.value = null;
     if (completer != null && !completer.isCompleted) {
-      completer.complete(_refusesYes ? null : decision);
+      completer.complete(decision == null || _refusesYes ? null : decision);
     }
   }
 
@@ -182,7 +182,7 @@ class DesktopPasskeyApprovalService {
     _completer = null;
     _pending.value = null;
     if (completer != null && !completer.isCompleted) {
-      completer.complete(_refusesYes ? null : account);
+      completer.complete(account == null || _refusesYes ? null : account);
     }
   }
 

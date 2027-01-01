@@ -24,6 +24,40 @@ class AppCover extends StatefulWidget {
   static AppCoverController? maybeOf(BuildContext context) =>
       context.getInheritedWidgetOfExactType<_CoverScope>()?.controller;
 
+  /// Awaits [ask], an OS prompt or picker, which sits above the cover. Null
+  /// when the app was locked meanwhile, even if it is unlocked again by now:
+  /// what an unlocked app asked for is neither shown nor written after a
+  /// lock. [notice] says so, for an answer the user did give.
+  static Future<T?> unlessLocked<T>(
+    BuildContext context,
+    Future<T> ask, {
+    String? notice,
+  }) async {
+    final cover = maybeOf(context);
+    if (cover == null) return ask;
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    var locked = cover.blocks;
+    void note() => locked = locked || cover.blocks;
+    cover.addListener(note);
+    try {
+      final answer = await ask;
+      if (!locked) return answer;
+      if (notice != null && answer != null) {
+        // Stays: it may be raised behind the lock.
+        messenger?.showSnackBar(
+          SnackBar(
+            content: Text(notice),
+            showCloseIcon: true,
+            duration: const Duration(minutes: 5),
+          ),
+        );
+      }
+      return null;
+    } finally {
+      cover.removeListener(note);
+    }
+  }
+
   @override
   State<AppCover> createState() => _AppCoverState();
 }

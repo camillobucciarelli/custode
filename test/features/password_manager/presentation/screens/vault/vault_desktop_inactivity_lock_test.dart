@@ -400,6 +400,30 @@ void main() {
     expect(session.locks, 1);
   }, variant: macOS);
 
+  testWidgets('restoring after a full lock asks for biometrics once, from the '
+      'unlock screen', (tester) async {
+    await pumpShell(tester);
+    final biometric = fakeBiometric();
+    di.sl.unregister<DatabaseUnlockBloc>();
+    di.sl.registerFactoryParam<DatabaseUnlockBloc, String, void>(
+      (path, _) => DatabaseUnlockBloc(
+        databasePath: path,
+        biometricDataSource: di.sl<BiometricDataSource>(),
+        databaseSessionCoordinator: _BiometricRequired(),
+      ),
+    );
+    minimize(tester);
+    await passes(tester, 61);
+    expect(session.locks, 1);
+
+    restore(tester);
+    for (var frame = 0; frame < 40; frame++) {
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+
+    expect(biometric.calls, 1);
+  }, variant: macOS);
+
   testWidgets('a hidden window with Never locks fully after 15 minutes, also '
       'slept through', (tester) async {
     await pumpShell(tester, timeout: null);
@@ -490,6 +514,21 @@ class _Unlocking implements DatabaseSessionCoordinator {
     keyFilePath: null,
     biometricRequired: false,
     biometricAvailable: false,
+  );
+
+  @override
+  dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);
+}
+
+class _BiometricRequired implements DatabaseSessionCoordinator {
+  @override
+  Future<UnlockBootstrapResult> initializeUnlock({
+    required String databasePath,
+    required bool biometricAvailable,
+  }) async => const UnlockBootstrapResult(
+    keyFilePath: null,
+    biometricRequired: true,
+    biometricAvailable: true,
   );
 
   @override

@@ -4,6 +4,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
+import '../../../../core/widgets/app_cover.dart';
 import '../../../../core/theme/app_icons.dart';
 import '../../../../core/theme/app_radii.dart';
 import '../../../../core/theme/app_text_styles.dart';
@@ -142,10 +143,14 @@ class _InternalKeyFileManagerSheetState
   }
 
   Future<void> _exportKeyFile(AppStorageFileEntry entry) async {
-    final savePath = await FilePicker.saveFile(
-      dialogTitle: 'Export key file',
-      fileName: entry.name,
-      type: FileType.any,
+    final savePath = await AppCover.unlessLocked(
+      context,
+      FilePicker.saveFile(
+        dialogTitle: 'Export key file',
+        fileName: entry.name,
+        type: FileType.any,
+      ),
+      notice: 'Vault locked: nothing was exported.',
     );
     if (!mounted || savePath == null || savePath.trim().isEmpty) return;
 

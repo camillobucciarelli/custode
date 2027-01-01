@@ -14,6 +14,8 @@ import 'package:password_manager/features/password_manager/data/services/desktop
 import 'package:password_manager/features/password_manager/presentation/bloc/database_unlock/database_unlock_bloc.dart';
 import 'package:password_manager/features/password_manager/presentation/coordinators/database_session_coordinator.dart';
 import 'package:password_manager/features/password_manager/domain/models/vault_custom_field.dart';
+import 'package:password_manager/features/password_manager/domain/models/vault_entry_revision.dart';
+import 'package:password_manager/features/password_manager/presentation/coordinators/vault_session_coordinator.dart';
 import 'package:password_manager/features/password_manager/presentation/coordinators/otpauth_deep_link_coordinator.dart';
 import 'package:password_manager/features/password_manager/presentation/screens/vault_screen.dart';
 import 'package:password_manager/injection_container.dart' as di;
@@ -36,6 +38,7 @@ void main() {
     WidgetTester tester, {
     DesktopPasskeyApprovalService? approvals,
     NavigationFixtureVaultKdbxService? service,
+    VaultSessionCoordinator? sessionCoordinator,
   }) async {
     tester.view.physicalSize = const Size(500, 900);
     tester.view.devicePixelRatio = 1;
@@ -43,6 +46,7 @@ void main() {
     final widget = await pumpableVaultShell(
       vaultKdbxService: service ?? NavigationFixtureVaultKdbxService(),
       passkeyApprovalService: approvals,
+      vaultSessionCoordinator: sessionCoordinator,
     );
     final unlock = Completer<bool>();
     di.sl.unregister<BiometricDataSource>();
@@ -467,6 +471,102 @@ void main() {
     },
   );
 
+  // An OS prompt sits above the cover, so its answer can arrive behind it, or
+  // after an unlock: neither may reveal what was asked for before the lock.
+  for (final surface in ['detail', 'history']) {
+    for (final unlockedFirst in [false, true]) {
+      testWidgets('a $surface reveal allowed after a lock'
+          '${unlockedFirst ? ' and an unlock' : ''} shows nothing', (
+        tester,
+      ) async {
+        final service = NavigationFixtureVaultKdbxService();
+        const old = 'Fixture-Old-Secret-1';
+        service.histories[NavigationFixtureVaultKdbxService.gmail.id] =
+            VaultEntryHistory(
+              revisions: [
+                VaultEntryRevision(
+                  entryId: NavigationFixtureVaultKdbxService.gmail.id,
+                  replacedAt: DateTime.utc(2026, 3, 2),
+                  title: 'Gmail',
+                  username: 'me@example.com',
+                  password: old,
+                  url: 'mail.google.com',
+                  notes: '',
+                ),
+              ],
+              retention: const VaultHistoryRetention(maxItems: 10),
+            );
+        await pumpShell(
+          tester,
+          service: service,
+          sessionCoordinator: _Protected(),
+        );
+        final prompts = _Prompts();
+        di.sl.unregister<BiometricDataSource>();
+        di.sl.registerSingleton<BiometricDataSource>(prompts);
+        await openDetail(tester);
+        if (surface == 'history') {
+          await tester.ensureVisible(find.text('View history'));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('View history'));
+          await tester.pumpAndSettle();
+        }
+        await tester.tap(
+          find.byTooltip(
+            surface == 'history'
+                ? 'Show this version\u2019s password'
+                : 'Show password',
+          ),
+        );
+        await tester.pump();
+        final reveal = prompts.asked['Reveal password']!;
+
+        await lock(tester);
+        if (unlockedFirst) {
+          await unlockWith(tester, prompts.asked['Unlock vault']!);
+        }
+        reveal.complete(true);
+        await tester.pumpAndSettle();
+        if (!unlockedFirst) {
+          await unlockWith(tester, prompts.asked['Unlock vault']!);
+        }
+
+        final secret = surface == 'history'
+            ? old
+            : NavigationFixtureVaultKdbxService.gmail.password;
+        expect(find.text(secret, skipOffstage: false), findsNothing);
+        expect(find.text('Confirm it\u2019s you'), findsNothing);
+      });
+    }
+  }
+
+  testWidgets('an attachment export is dropped when the lock engages while its '
+      'folder picker is open', (tester) async {
+    final picker = _SlowPicker();
+    final original = FilePickerPlatform.instance;
+    FilePickerPlatform.instance = picker;
+    addTearDown(() => FilePickerPlatform.instance = original);
+    final service = NavigationFixtureVaultKdbxService();
+    final unlock = await pumpShell(tester, service: service);
+    await tester.tap(find.text('Devs').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('GitHub').first);
+    await tester.pumpAndSettle();
+    final export = find.byTooltip('Export attachment').first;
+    await tester.ensureVisible(export);
+    await tester.pumpAndSettle();
+    await tester.tap(export);
+    await tester.pump();
+
+    await lock(tester);
+    picker.directory.complete('/tmp/out');
+    await tester.pumpAndSettle();
+    await unlockWith(tester, unlock);
+
+    expect(service.calls.where((c) => c.kind == 'exportAttachment'), isEmpty);
+    expect(find.text('Vault locked: nothing was exported.'), findsOneWidget);
+  });
+
   testWidgets('an open record detail is covered, silent and kept', (
     tester,
   ) async {
@@ -703,8 +803,46 @@ class _SlowSave extends NavigationFixtureVaultKdbxService {
   }
 }
 
+class _Prompts implements BiometricDataSource {
+  /// The last prompt raised for each reason.
+  final asked = <String, Completer<bool>>{};
+
+  @override
+  Future<bool> isBiometricAvailable() async => true;
+  @override
+  Future<bool> authenticate({required String reason}) =>
+      (asked[reason] = Completer<bool>()).future;
+  @override
+  dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);
+}
+
+class _Protected implements VaultSessionCoordinator {
+  @override
+  Future<bool> getBiometricProtectionEnabledForPath({
+    required String databasePath,
+  }) async => true;
+  @override
+  Future<String?> getSelectedKeyFilePath() async => null;
+  @override
+  Future<String?> getPersistedKeyFilePath(String databasePath) async => null;
+  @override
+  Future<int?> getInactivityLockTimeoutForPath({
+    required String databasePath,
+  }) async => null;
+  @override
+  dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);
+}
+
 class _SlowPicker extends FilePickerPlatform {
   final result = Completer<FilePickerResult?>();
+  final directory = Completer<String?>();
+
+  @override
+  Future<String?> getDirectoryPath({
+    String? dialogTitle,
+    bool lockParentWindow = false,
+    String? initialDirectory,
+  }) => directory.future;
 
   @override
   Future<FilePickerResult?> pickFiles({
