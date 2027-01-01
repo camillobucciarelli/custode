@@ -18,6 +18,7 @@ import 'package:password_manager/features/password_manager/presentation/bloc/vau
 import 'package:password_manager/features/password_manager/presentation/bloc/vault/vault_event.dart';
 import 'package:password_manager/features/password_manager/presentation/coordinators/database_session_coordinator.dart';
 import 'package:password_manager/features/password_manager/presentation/coordinators/vault_session_coordinator.dart';
+import 'package:password_manager/features/password_manager/presentation/screens/database_unlock_screen.dart';
 import 'package:password_manager/features/password_manager/presentation/screens/vault_screen.dart';
 import 'package:password_manager/features/password_manager/presentation/widgets/internal_key_file_manager_sheet.dart';
 import 'package:password_manager/injection_container.dart' as di;
@@ -34,6 +35,7 @@ void main() {
   late _Picker picker;
   late _Copies copies;
   late FilePickerPlatform originalPicker;
+  late _Session session;
   // How far the wall clock is ahead of the timers: time spent asleep.
   var asleep = Duration.zero;
 
@@ -61,7 +63,7 @@ void main() {
     );
     addTearDown(selection.close);
     final shell = await pumpableVaultShell(
-      vaultSessionCoordinator: _Session(timeout),
+      vaultSessionCoordinator: session = _Session(timeout),
       vaultKdbxService: NavigationFixtureVaultKdbxService(),
     );
     di.sl.registerSingleton<DatabaseFileRepository>(copies = _Copies());
@@ -167,6 +169,114 @@ void main() {
     }, variant: macOS);
   }
 
+  // With `Never` nothing counts down, and the resume locks after 15 minutes.
+  for (final (minutes, copied) in [(16, 0), (14, 1)]) {
+    testWidgets('Never: an export answered before the resume, $minutes '
+        'minutes after leaving', (tester) async {
+      await pumpShell(tester, timeout: null);
+      await openBackups(tester, 'Export the database');
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      asleep = Duration(minutes: minutes);
+      await answer(tester);
+
+      expect(copies.targets, hasLength(copied));
+    }, variant: macOS);
+  }
+
+  Future<void> rename(WidgetTester tester) async {
+    await tester.tap(find.text('Settings').last);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Rename database'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Rename database'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextFormField).last, 'renamed');
+    await tester.tap(find.widgetWithText(FilledButton, 'Rename'));
+    await tester.pump();
+  }
+
+  Future<void> renamed(WidgetTester tester) async {
+    session.renaming.complete(
+      const DatabaseSettingsUpdateResult(
+        databasePath: '/tmp/renamed.kdbx',
+        passwordChanged: false,
+      ),
+    );
+    await tester.pumpAndSettle();
+  }
+
+  String unlockPath(WidgetTester tester) => tester
+      .widget<DatabaseUnlockScreen>(find.byType(DatabaseUnlockScreen))
+      .databasePath;
+
+  testWidgets('a rename opens the renamed vault', (tester) async {
+    await pumpShell(tester);
+    await rename(tester);
+    await renamed(tester);
+
+    expect(
+      tester.widget<VaultScreen>(find.byType(VaultScreen)).databasePath,
+      '/tmp/renamed.kdbx',
+    );
+    expect(session.locked, isEmpty);
+  }, variant: macOS);
+
+  testWidgets('a rename that ends after the soft lock asks to unlock', (
+    tester,
+  ) async {
+    await pumpShell(tester);
+    await rename(tester);
+    await tester.pump(const Duration(seconds: 61));
+    await renamed(tester);
+
+    expect(find.byType(VaultScreen), findsNothing);
+    expect(unlockPath(tester), '/tmp/renamed.kdbx');
+    expect(session.locked, ['/tmp/renamed.kdbx']);
+  }, variant: macOS);
+
+  testWidgets('a rename that ends when a lock is due asks to unlock', (
+    tester,
+  ) async {
+    await pumpShell(tester);
+    await rename(tester);
+    asleep = const Duration(hours: 8);
+    await renamed(tester);
+
+    expect(find.byType(VaultScreen), findsNothing);
+    expect(unlockPath(tester), '/tmp/renamed.kdbx');
+  }, variant: macOS);
+
+  testWidgets('a full lock waits for the rename and asks for the new file', (
+    tester,
+  ) async {
+    await pumpShell(tester);
+    await rename(tester);
+    fullLock(tester);
+    await tester.pump();
+    // The secret does not wait.
+    expect(session.locked, ['/tmp/vault_shell_test.kdbx']);
+    await renamed(tester);
+
+    expect(find.byType(VaultScreen), findsNothing);
+    expect(unlockPath(tester), '/tmp/renamed.kdbx');
+    // Again once renamed: a failed rename puts the secret back.
+    expect(session.locked.last, '/tmp/renamed.kdbx');
+  }, variant: macOS);
+
+  testWidgets('a full lock during a rename that fails keeps the old file', (
+    tester,
+  ) async {
+    await pumpShell(tester);
+    await rename(tester);
+    fullLock(tester);
+    await tester.pump();
+    session.renaming.completeError(Exception('taken'));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(VaultScreen), findsNothing);
+    expect(unlockPath(tester), '/tmp/vault_shell_test.kdbx');
+  }, variant: macOS);
+
   testWidgets('a phone back after too long drops an export answered before it '
       'resumes', (tester) async {
     await pumpShell(tester);
@@ -271,8 +381,17 @@ class _Session implements VaultSessionCoordinator {
 
   final int? timeout;
 
+  final locked = <String>[];
+  late Completer<DatabaseSettingsUpdateResult> renaming;
+
   @override
-  Future<void> lockVault({required String currentDatabasePath}) async {}
+  Future<DatabaseSettingsUpdateResult> updateDatabaseSettings(
+    DatabaseSettingsUpdateRequest request,
+  ) => (renaming = Completer()).future;
+
+  @override
+  Future<void> lockVault({required String currentDatabasePath}) async =>
+      locked.add(currentDatabasePath);
 
   @override
   Future<String?> getSelectedKeyFilePath() async => '/keys/vault.key';

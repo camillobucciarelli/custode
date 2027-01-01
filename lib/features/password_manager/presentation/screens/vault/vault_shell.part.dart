@@ -124,7 +124,11 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
   late final VaultShellSession _session = VaultShellSession(
     onUserActivity: _resetInactivityTimer,
     lockAndReauthenticate: _lockAndReauthenticate,
+    followRename: _followRename,
   );
+  // A rename under way: a full lock must send the user to the renamed file.
+  // Null if it failed.
+  Future<String?>? _renaming;
   bool get _isLocked => _session.isLocked;
   set _isLocked(bool value) => _session.isLocked = value;
   // spec-006 T4: when the lock overlay engaged, so it can render "locked
@@ -172,7 +176,7 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
-    _cover = AppCover.of(context)..lockCheck = _lockedNow;
+    _cover = AppCover.of(context)..lockCheck = _refusesAnswer;
     if (di.sl.isRegistered<DesktopPasskeyApprovalService>()) {
       _passkeyApprovals = di.sl<DesktopPasskeyApprovalService>()
         ..lockCheck = _lockedNow;
@@ -236,7 +240,7 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
     // The tree is locked here, and the cover stays up until this frame ends.
     final cover = _cover..noteLock();
     // A newer shell may have set its own.
-    if (cover.lockCheck == _lockedNow) cover.lockCheck = null;
+    if (cover.lockCheck == _refusesAnswer) cover.lockCheck = null;
     WidgetsBinding.instance.addPostFrameCallback((_) => cover.clear(this));
     _router.generatorColumnOpen.removeListener(_onGeneratorColumnChanged);
     _router.dispose();
@@ -475,14 +479,36 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
   bool _lockedNow() {
     if (!mounted) return true;
     _lockIfOverdue();
-    // A phone can hand over a picker's answer before it says it is back; the
-    // lock itself is raised on resume.
-    final away = _isDesktop ? null : _backgroundedAt;
-    return _isLocked ||
-        _leavingVault ||
-        (away != null &&
-            debugLockOverlayNowOverride().difference(away) >=
-                _backgroundLockCeiling);
+    return _isLocked || _leavingVault;
+  }
+
+  /// [_lockedNow] for a picker's answer, which can arrive before the resume
+  /// that locks after too long away with no countdown running. The bridge asks
+  /// [_lockedNow]: an unfocused desktop with `Never` keeps serving it.
+  bool _refusesAnswer() {
+    if (_lockedNow()) return true;
+    final away = _backgroundedAt;
+    return away != null &&
+        !(_isDesktop && _inactivityDeadline != null) &&
+        debugLockOverlayNowOverride().difference(away) >=
+            _backgroundLockCeiling;
+  }
+
+  Future<void> _followRename(Future<String> rename) async {
+    _renaming = rename.then<String?>((path) => path, onError: (_) => null);
+    final String path;
+    try {
+      path = await rename;
+    } finally {
+      _renaming = null;
+    }
+    // A full lock under way took [_renaming] and leaves by itself.
+    if (!mounted || _leavingVault) return;
+    // In the background the next shell would not know it is.
+    if (_refusesAnswer() || _isBackground) {
+      return _lockAndReauthenticate(path);
+    }
+    _leaveFor(VaultScreen(databasePath: path));
   }
 
   /// Lock now and send the user to the unlock screen, replacing *this*
@@ -497,16 +523,22 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
     if (!_beginLeavingVault()) return;
     // The app's messenger, not this route's: its SnackBar outlives the shell.
     final messenger = ScaffoldMessenger.of(context);
+    final renaming = _renaming;
+    var path = databasePath;
     var failed = false;
     try {
-      await di.sl<VaultSessionCoordinator>().lockVault(
-        currentDatabasePath: databasePath,
-      );
+      final coordinator = di.sl<VaultSessionCoordinator>();
+      await coordinator.lockVault(currentDatabasePath: path);
+      if (renaming != null) {
+        path = await renaming ?? path;
+        // Again: a rename that fails puts the session secret back.
+        await coordinator.lockVault(currentDatabasePath: path);
+      }
     } catch (_) {
       failed = true;
     }
     // The session is over either way: fail towards the unlock screen.
-    _leaveFor(DatabaseUnlockScreen(databasePath: databasePath));
+    _leaveFor(DatabaseUnlockScreen(databasePath: path));
     if (failed) {
       messenger.showSnackBar(
         const SnackBar(
