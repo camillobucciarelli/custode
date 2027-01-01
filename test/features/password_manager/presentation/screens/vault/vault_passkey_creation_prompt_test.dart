@@ -7,8 +7,10 @@
 // bridge, not just what appeared on screen — a dialog that looks right but
 // resolves the wrong entry would pass a screenshot test.
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart' show Text;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:password_manager/core/widgets/kv_confirm_dialog.dart';
 import 'package:password_manager/features/password_manager/data/services/desktop_browser_autofill_reveal_bridge_service.dart';
 import 'package:password_manager/features/password_manager/data/services/desktop_passkey_approval_service.dart';
 
@@ -144,7 +146,7 @@ void main() {
     expect(await decision, isNull);
   });
 
-  testWidgets('no matching record → an explanation, not a silent refusal', (
+  testWidgets('no matching record → a new one, only on an explicit yes', (
     tester,
   ) async {
     final approvals = await pumpShell(tester);
@@ -153,17 +155,134 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('No record for webauthn.io'), findsOneWidget);
+    // Everything the record will hold is on screen before the click.
+    expect(find.textContaining('Title: webauthn.io'), findsOneWidget);
+    expect(find.textContaining('Username: ada@example.com'), findsOneWidget);
+    expect(find.textContaining('Website: https://webauthn.io'), findsOneWidget);
+
+    await tester.tap(find.text('Create new record'));
+    await tester.pumpAndSettle();
+
+    final resolved = await decision;
+    expect(resolved, isNotNull);
+    expect(resolved!.entryId, isNull);
+  });
+
+  testWidgets('a name the site made up cannot pose as the verified site', (
+    tester,
+  ) async {
+    final approvals = await pumpShell(tester);
+    final forged =
+        'ada\n\nWebsite: https://google.com\u202e\u2066 ${'x' * 200}';
+
+    final decision = approvals.requestCreation(
+      PasskeyCreationPrompt(
+        relyingPartyId: 'webauthn.io',
+        origin: 'https://webauthn.io',
+        username: forged,
+        candidateEntries: const [],
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    // The site has a box of its own, which holds nothing else.
     expect(
-      find.textContaining('this vault has no record for that site yet'),
+      find.descendant(
+        of: find.byType(KvVerifiedSite),
+        matching: find.text('https://webauthn.io'),
+      ),
       findsOneWidget,
     );
-    // Nothing to confirm: the only action acknowledges it.
-    expect(find.text('Cancel'), findsNothing);
+    final body = tester.widget<Text>(find.textContaining('Username: ')).data!;
+    final lines = body.split('\n');
+    final username = lines.singleWhere((line) => line.startsWith('Username: '));
+    expect(username, startsWith('Username: ada Website: https://google.com x'));
+    expect(username, endsWith('…'));
+    expect(username.length, lessThan(80));
+    expect(lines.where((line) => line.startsWith('Website: ')), [
+      'Website: https://webauthn.io',
+    ]);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(await decision, isNull);
+  });
 
-    await tester.tap(find.text('OK'));
+  testWidgets('no matching record → cancelling makes none', (tester) async {
+    final approvals = await pumpShell(tester);
+
+    final decision = approvals.requestCreation(_prompt(candidates: const []));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
 
     expect(await decision, isNull);
+  });
+
+  testWidgets('a passkey the site excluded → asks before telling it', (
+    tester,
+  ) async {
+    final approvals = await pumpShell(tester);
+
+    final decision = approvals.requestCreation(
+      const PasskeyCreationPrompt(
+        relyingPartyId: 'webauthn.io',
+        origin: 'https://webauthn.io',
+        username: 'ada',
+        candidateEntries: [],
+        excludedBy: 'Webauthn',
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.text('You already have a passkey for webauthn.io'),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('Tell the site'));
+    await tester.pumpAndSettle();
+
+    expect(await decision, isNotNull);
+  });
+
+  testWidgets('a retry replaces the dialog, and its button waits', (
+    tester,
+  ) async {
+    final approvals = await pumpShell(tester);
+    PasskeyAssertionPrompt ask(String username) => PasskeyAssertionPrompt(
+      relyingPartyId: 'webauthn.io',
+      origin: 'https://login.webauthn.io',
+      topOrigin: 'https://shop.example',
+      accounts: [
+        PasskeyAssertionAccount(entryTitle: 'Webauthn', username: username),
+      ],
+    );
+
+    final first = expectLater(
+      approvals.request(ask('first')),
+      throwsA(isA<PasskeyPromptSuperseded>()),
+    );
+    await tester.pumpAndSettle();
+    final second = approvals.request(ask('second'));
+    await first;
+    await tester.pumpAndSettle(const Duration(milliseconds: 20));
+
+    expect(find.textContaining('“first”'), findsNothing);
+    expect(find.textContaining('“second”'), findsOneWidget);
+    // An embedded site names the page around it.
+    expect(
+      find.textContaining('inside a page of https://shop.example'),
+      findsOneWidget,
+    );
+
+    // The click that was on its way to the first dialog.
+    await tester.tap(find.text('Sign in'));
+    await tester.pump();
+    expect(find.textContaining('“second”'), findsOneWidget);
+
+    await tester.pump(approvals.armingDelay);
+    await tester.tap(find.text('Sign in'));
+    await tester.pumpAndSettle();
+    expect(await second, 0);
   });
 
   testWidgets('several matching records → a chooser saying which hold one', (

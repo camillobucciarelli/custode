@@ -73,18 +73,28 @@ class PasskeyCoordinator {
   /// [replaceExisting] is false by default, so a clash comes back as
   /// [PasskeyOutcome.alreadyExists] for the caller to warn about rather than
   /// overwriting a key silently (FR-019).
+  ///
+  /// [userVerified] goes into the attestation as the UV flag: true only when
+  /// the system verified the user for this registration.
+  ///
+  /// A null [entryId] makes a new record for the site, in the root group, in
+  /// the same write as its passkey.
   Future<PasskeyCreateResult> createPasskey({
     required String databasePath,
     String? keyFilePath,
-    required String entryId,
+    required String? entryId,
     required String relyingPartyId,
     required String username,
     Uint8List? userHandle,
     bool replaceExisting = false,
+    bool userVerified = false,
   }) async {
     if (!sessionSecretHolder.hasSecret) {
       return const PasskeyCreateResult(PasskeyOutcome.vaultLocked);
     }
+    // The site chose the name. Characters XML cannot hold would make the vault
+    // file unreadable for other KeePass apps; everything else is kept.
+    username = username.replaceAll(_notXml, '');
     final backupPath = datedBackupPath(
       databasePath,
       suffix: 'pre-create-passkey',
@@ -103,16 +113,35 @@ class PasskeyCoordinator {
       username: username,
       userHandle: userHandle,
       createdAt: DateTime.now(),
+      userVerified: userVerified,
     );
     try {
-      await vaultKdbxService.createPasskey(
-        databasePath: databasePath,
-        password: sessionSecretHolder.read(),
-        keyFilePath: keyFilePath,
-        entryId: entryId,
-        passkey: created.passkey,
-        replaceExisting: replaceExisting,
-      );
+      if (entryId == null) {
+        final snapshot = await vaultKdbxService.loadVault(
+          databasePath: databasePath,
+          password: sessionSecretHolder.read(),
+          keyFilePath: keyFilePath,
+        );
+        await vaultKdbxService.createEntryWithPasskey(
+          databasePath: databasePath,
+          password: sessionSecretHolder.read(),
+          keyFilePath: keyFilePath,
+          groupId: snapshot.rootGroupId,
+          title: relyingPartyId,
+          username: username,
+          url: 'https://$relyingPartyId',
+          passkey: created.passkey,
+        );
+      } else {
+        await vaultKdbxService.createPasskey(
+          databasePath: databasePath,
+          password: sessionSecretHolder.read(),
+          keyFilePath: keyFilePath,
+          entryId: entryId,
+          passkey: created.passkey,
+          replaceExisting: replaceExisting,
+        );
+      }
       return PasskeyCreateResult(
         PasskeyOutcome.done,
         created: created,
@@ -184,3 +213,8 @@ class PasskeyCoordinator {
     }
   }
 }
+
+final _notXml = RegExp(
+  r'[\u0000-\u0008\u000B\u000C\u000E-\u001F\uD800-\uDFFF\uFFFE\uFFFF]',
+  unicode: true,
+);

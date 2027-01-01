@@ -253,7 +253,7 @@
     },
     {
       "id": "A0-M2",
-      "expectedKills": 262,
+      "expectedKills": 264,
       "slice": "A0",
       "suite": "node-extension",
       "file": "desktop/browser_extension/overlay_security.js",
@@ -661,7 +661,7 @@
     },
     {
       "id": "A2-M9",
-      "expectedKills": 78,
+      "expectedKills": 83,
       "slice": "A2",
       "suite": "node-extension",
       "file": "desktop/browser_extension/overlay_lifecycle.js",

@@ -577,17 +577,27 @@ test("A018: the registration id is injective, including on lossy-encoding twins"
 test("A018: enable also injects the current tab in all frames", async () => {
   const browser = new FakeBrowser();
   const worker = newWorker(browser);
-  let executed = null;
+  const executed = [];
   const original = browser.scripting.executeScript.bind(browser.scripting);
   browser.scripting.executeScript = async (options) => {
-    executed = options;
+    executed.push(options);
     return original(options);
   };
 
   await grantAndEnable(browser, worker, 77);
 
-  assert.deepEqual(executed.target, { tabId: 77, allFrames: true });
-  assert.deepEqual(executed.files, ["overlay_security.js", "content_overlay.js"]);
+  for (const { target } of executed) {
+    assert.deepEqual(target, { tabId: 77, allFrames: true });
+  }
+  // The passkey pair goes where its registration would put it, bridge first.
+  assert.deepEqual(
+    executed.map(({ files, world }) => [files, world]),
+    [
+      [["passkey_bridge.js"], "ISOLATED"],
+      [["passkey_page.js"], "MAIN"],
+      [["overlay_security.js", "content_overlay.js"], undefined],
+    ]
+  );
 });
 
 test("A018: a failed injection does not undo the committed opt-in", async () => {
@@ -852,7 +862,8 @@ test("Gate A2: enable commits despite Chrome's alphabetical readback key order",
   assert.equal(browser.config().enabled, true);
   // The phases AFTER the commit actually ran: registration + explicit inject.
   assert.deepEqual(browser.registrationIds(), ALL_REGISTRATION_IDS);
-  assert.equal(browser.callsMatching("scripting.execute").length, 1);
+  // The overlay and the passkey pair.
+  assert.equal(browser.callsMatching("scripting.execute").length, 3);
 });
 
 test("A019: disable broadcasts teardown to every tab, naming no origin", async () => {

@@ -353,6 +353,70 @@ function boundedRequestString(value, maxLength) {
     : null;
 }
 
+/** The most credential ids one passkey request may list. */
+const MAX_PASSKEY_CREDENTIAL_IDS = 32;
+
+/**
+ * The list unchanged, or null when it does not fit. Never a shortened list:
+ * dropping an id changes what the site asked for, and an empty one means
+ * "any passkey".
+ */
+function passkeyCredentialIds(value) {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value) || value.length > MAX_PASSKEY_CREDENTIAL_IDS) {
+    return null;
+  }
+  return value.every((id) => boundedRequestString(id, 512)) ? value : null;
+}
+
+/** The bridge's id for one passkey request. It names a prompt to withdraw. */
+function passkeyRequestId(value) {
+  return typeof value === "string" && /^[0-9a-f-]{36}$/.test(value)
+    ? value
+    : null;
+}
+
+/**
+ * What the site asked for, or null. Only the app decides what it means, and a
+ * request without it is treated as "preferred" there.
+ */
+function passkeyUserVerification(value) {
+  return ["required", "preferred", "discouraged"].includes(value) ? value : null;
+}
+
+/** Refusals that end the request instead of passing it on to the browser. */
+function isNotAllowed(data) {
+  return data?.reason === "superseded" || data?.reason === "not_verified";
+}
+
+let lastPasskeySequence = 0;
+
+/**
+ * Puts requests in the order the worker saw them. Each native message is its
+ * own process, so two calls made together can reach the app the other way
+ * round, and then the older one would replace the newer one's prompt. A time,
+ * so that it keeps growing when the worker restarts.
+ */
+function nextPasskeySequence() {
+  lastPasskeySequence = Math.max(lastPasskeySequence + 1, Date.now());
+  return lastPasskeySequence;
+}
+
+/**
+ * Where the asking frame sits, for the app to show and to sign, or null when
+ * the browser does not say. The top origin is `sender.tab.url`. The bridge's
+ * flag can only add to it: a frame inside another site's frame is cross-origin
+ * even under a top page of its own site.
+ */
+function passkeyFrame(message, sender) {
+  if (sender.topOrigin === null) return null;
+  return {
+    topOrigin: sender.topOrigin,
+    crossOrigin:
+      sender.topOrigin !== sender.origin || message.crossOrigin === true,
+  };
+}
+
 function routeTableFor(route) {
   if (route === securityModule.EXTENSION_PAGE_ROUTE) return EXTENSION_PAGE_ROUTES;
   if (route === securityModule.CONTENT_SCRIPT_ROUTE) return CONTENT_ROUTES;
@@ -424,10 +488,15 @@ class OverlayRouter {
     // claim at all, because it comes from the page's own world where such a
     // claim would be worth nothing. Its authorization is the same authority,
     // established the same way — `sender.url` — just checked here.
-    if (type === "passkeyGet" || type === "passkeyCreate") {
+    if (
+      type === "passkeyGet" ||
+      type === "passkeyCreate" ||
+      type === "passkeyCancel"
+    ) {
       if (route !== securityModule.CONTENT_SCRIPT_ROUTE) {
         return { ok: false };
       }
+      if (type === "passkeyCancel") return this._passkeyCancel(message, sender);
       return type === "passkeyGet"
         ? this._passkeyGet(message, sender)
         : this._passkeyCreate(message, sender);
@@ -455,6 +524,7 @@ class OverlayRouter {
    * the site — which is exactly what it must not learn.
    */
   async _passkeyGet(message, sender) {
+    const sequence = nextPasskeySequence();
     const senderResult = securityModule.validateContentScriptSender(
       sender,
       this._runtimeId
@@ -464,12 +534,8 @@ class OverlayRouter {
     const rpId = boundedRequestString(message.rpId, 253);
     const challenge = boundedRequestString(message.challenge, 2048);
     if (!rpId || !challenge) return { ok: false };
-    const allowCredentials = Array.isArray(message.allowCredentials)
-      ? message.allowCredentials
-          .slice(0, 32)
-          .map((value) => boundedRequestString(value, 512))
-          .filter((value) => value !== null)
-      : [];
+    const allowCredentials = passkeyCredentialIds(message.allowCredentials);
+    if (allowCredentials === null) return { ok: false };
 
     // The same gate the overlay passes: the global switch must be on and the
     // broad host permission still held. A wrapper left running in a page
@@ -479,11 +545,17 @@ class OverlayRouter {
       runtimeId: this._runtimeId,
     });
     if (!auth.ok) return { ok: false };
+    const frame = passkeyFrame(message, auth.sender);
+    if (frame === null) return { ok: false };
 
     // The origin travels from `sender.url`, never from the message: the page
     // owns the world the request came from and could claim any site.
     const response = await this._native("passkeyAssert", {
       origin: auth.sender.origin,
+      ...frame,
+      sequence,
+      userVerification: passkeyUserVerification(message.userVerification),
+      requestId: passkeyRequestId(message.requestId),
       rpId,
       challenge,
       allowCredentials,
@@ -491,6 +563,7 @@ class OverlayRouter {
     if (response?.ok !== true) return { ok: false };
 
     const data = response.data;
+    if (isNotAllowed(data)) return { ok: false, notAllowed: true };
     const credentialId = boundedRequestString(data?.credentialId, 1024);
     const authenticatorData = boundedRequestString(data?.authenticatorData, 4096);
     const signature = boundedRequestString(data?.signature, 4096);
@@ -512,6 +585,27 @@ class OverlayRouter {
   }
 
   /**
+   * Withdraws a prompt whose page aborted, retried or went away.
+   *
+   * The app drops only the prompt this origin opened under this id, and the id
+   * never reaches the page's world. A host or an app that predates the message
+   * refuses it, and its prompt then runs to its own deadline as before.
+   */
+  async _passkeyCancel(message, sender) {
+    const senderResult = securityModule.validateContentScriptSender(
+      sender,
+      this._runtimeId
+    );
+    const requestId = passkeyRequestId(message.requestId);
+    if (!senderResult.ok || requestId === null) return { ok: false };
+    await this._native("passkeyCancel", {
+      origin: senderResult.origin,
+      requestId,
+    });
+    return { ok: true };
+  }
+
+  /**
    * spec 023 US3 — ask the app to create a passkey for this frame and write it
    * to the vault.
    *
@@ -520,6 +614,7 @@ class OverlayRouter {
    * refusal reason would only tell a hostile page what this vault contains.
    */
   async _passkeyCreate(message, sender) {
+    const sequence = nextPasskeySequence();
     const senderResult = securityModule.validateContentScriptSender(
       sender,
       this._runtimeId
@@ -536,23 +631,35 @@ class OverlayRouter {
     // authenticator that substitutes its own leaves the site unable to resolve
     // a discoverable sign-in back to an account.
     const userHandle = boundedRequestString(message.userHandle, 88) ?? "";
+    const excludeCredentials = passkeyCredentialIds(message.excludeCredentials);
+    if (excludeCredentials === null) return { ok: false };
 
     const auth = await this._lifecycle.authorizePasskeyRequest({
       sender,
       runtimeId: this._runtimeId,
     });
     if (!auth.ok) return { ok: false };
+    const frame = passkeyFrame(message, auth.sender);
+    if (frame === null) return { ok: false };
 
     const response = await this._native("passkeyCreate", {
       origin: auth.sender.origin,
+      ...frame,
+      sequence,
+      userVerification: passkeyUserVerification(message.userVerification),
+      requestId: passkeyRequestId(message.requestId),
       rpId,
       challenge,
       username,
       userHandle,
+      excludeCredentials,
     });
     if (response?.ok !== true) return { ok: false };
 
     const data = response.data;
+    if (isNotAllowed(data)) return { ok: false, notAllowed: true };
+    // The app says so only after the user agreed to tell the site.
+    if (data?.reason === "excluded") return { ok: false, excluded: true };
     const credentialId = boundedRequestString(data?.credentialId, 1024);
     const attestationObject = boundedRequestString(
       data?.attestationObject,

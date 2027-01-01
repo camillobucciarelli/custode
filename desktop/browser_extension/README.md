@@ -88,12 +88,37 @@ permission is requested.
 **What the site gets back.** An object that passes
 `instanceof PublicKeyCredential` and has `toJSON()`, with
 `authenticatorAttachment: "platform"`. `getPublicKey()` returns DER
-`SubjectPublicKeyInfo`, as WebAuthn requires. If the site aborts a sign-in while
-the app is asking, its promise rejects at once.
+`SubjectPublicKeyInfo`, as WebAuthn requires.
+
+**Abort and retry.** If the site aborts a sign-in while the app is asking, its
+promise rejects at once and the app drops its prompt. An aborted registration
+waits for the app: if the user had just approved it, the passkey is in the vault
+and the site still gets it. A new request from the same page replaces its own
+open prompt, whose promise rejects with `NotAllowedError`; a request from any
+other page is declined while a prompt is open. A prompt that follows another one
+within a second accepts a yes only after 800 ms, and one top page (its frames
+included) may open ten prompts a minute.
+
+**When the extension cannot be reached.** The isolated world acknowledges each
+request at once. Without that within a second (the page used `document.open()`),
+the browser takes over. An update injects open tabs again: the new wrapper takes
+the place of the old one, and the orphaned bridge stays silent so that only the
+live one answers. After changing `passkey_page.js`, raise its `GENERATION`.
+
+**Embedded sites.** A frame needs the `publickey-credentials-get` or
+`publickey-credentials-create` permission from its embedder, as in the browser.
+The prompt names the page around it, and the signed client data says
+`crossOrigin: true` with the `topOrigin` from the browser's own tab record.
 
 **What stays with the browser.** Conditional and silent mediation, for sign-in
 and registration alike: neither may interrupt the user. A registration on a page
-the user has not touched goes to the browser too.
+the user has not touched goes to the browser too. So do a request for a security
+key (`cross-platform`), the `prf` extension, and a credential list with more than
+32 ids or an id over 384 bytes: a shortened list would ask for something else.
+
+**`excludeCredentials`.** When the vault holds a passkey the site excluded, the
+app asks whether to tell it. Only after a yes does the site get
+`InvalidStateError`; a no looks like any other refusal.
 
 **Time to answer.** The app's prompt stays open for 80 seconds, the native host
 waits 90 and the extension 95, for sign-in and registration alike. The order
@@ -103,10 +128,23 @@ passkey the site never heard about.
 **Creating a passkey** works the same way, with two extra rules. Custode
 creates ES256 credentials only, so a site that will not accept ES256 goes
 straight to the browser and you never see a prompt for a registration Custode
-could not have served. And a new passkey is always attached to a record that
-already exists with that site as its website: the app will not invent a record
-while the site is waiting, so if there is no matching record it says so and the
-browser handles the registration instead.
+could not have served. And a new passkey goes on a record of the site's domain,
+or, when there is none, on a new record the app offers to make: the prompt shows
+its title, username and website, and it is saved with the passkey in one write.
+That wider match only offers records to store a passkey on; it fills nothing.
+
+**Relying-party id.** It must be the page's host or a parent that is not a public
+suffix, so `evil.github.io` cannot use `github.io`.
+
+**User verification.** When the site requires or prefers it, the app runs the
+system's own check (Touch ID or the login password on a Mac, Windows Hello) after
+you choose and before anything is signed or saved, once per request. Only then do
+the signed bytes say the user was verified. If you cancel, the site gets
+`NotAllowedError`. On a system without such a check (Linux), a site that requires
+it is left to the browser; one that prefers it gets a passkey whose signed bytes
+say there was no check. `discouraged` never checks. A request from an older
+extension does not say what the site wants and is treated as "preferred", the
+WebAuthn default.
 
 **Windows and Linux.** There, passkeys work in browsers through this extension
 only. Neither platform has a system-level passkey provider for Custode to

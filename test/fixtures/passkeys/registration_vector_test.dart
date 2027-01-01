@@ -58,6 +58,7 @@ String _pretty(Map<String, Object?> json) =>
 
 GeneratedPasskey _generate() =>
     PasskeyGenerator(random: _CountingRandom()).generate(
+      userVerified: true,
       relyingPartyId: _rpId,
       username: 'alice',
       userHandle: Uint8List.fromList(List.generate(16, (i) => 0xa0 + i)),

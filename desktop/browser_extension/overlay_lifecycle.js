@@ -752,6 +752,25 @@ class OverlayLifecycle {
     if (on) void this._injectTabs(undefined, afterUpdate);
   }
 
+  /**
+   * The passkey pair, for a document that loaded before its registration.
+   * Both scripts ignore a second run, and replace a copy an update orphaned.
+   * The bridge goes first, so that the wrapper does not ask an empty room.
+   * Nothing waits for either: one failing says nothing about the other, nor
+   * about the overlay.
+   */
+  _injectPasskeyScripts(tabId) {
+    for (const { js, world } of passkeyRegistrations().reverse()) {
+      void (async () =>
+        this._browser.scripting.executeScript({
+          target: { tabId, allFrames: true },
+          files: [...js],
+          world,
+          injectImmediately: true,
+        }))().catch(() => {});
+    }
+  }
+
   async _injectTabs(firstTabId, afterUpdate = false) {
     let tabs = [];
     try {
@@ -767,6 +786,7 @@ class OverlayLifecycle {
           // A restricted tab rejects; it may not fail the others. SR-7:
           // nothing claims injection happened. `injectImmediately` so a tab
           // that never finishes loading cannot stall the enable.
+          this._injectPasskeyScripts(tabId);
           try {
             if (afterUpdate) {
               await this._browser.scripting.executeScript({

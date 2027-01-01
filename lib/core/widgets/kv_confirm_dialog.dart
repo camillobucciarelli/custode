@@ -1,11 +1,18 @@
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:material_ui/material_ui.dart';
 
+import '../theme/app_spacing.dart';
+import '../theme/app_text_styles.dart';
+import '../theme/custode_colors.dart';
+
 /// Title/body confirmation with one positive and (optionally) one negative
 /// action. A modal `AlertDialog` on every width (2026-09-05, user-directed):
 /// only choosers with lists adapt to a bottom sheet on phones
 /// (`KvBottomSheet`). Resolves `true` on confirm, `false` on cancel, `null`
 /// when dismissed. `cancelLabel: null` makes it a single-action message.
+/// The positive action is disabled while [confirmEnabled] is false.
+/// [verifiedSite] is shown in its own box, apart from [body], which may quote
+/// text a web page chose.
 Future<bool?> showKvConfirmDialog(
   BuildContext context, {
   required String title,
@@ -14,6 +21,8 @@ Future<bool?> showKvConfirmDialog(
   String? cancelLabel = 'Cancel',
   bool dismissible = true,
   ValueListenable<bool>? closeWhen,
+  ValueListenable<bool>? confirmEnabled,
+  String? verifiedSite,
 }) {
   return showDialog<bool>(
     context: context,
@@ -23,21 +32,74 @@ Future<bool?> showKvConfirmDialog(
       closeWhen: closeWhen,
       child: AlertDialog(
         title: Text(title),
-        content: Text(body),
+        content: verifiedSite == null
+            ? Text(body)
+            : SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    KvVerifiedSite(verifiedSite),
+                    const SizedBox(height: AppSpacing.s2),
+                    Text(body),
+                  ],
+                ),
+              ),
         actions: [
           if (cancelLabel != null)
             TextButton(
               onPressed: () => Navigator.of(dialogContext).pop(false),
               child: Text(cancelLabel),
             ),
-          FilledButton(
-            onPressed: () => Navigator.of(dialogContext).pop(true),
+          ValueListenableBuilder<bool>(
+            valueListenable:
+                confirmEnabled ?? const AlwaysStoppedAnimation(true),
+            builder: (_, enabled, child) => FilledButton(
+              onPressed: enabled
+                  ? () => Navigator.of(dialogContext).pop(true)
+                  : null,
+              child: child,
+            ),
             child: Text(confirmLabel),
           ),
         ],
       ),
     ),
   );
+}
+
+/// The site a question is from, as the browser reported it.
+class KvVerifiedSite extends StatelessWidget {
+  const KvVerifiedSite(this.site, {super.key});
+
+  final String site;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).extension<CustodeColors>()!;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: colors.surfaceNested,
+        borderRadius: BorderRadius.circular(AppSpacing.s1),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(AppSpacing.s2),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Asked by',
+              style: AppTextStyles.meta.copyWith(color: colors.textSecondary),
+            ),
+            Text(
+              site,
+              style: AppTextStyles.rowTitle.copyWith(color: colors.textPrimary),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 /// Closes its dialog, resolving `null`, when [closeWhen] turns true.
@@ -74,6 +136,9 @@ class _KvClosableDialogState extends State<KvClosableDialog> {
 
   void _onCloseWhen() {
     if (widget.closeWhen?.value != true || !mounted) return;
+    // Already popped and on its way out: a pop now would take whatever is
+    // underneath.
+    if (ModalRoute.of(context)?.isActive == false) return;
     final navigator = Navigator.of(context);
     if (navigator.canPop()) navigator.pop();
   }

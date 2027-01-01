@@ -57,6 +57,7 @@ class PasskeyGenerator {
     required String username,
     Uint8List? userHandle,
     DateTime? createdAt,
+    bool userVerified = false,
   }) {
     final keyPair = _generateEs256KeyPair();
     final private = keyPair.privateKey as ECPrivateKey;
@@ -68,6 +69,7 @@ class PasskeyGenerator {
       relyingPartyId: relyingPartyId,
       credentialId: credentialId,
       publicKeyCose: publicKeyCose,
+      userVerified: userVerified,
     );
 
     return GeneratedPasskey(
@@ -123,11 +125,13 @@ class PasskeyGenerator {
     required String relyingPartyId,
     required Uint8List credentialId,
     required Uint8List publicKeyCose,
+    required bool userVerified,
   }) {
     final hash = SHA256Digest().process(
       Uint8List.fromList(utf8.encode(relyingPartyId)),
     );
-    const flags = 0x01 | 0x04 | 0x08 | 0x10 | 0x40; // UP|UV|BE|BS|AT
+    // UP|BE|BS|AT, and UV only when the system verified the user.
+    final flags = 0x01 | 0x08 | 0x10 | 0x40 | (userVerified ? 0x04 : 0);
     return Uint8List.fromList([
       ...hash,
       flags,
