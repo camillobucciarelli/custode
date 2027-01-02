@@ -169,6 +169,7 @@ class UpdateVaultEntry extends VaultEvent {
     this.customFields = const [],
     this.attachmentPaths = const [],
     this.removedAttachmentKeys = const [],
+    this.answersOverwrite = false,
   });
 
   final String entryId;
@@ -189,23 +190,32 @@ class UpdateVaultEntry extends VaultEvent {
   /// save.
   final List<String> removedAttachmentKeys;
 
+  /// The user's answer to [VaultState.pendingOverwrite], not an edit of its
+  /// own. Any other edit of the record leaves that question open.
+  final bool answersOverwrite;
+
   /// The same edit with another password, for a record that now has [opened].
-  UpdateVaultEntry withPassword(String password, {required String opened}) =>
-      UpdateVaultEntry(
-        entryId: entryId,
-        title: title,
-        username: username,
-        password: password,
-        openedPassword: opened,
-        url: url,
-        notes: notes,
-        customFields: customFields,
-        attachmentPaths: attachmentPaths,
-        removedAttachmentKeys: removedAttachmentKeys,
-      );
+  UpdateVaultEntry withPassword(
+    String password, {
+    required String opened,
+    bool answersOverwrite = false,
+  }) => UpdateVaultEntry(
+    entryId: entryId,
+    title: title,
+    username: username,
+    password: password,
+    openedPassword: opened,
+    url: url,
+    notes: notes,
+    customFields: customFields,
+    attachmentPaths: attachmentPaths,
+    removedAttachmentKeys: removedAttachmentKeys,
+    answersOverwrite: answersOverwrite,
+  );
 
   @override
   List<Object?> get props => [
+    answersOverwrite,
     entryId,
     title,
     username,

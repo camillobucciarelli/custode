@@ -2397,12 +2397,32 @@
       }
     });
 
+  /**
+   * Still laid out, but put away by the page: hidden, or moved off the left or
+   * top edge, where no scrolling reaches it. The frames it is in count too, as
+   * far as they are of this origin; of another one nothing can be known.
+   */
+  const isPutAway = (el, view = window) => {
+    if (el.checkVisibility?.({ checkVisibilityCSS: true }) === false) return true;
+    let { right, bottom } = el.getBoundingClientRect();
+    for (let node = el.parentElement; node; node = node.parentElement) {
+      right += Math.abs(node.scrollLeft);
+      bottom += node.scrollTop;
+    }
+    if (right <= 0 || bottom <= 0) return true;
+    const frame = view.frameElement;
+    return frame != null && isPutAway(frame, view.parent);
+  };
+
   /** The first step of a login is on screen. */
   const asksForUsername = () => {
     const inputs = Array.from(document.querySelectorAll("input"));
     return (
       inputs.length <= MAX_LOGIN_INPUTS &&
-      inputs.filter(mayBeLoneUsername).slice(0, 3).some(isLoneUsernameInput)
+      inputs
+        .filter(mayBeLoneUsername)
+        .slice(0, 3)
+        .some((el) => isLoneUsernameInput(el) && !isPutAway(el))
     );
   };
 
@@ -2415,7 +2435,7 @@
   const looksUnfinished = (offer) => {
     const fields = Array.from(document.querySelectorAll('input[type="password"]'));
     if (submittedEl?.isConnected) fields.push(submittedEl);
-    const shown = fields.filter(isVisible);
+    const shown = fields.filter((field) => isVisible(field) && !isPutAway(field));
     if (shown.some((field) => field.getAttribute("aria-invalid") === "true")) return true;
     if (offer.isNew && offer.kind === "update") {
       return shown.includes(submittedEl) && submittedEl.value !== "";

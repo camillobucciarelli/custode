@@ -218,27 +218,32 @@ test("a login in a frame and one in the page replace each other", async () => {
 });
 
 test("a login in a frame waits while that frame still shows its form", async (t) => {
-  const { browser, router, worker } = harness();
+  const { browser, native, router, worker } = harness();
   const frame = new FakePage({ url: `${ORIGIN}/login` });
   const field = frame.document.createElement("input");
   field.setAttribute("type", "password");
   frame.document.body.appendChild(field);
   await frame.inject();
   const asked = [];
-  let run = ({ func, args }) =>
+  const answers = ({ func, args }) =>
     vm.runInContext(`(${func})(...${JSON.stringify(args)})`, frame.context);
-  let frameIds = [3];
+  let run = answers;
+  // Frame id to origin, as the browser has them now.
+  let frames = { 3: ORIGIN };
   browser.scripting.executeScript = async (injection) => {
-    asked.push(injection);
     const { frameIds: wanted, allFrames } = injection.target;
-    if (!allFrames && !frameIds.includes(wanted[0])) throw new Error("No frame with id 3");
-    return Promise.all(
-      (allFrames ? [0, ...frameIds] : wanted).map(async (frameId) => ({
-        frameId,
-        result: await run(injection),
-      }))
-    );
+    if (allFrames) {
+      assert.equal(injection.injectImmediately, true, "a list must not wait for a load");
+      return Object.entries({ 0: ORIGIN, ...frames }).map(([id, result]) => ({
+        frameId: Number(id),
+        result,
+      }));
+    }
+    asked.push(injection);
+    if (!(wanted[0] in frames)) throw new Error("No frame with that id");
+    return [{ frameId: wanted[0], result: await run(injection) }];
   };
+  const askedFrames = () => asked.splice(0).flatMap(({ target }) => target.frameIds);
   const waiting = async (from = router) => (await from.dispatch(ask(), top())).offer.waiting;
 
   await router.dispatch(submit(), top({ frameId: 3, topUrl: `${ORIGIN}/` }));
@@ -251,7 +256,6 @@ test("a login in a frame waits while that frame still shows its form", async (t)
   assert.equal(await waiting(), undefined);
 
   // Nothing of ours in that document, or no answer: not known to be over.
-  const answers = run;
   run = () => null;
   assert.equal(await waiting(), true);
   t.mock.timers.enable({ apis: ["setTimeout"] });
@@ -265,13 +269,55 @@ test("a login in a frame waits while that frame still shows its form", async (t)
   // The page moved on, and its frames with it.
   run = answers;
   frame.document.body.appendChild(field);
-  frameIds = [];
+  frames = {};
   assert.equal(await waiting(), undefined);
   // Or it was loaded again, and the same login stands in a new frame.
-  frameIds = [7];
+  frames = { 7: ORIGIN };
   assert.equal(await waiting(), true);
-  run = (injection) => ({ ...answers(injection), origin: "https://ads.test" });
-  assert.equal(await waiting(), undefined, "a login of another site says nothing");
+
+  // A frame of another site says nothing, and is not even asked: it may never
+  // finish loading. The same once the login's own frame went there.
+  const loading = new Promise(() => {});
+  run = (injection) => (injection.target.frameIds[0] === 7 ? loading : answers(injection));
+  for (const gone of ["https://ads.test", "null", "http://example.com", undefined]) {
+    asked.length = 0;
+    frames = { 7: gone };
+    assert.equal(await waiting(), undefined, `${gone} in another frame`);
+    frames = { 3: gone, 7: "https://ads.test" };
+    assert.equal(await waiting(), undefined, `${gone} in the login's frame`);
+    assert.deepEqual(askedFrames(), []);
+  }
+  // While its own frame stands, the others do not matter.
+  frames = { 3: ORIGIN, 7: ORIGIN };
+  assert.equal(await waiting(), true);
+  assert.deepEqual(askedFrames(), [3]);
+  assert.equal(native.of("saveOffer").every((call) => call.pageOrigin === ORIGIN), true);
+
+  // Another host of the site may show the refused login, in the same frame or
+  // in a new one. The app says which hosts those are.
+  run = answers;
+  const send = native.send;
+  const verdicts = {
+    "https://login.example.com": native.offer,
+    "https://slow.example.com": { ok: false, error: { code: "timeout" } },
+    "https://other.example.com": { ok: false, error: { code: "forbidden" } },
+  };
+  router._native = async (type, payload) => verdicts[payload.pageOrigin] ?? send(type, payload);
+  for (const id of [3, 7]) {
+    frames = { [id]: "https://login.example.com" };
+    assert.equal(await waiting(), true);
+    frames = { [id]: "https://slow.example.com" };
+    assert.equal(await waiting(), true, "no answer is not a no");
+    frames = { [id]: "https://other.example.com" };
+    assert.equal(await waiting(), undefined);
+  }
+  // Each question starts a process: a page cannot ask for any number of them.
+  native.calls.length = 0;
+  frames = Object.fromEntries([1, 2, 3, 4, 5].map((n) => [n, `https://h${n}.example.com`]));
+  assert.equal(await waiting(), true);
+  assert.equal(native.of("saveOffer").length, 1);
+
+  frames = { 7: ORIGIN };
   run = () => {
     throw new Error("Cannot access contents of the page.");
   };

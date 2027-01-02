@@ -770,10 +770,7 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
     Emitter<VaultState> emit,
   ) async {
     final question = state.pendingOverwrite;
-    final isAnswer =
-        question != null &&
-        question.entryId == event.entryId &&
-        question.openedPassword == event.openedPassword;
+    final isAnswer = event.answersOverwrite;
     _safeEmit(
       emit,
       state.copyWith(

@@ -427,6 +427,38 @@ test("a login sent back to its first step is not proposed, a welcome page is", a
   assert.ok(home.shown("kv-save-title"));
 });
 
+test("a form put away by the page is over, one merely scrolled away is not", async () => {
+  const { page, made } = await world();
+  const unfinished = () =>
+    page.context.__keyVaultOverlayInstanceV1.looksUnfinished({ kind: "save", isNew: false });
+  const at = (right, bottom) => ({ x: 0, y: 0, left: 0, top: 0, width: 9, height: 9, right, bottom });
+  assert.equal(unfinished(), true);
+  const frame = page.document.createElement("iframe");
+  const fields = [made.p, made.u];
+  const each = (set) => fields.forEach(set);
+
+  each((el) => (el.checkVisibility = (options) => options.checkVisibilityCSS !== true));
+  assert.equal(unfinished(), false, "visibility: hidden");
+  each((el) => delete el.checkVisibility);
+  each((el) => (el._rect = at(-9000, 40)));
+  assert.equal(unfinished(), false, "off the left edge");
+  each((el) => (el._rect = at(40, -9000)));
+  assert.equal(unfinished(), false, "off the top edge");
+  page.document.body.scrollTop = 9100;
+  assert.equal(unfinished(), true, "scrolled away");
+  page.document.body.scrollTop = 0;
+  each((el) => (el._rect = at(40, 40)));
+  assert.equal(unfinished(), true);
+
+  // The same for the frame it is in, when its page is of this origin.
+  page.window.frameElement = frame;
+  page.window.parent = {};
+  frame._rect = at(300, 300);
+  assert.equal(unfinished(), true);
+  frame.checkVisibility = () => false;
+  assert.equal(unfinished(), false);
+});
+
 test("a sign-up that is still on screen was refused, marked or not", async () => {
   const dom = [["form", {}, [user, pw("p", { autocomplete: "new-password" }), go]]];
   const url = "https://example.com/register";
