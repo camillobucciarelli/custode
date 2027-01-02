@@ -97,7 +97,7 @@ void main() {
 
   test('unknown OID is unusable as unsupportedAlgorithm', () {
     // A valid PKCS#8-shaped DER naming secp384r1 instead of P-256.
-    final passkey = parser.parse(group(_p384PrivateKeyPem)).single;
+    final passkey = parser.parse(group(p384PrivateKeyPem)).single;
     expect(
       passkey.unusableReason,
       VaultPasskeyUnusableReason.unsupportedAlgorithm,
@@ -129,7 +129,7 @@ void main() {
 
 /// `openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384`, for
 /// the unsupported-curve case only.
-const _p384PrivateKeyPem = '''
+const p384PrivateKeyPem = '''
 -----BEGIN PRIVATE KEY-----
 MIG2AgEAMBAGByqGSM49AgEGBSuBBAAiBIGeMIGbAgEBBDB1+GzJoBgBHi2dbyyF
 +xCPSQK/AO47poCIWfq3QejPLx65+aeX8MtSD4QTy+Djz7mhZANiAARJzLjKMKUy
