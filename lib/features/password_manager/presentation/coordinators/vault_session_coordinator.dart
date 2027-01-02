@@ -180,6 +180,10 @@ class VaultSessionCoordinator {
   Future<void> changeDatabase({required String currentDatabasePath}) async {
     // First: nothing that can hang may keep it.
     sessionSecretHolder.clear();
+    // Whatever removes something starts now, before any wait: started late,
+    // after the screen gave up, it would take it from a newer session.
+    final discarded = onDatabaseClosed?.call()?..ignore();
+    final cleared = appleAutofillV2Coordinator.clearCredentials()..ignore();
     // Deselected before anything that can hang: ending late, it would
     // deselect the database opened since.
     var deselected = true;
@@ -190,10 +194,10 @@ class VaultSessionCoordinator {
       deselected = false;
     }
     await _invalidateSyncMerge(currentDatabasePath);
-    await onDatabaseClosed?.call();
+    await discarded;
     var autofillCleared = true;
     try {
-      await appleAutofillV2Coordinator.clearCredentials();
+      await cleared;
     } catch (_) {
       // Already logged by the coordinator.
       autofillCleared = false;
@@ -213,9 +217,11 @@ class VaultSessionCoordinator {
   /// when the published credentials may not have been removed.
   Future<void> lockVault({required String currentDatabasePath}) async {
     sessionSecretHolder.clear();
-    await _invalidateSyncMerge(currentDatabasePath);
+    // Started before any wait, as in [changeDatabase].
+    final cleared = appleAutofillV2Coordinator.clearCredentials()..ignore();
     try {
-      await appleAutofillV2Coordinator.clearCredentials();
+      await _invalidateSyncMerge(currentDatabasePath);
+      await cleared;
     } finally {
       await _waitForSettingsChanges();
     }

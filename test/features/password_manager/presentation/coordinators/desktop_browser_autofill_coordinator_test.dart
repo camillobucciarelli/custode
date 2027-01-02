@@ -78,6 +78,30 @@ void main() {
     expect(other.published, isFalse);
   });
 
+  test('a clear stalled on the bridge does not delete what is published '
+      'meanwhile', () async {
+    final directory = await Directory.systemTemp.createTemp('kv-stalled-');
+    addTearDown(() => directory.delete(recursive: true));
+    final store = DesktopBrowserAutofillCacheStore(directory: directory);
+    const mapper = DesktopBrowserAutofillMetadataMapper();
+    final bridge = _StalledBridge(store: store, mapper: mapper);
+    final coordinator = DesktopBrowserAutofillCoordinator(
+      store: store,
+      mapper: mapper,
+      revealBridge: bridge,
+    );
+
+    final clear = coordinator.clearCredentials();
+    await pumpEventQueue();
+    await store.writeMetadataCache(
+      mapper.mapVault(databasePath: '/new.kdbx', entries: const []),
+    );
+    bridge.release.complete();
+    await clear;
+
+    expect(await store.readMetadataCache(), isNotNull);
+  });
+
   test('a hanging clear does not delay the others', () async {
     final slow = _SlowPublisher()..clearGate = Completer<void>();
     final other = _SlowPublisher()..published = true;
@@ -379,6 +403,15 @@ void main() {
 
 /// Observes the exact moment the durable descriptor is removed and records
 /// what is still alive at that point.
+class _StalledBridge extends DesktopBrowserAutofillRevealBridgeService {
+  _StalledBridge({required super.store, required super.mapper});
+
+  final release = Completer<void>();
+
+  @override
+  Future<void> stop() => release.future;
+}
+
 class _SlowPublisher implements AppleAutofillV2CoordinatorContract {
   final gate = Completer<void>();
   bool published = false;

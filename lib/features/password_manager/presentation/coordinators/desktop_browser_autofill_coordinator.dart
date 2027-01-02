@@ -188,11 +188,12 @@ class DesktopBrowserAutofillCoordinator
     pendingGeneration?.clearAll();
     _unbindPasskeyHooks();
     try {
-      await revealBridge.stop();
-      if (store.directory == null) {
-        return;
-      }
-      await store.clearCredentials();
+      // Queued together: a delete that waited for the bridge could remove what
+      // a newer session has published meanwhile.
+      await Future.wait([
+        revealBridge.stop(),
+        if (store.directory != null) store.clearCredentials(),
+      ]);
     } catch (e, st) {
       logWarning('Desktop browser Autofill cache clear failed.', e, st);
       throw const AutofillClearException();

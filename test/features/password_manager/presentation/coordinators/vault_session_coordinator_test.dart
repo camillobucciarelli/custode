@@ -245,6 +245,64 @@ void main() {
         },
       );
 
+      // The screen gives up on a stalled cleanup and a new session opens; the
+      // old one then resumes.
+      for (final MapEntry(key: name, value: close) in {
+        'lock': false,
+        'close': true,
+      }.entries) {
+        for (final other in ['/tmp/vault.kdbx', '/tmp/other.kdbx']) {
+          test('$name: a stalled cleanup that resumes leaves the session '
+              'opened on $other alone', () async {
+            final merge = _GatedMerge();
+            final captures = <String>['old'];
+            final stalled = VaultSessionCoordinator(
+              databaseFileRepository: FakeDatabaseFileRepository(),
+              databaseRenameTransaction: coordinator.databaseRenameTransaction,
+              sessionSecretHolder: sessionSecretHolder,
+              localDataSource: localDataSource,
+              databaseRegistryRepository: registryRepository,
+              databaseSecurityRepository: securityRepository,
+              secureDataSource: secureDataSource,
+              databaseSyncRepository: syncRepository,
+              vaultKdbxService: vaultKdbxService,
+              appleAutofillV2Coordinator: appleAutofillV2Coordinator,
+              syncMergeCoordinator: merge,
+              onDatabaseClosed: () async => captures.clear(),
+            );
+            await appleAutofillV2Coordinator.publishVault(
+              databasePath: databasePath,
+              entries: const [],
+            );
+
+            final ending = close
+                ? stalled.changeDatabase(currentDatabasePath: databasePath)
+                : stalled.lockVault(currentDatabasePath: databasePath);
+            await pumpEventQueue();
+
+            // Nothing new is open: the whole cleanup has already run.
+            expect(sessionSecretHolder.hasSecret, isFalse);
+            expect(appleAutofillV2Coordinator.published, isNull);
+            if (close) expect(captures, isEmpty);
+
+            sessionSecretHolder.set('new-secret');
+            await registryRepository.setActive('db-new');
+            await appleAutofillV2Coordinator.publishVault(
+              databasePath: other,
+              entries: const [],
+            );
+            captures.add('new');
+            merge.release.complete();
+            await ending;
+
+            expect(appleAutofillV2Coordinator.published, other);
+            expect(captures, contains('new'));
+            expect(registryRepository.activeId, 'db-new');
+            expect(sessionSecretHolder.read(), 'new-secret');
+          });
+        }
+      }
+
       test('a change given up on does not delay the next lock', () async {
         unawaited(await changing(Completer<void>()));
         await ends['lock']!(coordinator);
@@ -1975,10 +2033,14 @@ class _FakeAppleAutofillV2Coordinator
   int publishCallCount = 0;
   Object? clearError;
 
+  /// The vault whose credentials AutoFill currently offers.
+  String? published;
+
   @override
   Future<void> clearCredentials({String? databasePath}) async {
     await clearGate?.future;
     clearCallCount += 1;
+    published = null;
     final error = clearError;
     if (error != null) throw error;
   }
@@ -1991,6 +2053,7 @@ class _FakeAppleAutofillV2Coordinator
     required String databasePath,
     required List<VaultEntry> entries,
   }) async {
+    published = databasePath;
     publishCallCount += 1;
   }
 
@@ -2000,6 +2063,16 @@ class _FakeAppleAutofillV2Coordinator
   }) async {
     return const [];
   }
+}
+
+class _GatedMerge implements SyncMergeCoordinator {
+  final release = Completer<void>();
+
+  @override
+  Future<void> invalidate(MergeDatabaseId databaseId) => release.future;
+
+  @override
+  dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);
 }
 
 class _HangingMerge implements SyncMergeCoordinator {
