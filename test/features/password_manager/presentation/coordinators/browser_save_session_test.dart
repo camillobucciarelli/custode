@@ -41,6 +41,9 @@ class _Vault extends VaultKdbxService {
   _Vault({required super.mutex});
   Future<void> Function()? beforeLoad;
 
+  /// Completes when the write of a passkey has ended, written or refused.
+  final passkeyWritten = Completer<void>();
+
   /// Runs once, before the next passkey or login is written.
   Future<void> Function()? beforeWrite;
 
@@ -62,18 +65,22 @@ class _Vault extends VaultKdbxService {
     required VaultPasskey passkey,
     bool Function()? isOpen,
   }) async {
-    await _writing();
-    return super.createEntryWithPasskey(
-      databasePath: databasePath,
-      password: password,
-      keyFilePath: keyFilePath,
-      groupId: groupId,
-      title: title,
-      username: username,
-      url: url,
-      passkey: passkey,
-      isOpen: isOpen,
-    );
+    try {
+      await _writing();
+      return await super.createEntryWithPasskey(
+        databasePath: databasePath,
+        password: password,
+        keyFilePath: keyFilePath,
+        groupId: groupId,
+        title: title,
+        username: username,
+        url: url,
+        passkey: passkey,
+        isOpen: isOpen,
+      );
+    } finally {
+      passkeyWritten.complete();
+    }
   }
 
   @override
@@ -514,6 +521,19 @@ void main() {
     expect((await entries(_new)).single.username, 'ada');
   });
 
+  /// Republishes the open vault and returns once the bridge has been asked to
+  /// restart: its new cache is on disk, and what is left before the restart
+  /// takes no real time.
+  Future<({Future<void> done})> restartAsked() async {
+    final before = (await store.readMetadataCache())!.cacheGeneration;
+    final done = desktop.publishVault(databasePath: path, entries: const []);
+    while ((await store.readMetadataCache())?.cacheGeneration == before) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    return (done: done);
+  }
+
   /// What the native host gets back over the real bridge; null for a
   /// connection cut before an answer.
   Future<Map<String, Object?>?> post(
@@ -567,11 +587,7 @@ void main() {
         final id = passkey ? '' : capture();
         late Future<void> republished;
         vault.beforeWrite = () async {
-          republished = desktop.publishVault(
-            databasePath: path,
-            entries: const [],
-          );
-          await Future<void>.delayed(const Duration(milliseconds: 300));
+          republished = (await restartAsked()).done;
         };
 
         final answer = await (passkey
@@ -596,10 +612,74 @@ void main() {
       expect(await createPasskeyOverHttp(), isNull);
 
       session.set(_old);
-      // Behind the refused write in the file's queue.
+      await vault.passkeyWritten.future;
       expect(await entries(_old), isEmpty);
     },
   );
+
+  /// A passkey asked over the bridge, its write held until [release].
+  Future<({Future<Map<String, Object?>?> answer, Completer<void> release})>
+  heldPasskey() async {
+    await publish();
+    final writing = Completer<void>();
+    final release = Completer<void>();
+    vault.beforeWrite = () {
+      writing.complete();
+      return release.future;
+    };
+    final answer = createPasskeyOverHttp();
+    await writing.future;
+    return (answer: answer, release: release);
+  }
+
+  test('a lock releases a republish waiting for a passkey write, and leaves '
+      'nothing published', () async {
+    final held = await heldPasskey();
+    var published = false;
+    final publishing = (await restartAsked()).done.then(
+      (_) => published = true,
+    );
+    expect(published, isFalse);
+
+    await settings.lockVault(currentDatabasePath: path);
+    await publishing.timeout(const Duration(seconds: 20));
+
+    held.release.complete();
+    expect(await held.answer, isNull);
+    await vault.passkeyWritten.future;
+    expect(await store.readBridgeDescriptor(), isNull);
+    expect(await store.readMetadataCache(), isNull);
+    session.set(_old);
+    expect(await entries(_old), isEmpty);
+  });
+
+  test('after a lock and an unlock the new bridge does not wait for a write of '
+      'the old session', () async {
+    final held = await heldPasskey();
+    await settings.lockVault(currentDatabasePath: path);
+    session.set(_old);
+
+    await desktop
+        .publishVault(databasePath: path, entries: const [])
+        .timeout(const Duration(seconds: 20));
+
+    expect(await store.readBridgeDescriptor(), isNotNull);
+    held.release.complete();
+    expect(await held.answer, isNull);
+    await vault.passkeyWritten.future;
+    expect(await entries(_old), isEmpty);
+  });
+
+  test('a passkey is not written once its bridge has stopped', () async {
+    await publish();
+    // No lock and no session end: only the bridge is gone.
+    vault.beforeWrite = () => bridge.stop();
+
+    expect(await createPasskeyOverHttp(), isNull);
+
+    await vault.passkeyWritten.future;
+    expect(await entries(_old), isEmpty);
+  });
 
   test(
     'a passkey that took longer than the site waits is not written',
@@ -618,6 +698,7 @@ void main() {
       final answer = await createPasskeyOverHttp();
 
       expect(answer?['ok'], isFalse);
+      await vault.passkeyWritten.future;
       expect(await entries(_old), isEmpty);
     },
   );

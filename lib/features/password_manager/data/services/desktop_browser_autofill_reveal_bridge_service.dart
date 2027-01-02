@@ -367,12 +367,16 @@ class DesktopBrowserAutofillRevealBridgeService {
   /// Browser writes under way, each done once its answer is sent.
   final _answering = <Future<void>>{};
 
+  /// Completed, and replaced, by every [stop].
+  Completer<void> _stopped = Completer<void>();
+
   /// Counts the starts and stops, so that a start that waited can tell it was
   /// overtaken.
   int _calls = 0;
 
   /// A restart waits for [writeAndAnswer], so that a site is not cut off from
-  /// hearing about what is already in the vault. [stop] never waits.
+  /// hearing about what is already in the vault. [stop] never waits, and ends
+  /// the wait of a restart under way.
   Future<void> _heldFromRestart(Future<void> Function() writeAndAnswer) {
     final answered = writeAndAnswer();
     final done = answered.then<void>((_) {}, onError: (_) {});
@@ -391,13 +395,16 @@ class DesktopBrowserAutofillRevealBridgeService {
 
     final call = ++_calls;
     if (_answering.isNotEmpty) {
-      await Future.wait([..._answering])
-          .then<void>((_) {})
-          .timeout(passkeyRequestBudget, onTimeout: () {});
+      await Future.any([
+        Future.wait([..._answering])
+            .then<void>((_) {})
+            .timeout(passkeyRequestBudget, onTimeout: () {}),
+        _stopped.future,
+      ]);
       if (call != _calls) return;
     }
 
-    final stopped = stop();
+    final stopped = _shutDown();
     // Any later stop, or start, takes this one's place.
     final epoch = _sessionEpoch;
     await stopped;
@@ -479,8 +486,18 @@ class DesktopBrowserAutofillRevealBridgeService {
     unawaited(_serve(server));
   }
 
-  Future<void> stop() async {
+  Future<void> stop() {
     _calls++;
+    // The session is over: a waiting restart lets go of its entries now, and
+    // no later one waits for a write of this session.
+    _answering.clear();
+    _stopped.complete();
+    _stopped = Completer<void>();
+    return _shutDown();
+  }
+
+  /// Takes the running bridge down; [start] does only this.
+  Future<void> _shutDown() async {
     final server = _server;
     _server = null;
     _databaseId = null;
