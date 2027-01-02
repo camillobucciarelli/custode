@@ -239,6 +239,13 @@ class _VaultSettingsDestinationState extends State<_VaultSettingsDestination>
         ),
       );
       return true;
+    } on CredentialKeptException catch (e) {
+      // The new key file is in force: reload as after a success.
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(e.message)));
+      }
+      return true;
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(

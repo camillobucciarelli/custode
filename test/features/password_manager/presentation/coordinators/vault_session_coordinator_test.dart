@@ -251,6 +251,7 @@ void main() {
       late String path;
       late VaultKdbxService real;
       late VaultSessionCoordinator late_;
+      late DatabasePathMutex mutex;
 
       setUp(() async {
         final dir = await Directory.systemTemp.createTemp('vault_late_');
@@ -263,10 +264,14 @@ void main() {
         await File(path).writeAsBytes(await file.save(), flush: true);
         registryRepository.records = [_recordForTest('db-1', path)];
         sessionSecretHolder.set('old');
-        real = VaultKdbxService();
+        mutex = DatabasePathMutex();
+        real = VaultKdbxService(mutex: mutex);
         late_ = VaultSessionCoordinator(
           databaseFileRepository: FakeDatabaseFileRepository(),
-          databaseRenameTransaction: coordinator.databaseRenameTransaction,
+          databaseRenameTransaction: DatabaseRenameTransaction(
+            mutex: mutex,
+            syncRepository: syncRepository,
+          ),
           sessionSecretHolder: sessionSecretHolder,
           localDataSource: localDataSource,
           databaseRegistryRepository: registryRepository,
@@ -283,11 +288,14 @@ void main() {
         String? password,
         String? current,
         int? timeout,
+        String fileName = 'vault.kdbx',
+        String? keyFile,
+        bool biometric = false,
       }) => DatabaseSettingsUpdateRequest(
         currentDatabasePath: path,
-        fileName: 'vault.kdbx',
-        keyFilePath: null,
-        biometricProtectionEnabled: false,
+        fileName: fileName,
+        keyFilePath: keyFile,
+        biometricProtectionEnabled: biometric,
         changePassword: password != null,
         inactivityLockTimeoutSeconds: timeout,
         currentPassword: current,
@@ -316,6 +324,181 @@ void main() {
         release.complete();
         await change;
       }
+
+      DatabaseRecord record() => registryRepository.records.single;
+      DatabaseSecurityProfile profile() => securityRepository.profiles['db-1']!;
+
+      Future<bool> opens(String at, String password, [String? keyFile]) async {
+        try {
+          await VaultKdbxService().loadVault(
+            databasePath: at,
+            password: password,
+            keyFilePath: keyFile,
+          );
+          return true;
+        } catch (_) {
+          return false;
+        }
+      }
+
+      // Biometric unlock was already on before the two changes.
+      void enrolled() =>
+          securityRepository.profiles['db-1'] = const DatabaseSecurityProfile(
+            databaseId: 'db-1',
+            biometricProtectionEnabled: true,
+          );
+
+      // [change] waits for the file while an auto-lock change is saved.
+      Future<void> saveWhileWaiting(
+        DatabaseSettingsUpdateRequest change, {
+        String? keyFile,
+      }) async {
+        enrolled();
+        final release = Completer<void>();
+        final held = mutex.withDatabaseLock([path], () => release.future);
+        final waiting = late_.updateDatabaseSettings(change);
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        await late_.updateDatabaseSettings(
+          request(timeout: 300, biometric: true),
+        );
+        release.complete();
+        await held;
+        await waiting;
+      }
+
+      test('a rename waiting for the file keeps the path it wrote', () async {
+        await saveWhileWaiting(
+          request(fileName: 'renamed.kdbx', biometric: true),
+        );
+
+        expect(record().canonicalPath, endsWith('renamed.kdbx'));
+        expect(record().displayName, 'renamed.kdbx');
+        expect(File(record().canonicalPath).existsSync(), isTrue);
+        expect(profile().inactivityLockTimeoutSeconds, 300);
+      });
+
+      test(
+        'a password change waiting for the file keeps its password',
+        () async {
+          await saveWhileWaiting(
+            request(password: 'new', current: 'old', biometric: true),
+          );
+
+          expect(await opens(path, 'new'), isTrue);
+          expect(secureDataSource.passwords['db-1'], 'new');
+          expect(sessionSecretHolder.read(), 'new');
+          expect(profile().inactivityLockTimeoutSeconds, 300);
+        },
+      );
+
+      test(
+        'a key file change waiting for the file keeps its key file',
+        () async {
+          final keyFile = '${File(path).parent.path}/a.key';
+          await File(keyFile).writeAsBytes(List.filled(32, 7));
+
+          await saveWhileWaiting(request(keyFile: keyFile, biometric: true));
+
+          expect(await opens(path, 'old', keyFile), isTrue);
+          expect(profile().keyFilePath, keyFile);
+          expect(profile().inactivityLockTimeoutSeconds, 300);
+        },
+      );
+
+      // [change] hangs in the keystore, [meanwhile] runs, then its profile
+      // write fails.
+      Future<void> failAfter(
+        DatabaseSettingsUpdateRequest change,
+        Future<void> Function() meanwhile, {
+        Matcher error = throwsException,
+      }) async {
+        enrolled();
+        final hung = Completer<void>();
+        final release = Completer<void>();
+        secureDataSource.onNextSave = () async {
+          hung.complete();
+          await release.future;
+        };
+        final result = expectLater(late_.updateDatabaseSettings(change), error);
+        await hung.future;
+        await meanwhile();
+        securityRepository.failNextSave = true;
+        release.complete();
+        await result;
+      }
+
+      Future<void> saveTimeout() async {
+        secureDataSource.onNextSave = null;
+        await late_.updateDatabaseSettings(
+          request(timeout: 300, biometric: true),
+        );
+      }
+
+      test(
+        'a superseded password change that fails puts the password back',
+        () async {
+          await failAfter(
+            request(password: 'new', current: 'old', biometric: true),
+            saveTimeout,
+          );
+
+          expect(await opens(path, 'old'), isTrue);
+          expect(secureDataSource.passwords['db-1'], 'old');
+          expect(sessionSecretHolder.read(), 'old');
+          expect(profile().inactivityLockTimeoutSeconds, 300);
+        },
+      );
+
+      test('a missing file is put back', () async {
+        await failAfter(
+          request(password: 'new', current: 'old', biometric: true),
+          () => File(path).delete(),
+        );
+
+        expect(await opens(path, 'old'), isTrue);
+        expect(secureDataSource.passwords['db-1'], 'old');
+      });
+
+      test(
+        'a file swapped for one with the old key keeps the old key',
+        () async {
+          final other = KdbxFormat().create(
+            Credentials(ProtectedValue.fromString('old')),
+            'other',
+          );
+          final bytes = await other.save();
+
+          await failAfter(
+            request(password: 'new', current: 'old', biometric: true),
+            () => File(path).writeAsBytes(bytes, flush: true),
+          );
+
+          expect(await File(path).readAsBytes(), bytes);
+          expect(secureDataSource.passwords['db-1'], 'old');
+          expect(sessionSecretHolder.read(), 'old');
+        },
+      );
+
+      test('a kept password is reported as such', () async {
+        await failAfter(
+          request(password: 'new', current: 'old', biometric: true),
+          () async {
+            final root = (await real.loadVault(
+              databasePath: path,
+              password: 'new',
+            )).rootGroupId;
+            await real.createGroup(
+              databasePath: path,
+              password: 'new',
+              parentGroupId: root,
+              name: 'Later',
+            );
+          },
+          error: throwsA(isA<CredentialKeptException>()),
+        );
+
+        expect(secureDataSource.passwords['db-1'], 'new');
+      });
 
       test('a file nobody touched is rolled back', () async {
         await failLate(() async {});
@@ -1392,6 +1575,7 @@ class _FakeSecureDataSource implements SecureDataSource {
   final Map<String, String> passwords = {};
   bool failNextSave = false;
   Future<void> Function()? onNextClear;
+  Future<void> Function()? onNextSave;
 
   @override
   Future<void> clearMasterPassword(String databaseId) async {
@@ -1407,6 +1591,9 @@ class _FakeSecureDataSource implements SecureDataSource {
 
   @override
   Future<void> saveMasterPassword(String databaseId, String password) async {
+    final hook = onNextSave;
+    onNextSave = null;
+    await hook?.call();
     if (failNextSave) {
       failNextSave = false;
       throw Exception('Secure storage write failed.');

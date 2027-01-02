@@ -1358,8 +1358,8 @@ class VaultKdbxService implements PasskeyAdoptionVaultPort {
     });
   }
 
-  /// Restores the pre-change file. False, with nothing touched, when the file
-  /// is no longer the one the re-key wrote: something newer was saved over it.
+  /// Restores the pre-change file. False, with nothing touched, when a file is
+  /// there that is not the one the re-key wrote: something was saved over it.
   Future<bool> rollbackCredentialChange(KdbxCredentialChange change) {
     return _mutex.withDatabaseLock([change.databasePath], () async {
       final backupFile = File(change.backupPath);
@@ -1368,7 +1368,7 @@ class VaultKdbxService implements PasskeyAdoptionVaultPort {
       }
 
       final databaseFile = File(change.databasePath);
-      if (!await databaseFile.exists() ||
+      if (await databaseFile.exists() &&
           sha256.convert(await databaseFile.readAsBytes()).toString() !=
               change.writtenHash) {
         return false;

@@ -149,6 +149,13 @@ class _ChangeMasterPasswordScreenState
         ),
       );
       if (mounted) Navigator.of(context).pop(true);
+    } on CredentialKeptException catch (e) {
+      // The new password is the one in force: leave as after a success.
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(e.message)));
+        Navigator.of(context).pop(true);
+      }
     } catch (e) {
       if (mounted) {
         setState(() {
