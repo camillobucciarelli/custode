@@ -8,13 +8,17 @@ import 'package:password_manager/features/password_manager/data/services/browser
 import 'package:password_manager/features/password_manager/data/services/desktop_browser_autofill_cache.dart';
 import 'package:password_manager/features/password_manager/data/services/desktop_browser_autofill_reveal_bridge_service.dart';
 import 'package:password_manager/features/password_manager/data/services/desktop_browser_pending_generation_service.dart';
+import 'package:password_manager/features/password_manager/data/services/passkey_parser.dart';
 import 'package:password_manager/features/password_manager/domain/models/vault_custom_field.dart';
 import 'package:password_manager/features/password_manager/domain/models/vault_entry.dart';
 import 'package:password_manager/features/password_manager/domain/repositories/password_generator_settings_repository.dart';
 import 'package:password_manager/features/password_manager/domain/models/vault_passkey.dart';
 import 'package:password_manager/features/password_manager/domain/services/password_generator_service.dart';
 
+import '../../../../../tool/native_host_protocol.dart'
+    show handleNativeHostRequest, nativeProtocolVersion;
 import '../../../../fixtures/passkeys/vectors.dart';
+import 'passkey_parser_test.dart' show p384PrivateKeyPem;
 
 void main() {
   group('DesktopBrowserAutofillRevealBridgeService', () {
@@ -1295,6 +1299,8 @@ void main() {
   // ===========================================================================
 
   group('passkey-assert endpoint (023 T502)', () {
+    final stores = <DesktopBrowserAutofillCacheStore>[];
+
     Future<
       ({
         DesktopBrowserAutofillBridgeDescriptor descriptor,
@@ -1313,6 +1319,7 @@ void main() {
     }) async {
       final directory = await Directory.systemTemp.createTemp('kv-passkey-');
       final store = DesktopBrowserAutofillCacheStore(directory: directory);
+      stores.add(store);
       final prompts = <PasskeyAssertionPrompt>[];
       final service = DesktopBrowserAutofillRevealBridgeService(
         store: store,
@@ -1597,6 +1604,58 @@ void main() {
         expect((response.json['data']! as Map)['reason'], 'no_credential');
       },
     );
+
+    // T801: from the stored key to what the extension receives, through the
+    // real parser, app bridge and native host. The extension's half is
+    // passkey_fallthrough.test.js.
+    test('a key of an unknown algorithm is left to the browser', () async {
+      final unknown = const PasskeyParser().parse(const [
+        VaultCustomField(
+          key: PasskeyParser.relyingPartyKey,
+          value: 'example.com',
+        ),
+        VaultCustomField(key: PasskeyParser.credentialIdKey, value: 'BgcI'),
+        VaultCustomField(
+          key: PasskeyParser.privateKeyPemKey,
+          value: p384PrivateKeyPem,
+        ),
+      ]).single;
+      expect(unknown.algorithm, VaultPasskeyAlgorithm.unknown);
+
+      for (final (others, answer) in [
+        (<VaultPasskey>[], 'passkey_unavailable'),
+        ([_passkey()], 'no_credential'),
+      ]) {
+        final (:descriptor, :prompts) = await startWithPasskey(
+          entries: [
+            _entry(
+              id: 'entry-1',
+              username: 'alice',
+              password: '',
+              url: 'https://example.com/login',
+              passkeys: [unknown, ...others],
+            ),
+          ],
+        );
+        final response = await handleNativeHostRequest({
+          'version': nativeProtocolVersion,
+          'id': 'pk-1',
+          'type': 'passkeyAssert',
+          'payload': {
+            ...body(descriptor, allowCredentials: ['BgcI']),
+          },
+        }, store: stores.last);
+
+        if (others.isEmpty) {
+          expect(response['ok'], isFalse);
+          expect((response['error']! as Map)['code'], answer);
+        } else {
+          expect(response['ok'], isTrue);
+          expect(response['data'], {'reason': answer});
+        }
+        expect(prompts, isEmpty, reason: 'nothing to ask the user');
+      }
+    });
 
     test('EdDSA is signed here like any other algorithm', () async {
       final (:descriptor, prompts: _) = await startWithPasskey(
