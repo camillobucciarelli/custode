@@ -32,6 +32,7 @@ class DatabaseUnlockBloc
     on<LocateMissingDatabaseFile>(_onLocateMissingDatabase);
     on<RedownloadMissingDatabase>(_onRedownloadMissingDatabase);
     on<RemoveMissingDatabase>(_onRemoveMissingDatabase);
+    on<DatabaseFileRenamed>(_onDatabaseFileRenamed);
   }
 
   final BiometricDataSource biometricDataSource;
@@ -48,6 +49,22 @@ class DatabaseUnlockBloc
     return isAutofillCapturePending()
         ? 'Authenticate to save the password you just submitted'
         : 'Authenticate to unlock your password database';
+  }
+
+  /// Applied to every later state too: a handler that was already waiting
+  /// holds a copy with the old path.
+  String? _renamedTo;
+
+  Future<void> _onDatabaseFileRenamed(
+    DatabaseFileRenamed event,
+    Emitter<DatabaseUnlockState> emit,
+  ) async {
+    _renamedTo = event.path;
+    _safeEmit(emit, state);
+    // Initialised after the file had already moved.
+    if (state.failure is DatabaseFileMissingFailure) {
+      await _onInitializeDatabaseUnlock(const InitializeDatabaseUnlock(), emit);
+    }
   }
 
   Future<void> _onInitializeDatabaseUnlock(
@@ -348,6 +365,7 @@ class DatabaseUnlockBloc
       final result = await recover(databaseId);
       if (result.status == DatabaseSessionStatus.success &&
           result.path != null) {
+        _renamedTo = null;
         _safeEmit(emit, state.copyWith(databasePath: result.path));
         await _onInitializeDatabaseUnlock(
           const InitializeDatabaseUnlock(),
@@ -526,6 +544,14 @@ class DatabaseUnlockBloc
     if (isClosed || emit.isDone) {
       return;
     }
-    emit(nextState);
+    final renamed = _renamedTo;
+    emit(
+      renamed == null
+          ? nextState
+          : nextState.copyWith(
+              databasePath: renamed,
+              displayName: p.basename(renamed),
+            ),
+    );
   }
 }

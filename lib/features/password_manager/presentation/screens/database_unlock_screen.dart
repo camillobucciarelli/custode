@@ -61,13 +61,19 @@ class DatabaseUnlockScreen extends StatelessWidget {
       create: (_) =>
           di.sl<DatabaseUnlockBloc>(param1: databasePath)
             ..add(const InitializeDatabaseUnlock()),
-      child: _DatabaseUnlockView(vaultBuilder: debugVaultBuilder),
+      child: _DatabaseUnlockView(
+        databasePath: databasePath,
+        vaultBuilder: debugVaultBuilder,
+      ),
     );
   }
 }
 
 class _DatabaseUnlockView extends StatefulWidget {
-  const _DatabaseUnlockView({this.vaultBuilder});
+  const _DatabaseUnlockView({required this.databasePath, this.vaultBuilder});
+
+  /// Changes only when a late rename lands: the bloc is told, not rebuilt.
+  final String databasePath;
 
   final Widget Function(String databasePath)? vaultBuilder;
 
@@ -112,6 +118,16 @@ class _DatabaseUnlockViewState extends State<_DatabaseUnlockView> {
     unawaited(_loadWaitingLinks());
     if (di.sl.isRegistered<OtpAuthDeepLinkCoordinator>()) {
       _waitingCodes = di.sl<OtpAuthDeepLinkCoordinator>().waiting;
+    }
+  }
+
+  @override
+  void didUpdateWidget(_DatabaseUnlockView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.databasePath != widget.databasePath) {
+      context.read<DatabaseUnlockBloc>().add(
+        DatabaseFileRenamed(widget.databasePath),
+      );
     }
   }
 

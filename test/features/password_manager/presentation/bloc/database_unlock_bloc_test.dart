@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:password_manager/features/password_manager/data/datasources/biometric_data_source.dart';
 import 'package:password_manager/features/password_manager/domain/entities/database_record.dart';
@@ -183,6 +185,22 @@ void main() {
           biometricProtectionEnabled: true,
         );
       }
+
+      test('a rename during the biometric prompt keeps the new path', () async {
+        seedBiometricRequiredWithBrokenSensor();
+        final prompt = biometric.prompt = Completer<bool>();
+        final states = <DatabaseUnlockState>[];
+        final sub = bloc.stream.listen(states.add);
+
+        bloc.add(const InitializeDatabaseUnlock());
+        await _untilLast(states, (s) => s.phase == UnlockPhase.biometricGate);
+        bloc.add(const DatabaseFileRenamed('/tmp/renamed.kdbx'));
+        prompt.complete(false);
+        await _untilLast(states, (s) => s.biometricPrompted);
+
+        expect(states.last.databasePath, '/tmp/renamed.kdbx');
+        await sub.cancel();
+      });
 
       test(
         'biometric fail -> fallback requested -> manual unlock succeeds',
@@ -892,11 +910,12 @@ class _FakeBiometricDataSource implements BiometricDataSource {
   bool available = false;
   bool authenticateResult = true;
   final List<String> reasons = [];
+  Completer<bool>? prompt;
 
   @override
   Future<bool> authenticate({required String reason}) async {
     reasons.add(reason);
-    return authenticateResult;
+    return prompt?.future ?? authenticateResult;
   }
 
   @override

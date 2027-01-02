@@ -116,9 +116,9 @@ class VaultSessionCoordinator {
   final SessionSecretHolder sessionSecretHolder;
   final AppleAutofillV2CoordinatorContract appleAutofillV2Coordinator;
 
-  /// spec-008 T506: invalidated before credentials are cleared on lock or
-  /// database switch, so the data side can abort a pre-boundary merge or
-  /// finish its durable bookkeeping while it can still open the file.
+  /// spec-008 T506: invalidated on lock or database switch, so the data side
+  /// aborts a pre-boundary merge or finishes its durable bookkeeping. The
+  /// session secret is already cleared by then.
   final SyncMergeCoordinator? syncMergeCoordinator;
 
   /// spec 014 FR-8: the per-database security profile is the only source of
@@ -159,21 +159,23 @@ class VaultSessionCoordinator {
   Future<void> changeDatabase({required String currentDatabasePath}) async {
     // First: nothing that can hang may keep it.
     sessionSecretHolder.clear();
-    await _invalidateSyncMerge(currentDatabasePath);
-    await onDatabaseClosed?.call();
-    var autofillCleared = true;
+    // Deselected before anything that can hang: ending late, it would
+    // deselect the database opened since.
     var deselected = true;
-    try {
-      await appleAutofillV2Coordinator.clearCredentials();
-    } catch (_) {
-      // Already logged by the coordinator.
-      autofillCleared = false;
-    }
     try {
       await databaseRegistryRepository.setActive(null);
     } catch (e, st) {
       logWarning('Unable to deselect the closed database.', e, st);
       deselected = false;
+    }
+    await _invalidateSyncMerge(currentDatabasePath);
+    await onDatabaseClosed?.call();
+    var autofillCleared = true;
+    try {
+      await appleAutofillV2Coordinator.clearCredentials();
+    } catch (_) {
+      // Already logged by the coordinator.
+      autofillCleared = false;
     }
     await _waitForSettingsChanges();
     if (!autofillCleared || !deselected) {

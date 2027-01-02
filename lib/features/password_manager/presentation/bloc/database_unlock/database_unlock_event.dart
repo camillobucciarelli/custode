@@ -70,3 +70,15 @@ class RedownloadMissingDatabase extends DatabaseUnlockEvent {
 class RemoveMissingDatabase extends DatabaseUnlockEvent {
   const RemoveMissingDatabase();
 }
+
+/// A rename that ended after this screen was already up.
+class DatabaseFileRenamed extends DatabaseUnlockEvent {
+  const DatabaseFileRenamed(this.path);
+
+  final String path;
+
+  @override
+  List<Object?> get props => [
+    RedactedValue<String>(path, redaction: '<redacted path>'),
+  ];
+}

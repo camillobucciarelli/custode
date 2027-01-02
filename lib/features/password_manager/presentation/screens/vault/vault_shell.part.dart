@@ -562,10 +562,8 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
           : FutureBuilder<String?>(
               future: rename,
               initialData: path,
-              builder: (_, renamed) => DatabaseUnlockScreen(
-                key: ValueKey(renamed.data ?? path),
-                databasePath: renamed.data ?? path,
-              ),
+              builder: (_, renamed) =>
+                  DatabaseUnlockScreen(databasePath: renamed.data ?? path),
             ),
     );
     if (failed) {

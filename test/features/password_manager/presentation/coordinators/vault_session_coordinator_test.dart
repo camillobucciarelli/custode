@@ -375,6 +375,22 @@ void main() {
           );
         }
       });
+
+      test(
+        'a close that ends late does not deselect the next database',
+        () async {
+          final gate = Completer<void>();
+          appleAutofillV2Coordinator.clearGate = gate;
+          await registryRepository.setActive('db-1');
+          final closing = late_.changeDatabase(currentDatabasePath: path);
+          await pumpEventQueue();
+          await registryRepository.setActive('db-2');
+          gate.complete();
+          await closing;
+
+          expect(await registryRepository.getActive(), 'db-2');
+        },
+      );
     });
 
     group('a session that ends during a settings change', () {
@@ -1446,12 +1462,14 @@ class _FakeVaultKdbxService extends VaultKdbxService {
 
 class _FakeAppleAutofillV2Coordinator
     implements AppleAutofillV2CoordinatorContract {
+  Completer<void>? clearGate;
   int clearCallCount = 0;
   int publishCallCount = 0;
   Object? clearError;
 
   @override
   Future<void> clearCredentials({String? databasePath}) async {
+    await clearGate?.future;
     clearCallCount += 1;
     final error = clearError;
     if (error != null) throw error;

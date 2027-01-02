@@ -78,6 +78,20 @@ void main() {
     expect(other.published, isFalse);
   });
 
+  test('a hanging clear does not delay the others', () async {
+    final slow = _SlowPublisher()..clearGate = Completer<void>();
+    final other = _SlowPublisher()..published = true;
+
+    final clear = CompositeAutofillV2Coordinator([slow, other])
+        .clearCredentials();
+
+    await pumpEventQueue();
+
+    expect(other.published, isFalse);
+    slow.clearGate!.complete();
+    await clear;
+  });
+
   test('a failed re-clear does not escape an overtaken publish', () async {
     final slow = _SlowPublisher()..clearFails = true;
     final other = _SlowPublisher()..published = true;
@@ -370,6 +384,7 @@ class _SlowPublisher implements AppleAutofillV2CoordinatorContract {
   bool published = false;
   bool clearFails = false;
   int clears = 0;
+  Completer<void>? clearGate;
 
   @override
   Future<void> publishVault({
@@ -383,6 +398,7 @@ class _SlowPublisher implements AppleAutofillV2CoordinatorContract {
   @override
   Future<void> clearCredentials({String? databasePath}) async {
     clears++;
+    await clearGate?.future;
     if (clearFails) throw const AutofillClearException();
     published = false;
   }
