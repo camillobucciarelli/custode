@@ -1,15 +1,16 @@
 import 'dart:typed_data';
 
 import 'package:equatable/equatable.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:password_manager/core/utils/redacted_value.dart';
 
-import '../../../data/services/vault_kdbx_service.dart' show RebasedEntryFields;
 import '../../../domain/models/vault_attachment.dart';
 import '../../../domain/models/vault_custom_field.dart';
 import '../../../domain/models/vault_entry.dart';
 import '../../../domain/models/sync_conflict.dart';
 import '../../../domain/models/sync_merge_models.dart';
 import '../../../domain/services/sync_merge_policy.dart' show MergeShortcut;
+import '../../../domain/services/url_field_keys.dart';
 import '../../coordinators/pending_passkey_adoption_coordinator.dart'
     show PasskeyClashDecision;
 import '../../../domain/models/remote_file.dart';
@@ -256,13 +257,15 @@ class UpdateVaultEntry extends VaultEvent {
       username: pick('username', username, now.username, base?.username),
       url: pick('website', url, now.url, base?.url),
       notes: pick('notes', notes, now.notes, base?.notes),
-      customFields: _rebasedCustomFields(now, pick),
+      customFields: _rebasedCustomFields(now, pick, dropped),
       removedAttachmentKeys: removable,
     );
     return (fields: fields, dropped: dropped.toList());
   }
 
-  /// One by one, in the order the record has now: the editor may reorder them.
+  /// The fields one by one, since the editor may reorder them. The websites as
+  /// one list, since it renumbers their keys: only the values say which is
+  /// which.
   List<VaultCustomField> _rebasedCustomFields(
     VaultEntry now,
     VaultCustomField? Function(
@@ -272,15 +275,17 @@ class UpdateVaultEntry extends VaultEvent {
       VaultCustomField? before,
     )
     pick,
+    Set<String> dropped,
   ) {
     // KDBX keys ignore case.
     Map<String, VaultCustomField> byKey(List<VaultCustomField> fields) => {
-      for (final field in fields) field.key.trim().toLowerCase(): field,
+      for (final field in fields)
+        if (!_isWebsite(field)) field.key.trim().toLowerCase(): field,
     };
     final mine = byKey(customFields);
     final current = byKey(now.customFields);
     final before = base == null ? null : byKey(base!.customFields);
-    return [
+    final merged = [
       for (final key in {...current.keys, ...mine.keys})
         if (before == null && current[key] == null)
           // Nothing of the record is lost by adding it.
@@ -288,6 +293,47 @@ class UpdateVaultEntry extends VaultEvent {
         else
           ?pick('custom fields', mine[key], current[key], before?[key]),
     ];
+
+    final websites = _rebasedWebsites(now, dropped);
+    final taken = {
+      for (final field in [...merged, ...websites])
+        field.key.trim().toLowerCase(),
+    };
+    final others = {for (final field in merged) field.key.trim().toLowerCase()};
+    var number = 0;
+    for (final website in websites) {
+      var key = website.key;
+      // Its name went to another field in the meantime, such as a secret one.
+      if (others.contains(key.trim().toLowerCase())) {
+        do {
+          key = '$kp2aUrlKeyPrefix${++number}';
+        } while (!taken.add(key.toLowerCase()));
+      }
+      merged.add(VaultCustomField(key: key, value: website.value));
+    }
+    return merged;
+  }
+
+  /// As in the editor: a protected one is a custom field like any other.
+  static bool _isWebsite(VaultCustomField field) =>
+      isUrlFieldKey(field.key) && !field.isProtected;
+
+  List<VaultCustomField> _rebasedWebsites(VaultEntry now, Set<String> dropped) {
+    bool same(List<VaultCustomField> a, List<VaultCustomField> b) {
+      List<String> values(List<VaultCustomField> fields) => [
+        for (final field in fields)
+          if (field.value.trim() case final value when value.isNotEmpty) value,
+      ]..sort();
+      return listEquals(values(a), values(b));
+    }
+
+    final mine = customFields.where(_isWebsite).toList();
+    final current = now.customFields.where(_isWebsite).toList();
+    final before = base?.customFields.where(_isWebsite).toList() ?? const [];
+    if (same(mine, before) || same(mine, current)) return current;
+    if (same(current, before)) return mine;
+    dropped.add('websites');
+    return current;
   }
 
   @override

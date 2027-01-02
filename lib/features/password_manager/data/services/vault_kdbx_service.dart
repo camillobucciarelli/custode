@@ -52,17 +52,6 @@ class _NotAgreed implements Exception {
   const _NotAgreed();
 }
 
-/// What [VaultKdbxService.updateEntry] writes for an edit moved onto the entry
-/// as it is now.
-typedef RebasedEntryFields = ({
-  String title,
-  String username,
-  String url,
-  String notes,
-  List<VaultCustomField> customFields,
-  List<String> removedAttachmentKeys,
-});
-
 /// The fields [VaultKdbxService.patchEntry] sets; a null one is left alone.
 typedef VaultEntryPatch = ({
   String? password,
