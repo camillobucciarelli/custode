@@ -9,6 +9,7 @@ import '../../../../core/widgets/kv_icon.dart';
 import '../../../../core/widgets/kv_pill_button.dart';
 import '../../../../injection_container.dart' as di;
 import '../../domain/utils/password_strength.dart';
+import '../../domain/usecases/store_master_password.dart';
 import '../coordinators/vault_session_coordinator.dart';
 import '../widgets/entry/strength_strip.dart';
 import '../../domain/models/database_sync_mapping.dart';
@@ -136,19 +137,32 @@ class _ChangeMasterPasswordScreenState
       _error = null;
     });
     try {
-      await di.sl<VaultSessionCoordinator>().updateDatabaseSettings(
-        DatabaseSettingsUpdateRequest(
-          currentDatabasePath: widget.databasePath,
-          fileName: widget.databaseName,
-          keyFilePath: _keyFilePath,
-          biometricProtectionEnabled: _biometricEnabled,
-          changePassword: true,
-          inactivityLockTimeoutSeconds: _inactivityTimeoutSeconds,
-          currentPassword: _currentCtrl.text,
-          newPassword: _newCtrl.text,
-        ),
-      );
-      if (mounted) Navigator.of(context).pop(true);
+      final result = await di
+          .sl<VaultSessionCoordinator>()
+          .updateDatabaseSettings(
+            DatabaseSettingsUpdateRequest(
+              currentDatabasePath: widget.databasePath,
+              fileName: widget.databaseName,
+              keyFilePath: _keyFilePath,
+              biometricProtectionEnabled: _biometricEnabled,
+              changePassword: true,
+              inactivityLockTimeoutSeconds: _inactivityTimeoutSeconds,
+              currentPassword: _currentCtrl.text,
+              newPassword: _newCtrl.text,
+            ),
+          );
+      if (mounted) {
+        if (result.passwordMayRemain) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(const StoredPasswordMayRemainException().message),
+            ),
+          );
+        }
+        Navigator.of(context).pop(true);
+      }
+    } on StoredPasswordMayRemainException catch (e) {
+      if (mounted) setState(() => _error = e.message);
     } on CredentialKeptException catch (e) {
       // The new password is the one in force: leave as after a success.
       if (mounted) {

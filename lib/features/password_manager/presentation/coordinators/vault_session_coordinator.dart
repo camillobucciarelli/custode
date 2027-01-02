@@ -9,6 +9,7 @@ import '../../data/datasources/local_data_source.dart';
 import '../../data/datasources/secure_data_source.dart';
 import '../../data/services/database_rename_transaction.dart';
 import '../../data/services/vault_kdbx_service.dart';
+import '../../domain/usecases/store_master_password.dart';
 import '../../domain/entities/database_record.dart';
 import '../../domain/entities/database_security_profile.dart';
 import '../../domain/repositories/database_file_repository.dart';
@@ -48,7 +49,11 @@ class DatabaseSettingsUpdateResult {
   const DatabaseSettingsUpdateResult({
     required this.databasePath,
     required this.passwordChanged,
+    this.passwordMayRemain = false,
   });
+
+  /// The change stands, but a stored password that should be gone may not be.
+  final bool passwordMayRemain;
 
   final String databasePath;
   final bool passwordChanged;
@@ -71,11 +76,14 @@ class DatabaseCloseException implements Exception {
 /// A password or key file change failed after the file took it and could not be
 /// rolled back: the new credential is the one that opens the vault.
 class CredentialKeptException implements Exception {
-  const CredentialKeptException();
+  const CredentialKeptException({this.passwordMayRemain = false});
+
+  final bool passwordMayRemain;
 
   String get message =>
       'The new password or key file is in place: the change could not be '
-      'rolled back. Some settings may not be saved.';
+      'rolled back. Some settings may not be saved.'
+      '${passwordMayRemain ? ' ${const StoredPasswordMayRemainException().message}' : ''}';
 
   @override
   String toString() => message;
@@ -435,8 +443,9 @@ class VaultSessionCoordinator {
       // spec-011 FR-3/FR-5: the keystore mirrors the biometric flag; the
       // password lives under the database's own key.
       Future<void> keystore() async {
+        Future<void> clear() => secureDataSource.clearMasterPassword(id);
         if (!biometric(await stored())) {
-          await secureDataSource.clearMasterPassword(id);
+          await clearStoredMasterPassword(clear);
           return;
         }
         String? password;
@@ -451,17 +460,16 @@ class VaultSessionCoordinator {
           password = rekey != null && newKey ? newPassword : storedPassword;
         }
         if (password != null) {
-          await secureDataSource.saveMasterPassword(id, password);
-          // The save may have waited on a prompt: biometrics turned off or
-          // the database removed meanwhile leave nothing stored.
-          if ((await databaseSecurityRepository.getProfile(id))
-                      ?.biometricProtectionEnabled !=
-                  true ||
-              await listed() == null) {
-            await secureDataSource.clearMasterPassword(id);
-          }
+          final secret = password;
+          await storeMasterPasswordIfAllowed(
+            databaseId: id,
+            registry: databaseRegistryRepository,
+            security: databaseSecurityRepository,
+            save: () => secureDataSource.saveMasterPassword(id, secret),
+            clear: clear,
+          );
         } else if (!done && !ended()) {
-          await secureDataSource.clearMasterPassword(id);
+          await clearStoredMasterPassword(clear);
         }
       }
 
@@ -565,13 +573,19 @@ class VaultSessionCoordinator {
       if (request.changePassword && !ended()) {
         sessionSecretHolder.set(newPassword!);
       }
+      var passwordMayRemain = false;
       await _withMetadata(id, () async {
         for (final write in writes(
           path: effectivePath,
           newKey: true,
           done: true,
         )) {
-          await write();
+          try {
+            await write();
+          } on StoredPasswordMayRemainException {
+            // The change itself is saved: not a reason to roll it back.
+            passwordMayRemain = true;
+          }
         }
       });
       if (!ended()) sessionSecretHolder.keyFileOverride = null;
@@ -586,6 +600,7 @@ class VaultSessionCoordinator {
       return DatabaseSettingsUpdateResult(
         databasePath: effectivePath,
         passwordChanged: request.changePassword,
+        passwordMayRemain: passwordMayRemain,
       );
     } catch (_) {
       // Renamed again since: the file is no longer this change's to move.
@@ -649,17 +664,21 @@ class VaultSessionCoordinator {
         }
       }
       final at = await File(currentPath).exists() ? currentPath : effectivePath;
+      var passwordMayRemain = false;
       await _withMetadata(id, () async {
         for (final write in writes(path: at, newKey: newKey, done: newKey)) {
           try {
             await write();
+          } on StoredPasswordMayRemainException {
+            passwordMayRemain = true;
           } catch (_) {}
         }
       });
       if (newKey) {
         if (!ended()) sessionSecretHolder.keyFileOverride = null;
-        throw const CredentialKeptException();
+        throw CredentialKeptException(passwordMayRemain: passwordMayRemain);
       }
+      if (passwordMayRemain) throw const StoredPasswordMayRemainException();
       rethrow;
     }
   }

@@ -24,6 +24,7 @@ import '../../../../../injection_container.dart' as di;
 import '../bloc/database_unlock/database_unlock_bloc.dart';
 import '../bloc/database_unlock/database_unlock_event.dart';
 import '../bloc/database_unlock/database_unlock_state.dart';
+import '../../domain/usecases/store_master_password.dart';
 import '../../domain/errors/database_access_failure.dart';
 import '../../domain/models/vault_encryption.dart';
 import '../coordinators/android_autofill_save_coordinator.dart';
@@ -224,6 +225,8 @@ class _DatabaseUnlockViewState extends State<_DatabaseUnlockView> {
           notices.add(biometricsNotEnabledNotice);
         }
       }
+    } on StoredPasswordMayRemainException catch (e) {
+      notices.add(e.message);
     } catch (e, st) {
       logWarning('Biometric offer failed after unlock.', e, st);
     }

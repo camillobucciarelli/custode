@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kdbx/kdbx.dart';
+import 'package:password_manager/features/password_manager/domain/usecases/store_master_password.dart';
 import 'package:password_manager/features/password_manager/presentation/coordinators/database_session_coordinator.dart';
 import 'package:password_manager/features/password_manager/domain/usecases/resolve_database_duplicate_usecase.dart';
 import 'package:password_manager/features/password_manager/domain/usecases/link_database_to_remote_usecase.dart';
@@ -591,15 +592,133 @@ void main() {
         expect(secureDataSource.passwords, isEmpty);
       });
 
+      // The database is removed while the settings change writes its profile.
+      test(
+        'a database removed before the save gets no password stored',
+        () async {
+          enrolled();
+          securityRepository.onNextSave = remove;
+
+          await late_.updateDatabaseSettings(
+            request(password: 'new', current: 'old', biometric: true),
+          );
+
+          expect(secureDataSource.saves, 0);
+          expect(secureDataSource.passwords, isEmpty);
+        },
+      );
+
+      test('a check that fails after a settings change stored the password '
+          'leaves nothing stored', () async {
+        enrolled();
+        secureDataSource.onNextSave = () async =>
+            registryRepository.failNextList = true;
+
+        await late_.updateDatabaseSettings(
+          request(password: 'new', current: 'old', biometric: true),
+        );
+
+        expect(secureDataSource.passwords, isEmpty);
+        expect(await opens(path, 'new'), isTrue);
+      });
+
+      test('a check that fails after the session stored the password leaves '
+          'nothing stored', () async {
+        enrolled();
+        secureDataSource.onNextSave = () async =>
+            registryRepository.failNextList = true;
+
+        await session().updateBiometricProtection(
+          databasePath: path,
+          enabled: true,
+        );
+
+        expect(secureDataSource.passwords, isEmpty);
+      });
+
+      // Biometrics go off during the save and the keystore refuses to clear.
+      Future<void> offAndStuck() async {
+        secureDataSource.onNextSave = () async {
+          securityRepository.profiles['db-1'] = const DatabaseSecurityProfile(
+            databaseId: 'db-1',
+          );
+          secureDataSource.clearFails = true;
+        };
+      }
+
+      final mayRemain = throwsA(isA<StoredPasswordMayRemainException>());
+
+      test('a settings change reports a password it could not clear', () async {
+        enrolled();
+        await offAndStuck();
+
+        final result = await late_.updateDatabaseSettings(
+          request(password: 'new', current: 'old', biometric: true),
+        );
+
+        expect(result.passwordMayRemain, isTrue);
+        expect(await opens(path, 'new'), isTrue);
+      });
+
+      test('the session reports a password it could not clear', () async {
+        enrolled();
+        await offAndStuck();
+
+        await expectLater(
+          session().updateBiometricProtection(
+            databasePath: path,
+            enabled: true,
+          ),
+          mayRemain,
+        );
+      });
+
+      test('a rollback reports a password it could not clear', () async {
+        securityRepository.profiles['db-1'] = const DatabaseSecurityProfile(
+          databaseId: 'db-1',
+        );
+        securityRepository.failNextSave = true;
+        secureDataSource.clearFails = true;
+
+        await expectLater(
+          late_.updateDatabaseSettings(
+            request(password: 'new', current: 'old'),
+          ),
+          mayRemain,
+        );
+        expect(await opens(path, 'old'), isTrue);
+      });
+
+      test(
+        'unlock clears what a failed save left once biometrics are off',
+        () async {
+          enrolled();
+          secureDataSource.onNextSave = () async {
+            securityRepository.profiles['db-1'] = const DatabaseSecurityProfile(
+              databaseId: 'db-1',
+            );
+            secureDataSource.passwords['db-1'] = 'half written';
+            throw Exception('denied');
+          };
+
+          await session().unlockWithManualCredentials(
+            databasePath: path,
+            password: 'old',
+            keyFilePath: null,
+          );
+
+          expect(secureDataSource.passwords, isEmpty);
+        },
+      );
+
       test('a stored password that cannot be cleared is reported', () async {
         enrolled();
         secureDataSource.passwords['db-1'] = 'old';
-        secureDataSource.onNextClear = () async => throw Exception('denied');
+        secureDataSource.clearFails = true;
 
-        await expectLater(
-          late_.updateDatabaseSettings(request()),
-          throwsException,
-        );
+        final result = await late_.updateDatabaseSettings(request());
+
+        expect(result.passwordMayRemain, isTrue);
       });
 
       test('a missing file is put back', () async {
@@ -1632,6 +1751,7 @@ class _FakeRegistryRepository implements DatabaseRegistryRepository {
   List<DatabaseRecord> records = [];
   String? activeId;
   bool failSetActive = false;
+  bool failNextList = false;
 
   @override
   Future<DatabaseRecord?> findByHash(String fileHash) async => null;
@@ -1653,7 +1773,13 @@ class _FakeRegistryRepository implements DatabaseRegistryRepository {
   }
 
   @override
-  Future<List<DatabaseRecord>> list() async => records;
+  Future<List<DatabaseRecord>> list() async {
+    if (failNextList) {
+      failNextList = false;
+      throw Exception('registry read failed');
+    }
+    return records;
+  }
 
   @override
   Future<void> remove(String databaseId) async {
@@ -1727,11 +1853,14 @@ class _FakeSecureDataSource implements SecureDataSource {
   /// spec-011 FR-4: one entry per database id.
   final Map<String, String> passwords = {};
   bool failNextSave = false;
+  bool clearFails = false;
+  int saves = 0;
   Future<void> Function()? onNextClear;
   Future<void> Function()? onNextSave;
 
   @override
   Future<void> clearMasterPassword(String databaseId) async {
+    if (clearFails) throw Exception('denied');
     final hook = onNextClear;
     onNextClear = null;
     await hook?.call();
@@ -1744,6 +1873,7 @@ class _FakeSecureDataSource implements SecureDataSource {
 
   @override
   Future<void> saveMasterPassword(String databaseId, String password) async {
+    saves++;
     final hook = onNextSave;
     onNextSave = null;
     await hook?.call();

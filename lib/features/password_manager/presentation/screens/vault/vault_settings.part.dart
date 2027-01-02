@@ -221,6 +221,10 @@ class _VaultSettingsDestinationState extends State<_VaultSettingsDestination>
     }
   }
 
+  void _say(String message) =>
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(message)));
+
   Future<bool> _persist(String databasePath) async {
     // spec 014 FR-3: the registry name, never the at-rest file name — on
     // mobile the latter is an opaque identifier, and passing it here would
@@ -228,17 +232,25 @@ class _VaultSettingsDestinationState extends State<_VaultSettingsDestination>
     final currentName = context.read<VaultBloc>().state.databaseLabel;
     setState(() => _busy = true);
     try {
-      await di.sl<VaultSessionCoordinator>().updateDatabaseSettings(
-        DatabaseSettingsUpdateRequest(
-          currentDatabasePath: databasePath,
-          fileName: currentName,
-          keyFilePath: _keyFilePath,
-          biometricProtectionEnabled: _biometricEnabled,
-          changePassword: false,
-          inactivityLockTimeoutSeconds: _inactivityTimeoutSeconds,
-        ),
-      );
+      final result = await di
+          .sl<VaultSessionCoordinator>()
+          .updateDatabaseSettings(
+            DatabaseSettingsUpdateRequest(
+              currentDatabasePath: databasePath,
+              fileName: currentName,
+              keyFilePath: _keyFilePath,
+              biometricProtectionEnabled: _biometricEnabled,
+              changePassword: false,
+              inactivityLockTimeoutSeconds: _inactivityTimeoutSeconds,
+            ),
+          );
+      if (result.passwordMayRemain && mounted) {
+        _say(const StoredPasswordMayRemainException().message);
+      }
       return true;
+    } on StoredPasswordMayRemainException catch (e) {
+      if (mounted) _say(e.message);
+      return false;
     } on CredentialKeptException catch (e) {
       // The new key file is in force: reload as after a success.
       if (mounted) {
@@ -417,8 +429,21 @@ class _VaultSettingsDestinationState extends State<_VaultSettingsDestination>
                 inactivityLockTimeoutSeconds: _inactivityTimeoutSeconds,
               ),
             )
-            .then((result) => result.databasePath),
+            .then((result) {
+              if (result.passwordMayRemain) {
+                messenger.showSnackBar(
+                  SnackBar(
+                    content: Text(
+                      const StoredPasswordMayRemainException().message,
+                    ),
+                  ),
+                );
+              }
+              return result.databasePath;
+            }),
       );
+    } on StoredPasswordMayRemainException catch (e) {
+      messenger.showSnackBar(SnackBar(content: Text(e.message)));
     } catch (_) {
       messenger.showSnackBar(
         const SnackBar(content: Text('Unable to rename the database.')),
