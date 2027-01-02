@@ -6,6 +6,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kdbx/kdbx.dart';
+import 'package:path/path.dart' as p;
 import 'package:password_manager/features/password_manager/data/datasources/local_data_source.dart';
 import 'package:password_manager/features/password_manager/data/datasources/secure_data_source.dart';
 import 'package:password_manager/features/password_manager/data/services/database_path_mutex.dart';
@@ -482,7 +483,9 @@ void main() {
         '${republished ? ', also once the app has republished it' : ''}', () async {
       await publish();
       final id = capture();
-      final renamed = '${directory.path}/renamed.kdbx';
+      // Spelled as the rename spells it, as the app has it: on Windows a '/'
+      // here would name the same file with another string.
+      final renamed = p.join(p.dirname(path), 'renamed.kdbx');
       late Future<BrowserSaveResult> saved;
       security.onNextSave = during(() {
         saved = accept(id);
