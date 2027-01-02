@@ -1,10 +1,12 @@
 // A login saved from the browser against the session and settings changes
 // around it: re-keys, locks and closes, on real vault files.
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kdbx/kdbx.dart';
+import 'package:path/path.dart' as p;
 import 'package:password_manager/features/password_manager/data/datasources/local_data_source.dart';
 import 'package:password_manager/features/password_manager/data/datasources/secure_data_source.dart';
 import 'package:password_manager/features/password_manager/data/services/database_path_mutex.dart';
@@ -12,6 +14,7 @@ import 'package:password_manager/features/password_manager/data/services/databas
 import 'package:password_manager/features/password_manager/data/services/desktop_browser_autofill_cache.dart';
 import 'package:password_manager/features/password_manager/data/services/desktop_browser_autofill_reveal_bridge_service.dart';
 import 'package:password_manager/features/password_manager/data/services/desktop_browser_save_service.dart';
+import 'package:password_manager/features/password_manager/data/services/desktop_passkey_approval_service.dart';
 import 'package:password_manager/features/password_manager/data/services/vault_kdbx_service.dart';
 import 'package:password_manager/features/password_manager/domain/entities/database_record.dart';
 import 'package:password_manager/features/password_manager/domain/entities/database_security_profile.dart';
@@ -19,8 +22,10 @@ import 'package:password_manager/features/password_manager/domain/models/apple_a
 import 'package:password_manager/features/password_manager/domain/models/sync_merge_models.dart'
     show MergeDatabaseId;
 import 'package:password_manager/features/password_manager/domain/models/vault_entry.dart';
+import 'package:password_manager/features/password_manager/domain/models/vault_passkey.dart';
 import 'package:password_manager/features/password_manager/presentation/coordinators/apple_autofill_v2_coordinator.dart';
 import 'package:password_manager/features/password_manager/presentation/coordinators/desktop_browser_autofill_coordinator.dart';
+import 'package:password_manager/features/password_manager/presentation/coordinators/passkey_coordinator.dart';
 import 'package:password_manager/features/password_manager/presentation/coordinators/session_secret_holder.dart';
 import 'package:password_manager/features/password_manager/presentation/coordinators/sync_merge_coordinator.dart';
 import 'package:password_manager/features/password_manager/presentation/coordinators/vault_session_coordinator.dart';
@@ -35,8 +40,94 @@ const _origin = 'https://example.com';
 /// Runs a hook around the re-key of the file.
 class _Vault extends VaultKdbxService {
   _Vault({required super.mutex});
+  Future<void> Function()? beforeLoad;
+
+  /// Completes when the write of a passkey has ended, written or refused.
+  final passkeyWritten = Completer<void>();
+
+  /// Runs once, before the next passkey or login is written.
+  Future<void> Function()? beforeWrite;
+
+  Future<void> _writing() async {
+    final hook = beforeWrite;
+    beforeWrite = null;
+    await hook?.call();
+  }
+
+  @override
+  Future<String> createEntryWithPasskey({
+    required String databasePath,
+    required String password,
+    String? keyFilePath,
+    required String groupId,
+    required String title,
+    required String username,
+    required String url,
+    required VaultPasskey passkey,
+    bool Function()? isOpen,
+  }) async {
+    try {
+      await _writing();
+      return await super.createEntryWithPasskey(
+        databasePath: databasePath,
+        password: password,
+        keyFilePath: keyFilePath,
+        groupId: groupId,
+        title: title,
+        username: username,
+        url: url,
+        passkey: passkey,
+        isOpen: isOpen,
+      );
+    } finally {
+      passkeyWritten.complete();
+    }
+  }
+
+  @override
+  Future<bool> createEntryIf({
+    required String databasePath,
+    required String password,
+    String? keyFilePath,
+    required String title,
+    required String username,
+    required String entryPassword,
+    required String url,
+    required bool Function(List<VaultEntry> current) onlyIf,
+    bool Function()? isOpen,
+  }) async {
+    await _writing();
+    return super.createEntryIf(
+      databasePath: databasePath,
+      password: password,
+      keyFilePath: keyFilePath,
+      title: title,
+      username: username,
+      entryPassword: entryPassword,
+      url: url,
+      onlyIf: onlyIf,
+      isOpen: isOpen,
+    );
+  }
+
   Future<void> Function()? beforeRekey;
   Future<void> Function()? afterRekey;
+
+  @override
+  Future<List<VaultEntry>> loadAllEntries({
+    required String databasePath,
+    required String password,
+    String? keyFilePath,
+  }) async {
+    final hook = beforeLoad;
+    beforeLoad = null;
+    await hook?.call();
+    return super.loadAllEntries(
+      databasePath: databasePath,
+      password: password,
+      keyFilePath: keyFilePath,
+    );
+  }
 
   @override
   Future<KdbxCredentialChange> beginCredentialChange({
@@ -159,6 +250,7 @@ void main() {
   late CompositeAutofillV2Coordinator autofill;
   late VaultSessionCoordinator settings;
   late Duration wait;
+  late DesktopPasskeyApprovalService approvals;
 
   void build() {
     const mapper = DesktopBrowserAutofillMetadataMapper();
@@ -169,6 +261,13 @@ void main() {
       saveService: saves,
       vaultKdbxService: vault,
       sessionSecretHolder: session,
+      passkeyApprovals: approvals,
+      passkeyCoordinator: PasskeyCoordinator(
+        vaultKdbxService: vault,
+        sessionSecretHolder: session,
+        databaseFileRepository: FakeDatabaseFileRepository(),
+      ),
+      openDatabase: () => settings.getSelectedDatabase(),
       currentKeyFilePath: () => settings.getSelectedKeyFilePath(),
       settingsChange: () => settings.settingsChange,
       settingsWait: wait,
@@ -198,6 +297,8 @@ void main() {
     merge = _Merge();
     apple = _SlowPublisher();
     wait = const Duration(seconds: 10);
+    approvals = DesktopPasskeyApprovalService();
+    addTearDown(approvals.dispose);
     store = _Store(directory: Directory('${directory.path}/store'));
     const mapper = DesktopBrowserAutofillMetadataMapper();
     saves = DesktopBrowserSaveService(
@@ -364,6 +465,270 @@ void main() {
       expect((await entries(_old)).single.password, 'typed');
       expect(session.read(), _old);
     });
+  });
+
+  Future<void> rename() => settings.updateDatabaseSettings(
+    DatabaseSettingsUpdateRequest(
+      currentDatabasePath: path,
+      fileName: 'renamed.kdbx',
+      keyFilePath: null,
+      biometricProtectionEnabled: false,
+      changePassword: false,
+      inactivityLockTimeoutSeconds: null,
+    ),
+  );
+
+  for (final republished in [false, true]) {
+    test('a login accepted during a rename is saved in the renamed file'
+        '${republished ? ', also once the app has republished it' : ''}', () async {
+      await publish();
+      final id = capture();
+      // Spelled as the rename spells it, as the app has it: on Windows a '/'
+      // here would name the same file with another string.
+      final renamed = p.join(p.dirname(path), 'renamed.kdbx');
+      late Future<BrowserSaveResult> saved;
+      security.onNextSave = during(() {
+        saved = accept(id);
+        if (republished) {
+          // As the shell the rename opens does, while the save reads the file.
+          vault.beforeLoad = () =>
+              desktop.publishVault(databasePath: renamed, entries: const []);
+        }
+      });
+
+      await rename();
+
+      expect(await saved, BrowserSaveResult.saved);
+      expect((await entries(_old, at: renamed)).single.password, 'typed');
+      expect(await File(path).exists(), isFalse);
+    });
+  }
+
+  test('a passkey created during a re-key waits for it', () async {
+    await publish();
+    late Future<PasskeyCreationOutcome> created;
+    vault.afterRekey = during(
+      () => created = bridge.writePasskey!(
+        entryId: null,
+        relyingPartyId: 'example.com',
+        username: 'ada',
+        userHandle: null,
+        replaceExisting: false,
+        userVerified: false,
+      ),
+    );
+
+    await rekey();
+
+    expect((await created).reason, isNull);
+    expect((await entries(_new)).single.username, 'ada');
+  });
+
+  /// Republishes the open vault and returns once the bridge has been asked to
+  /// restart: its new cache is on disk, and what is left before the restart
+  /// takes no real time.
+  Future<({Future<void> done})> restartAsked() async {
+    final before = (await store.readMetadataCache())!.cacheGeneration;
+    final done = desktop.publishVault(databasePath: path, entries: const []);
+    while ((await store.readMetadataCache())?.cacheGeneration == before) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    return (done: done);
+  }
+
+  /// What the native host gets back over the real bridge; null for a
+  /// connection cut before an answer.
+  Future<Map<String, Object?>?> post(
+    String route,
+    Map<String, Object?> body,
+  ) async {
+    final descriptor = (await store.readBridgeDescriptor())!;
+    final client = HttpClient()..findProxy = (_) => 'DIRECT';
+    try {
+      final request = await client.post('127.0.0.1', descriptor.port, route);
+      request.headers.contentType = ContentType.json;
+      request.headers.set('authorization', 'Bearer ${descriptor.token}');
+      request.write(
+        jsonEncode({
+          'databaseId': descriptor.databaseId,
+          'origin': _origin,
+          ...body,
+        }),
+      );
+      final response = await request.close();
+      return jsonDecode(await utf8.decodeStream(response))
+          as Map<String, Object?>;
+    } on HttpException {
+      return null;
+    } on SocketException {
+      return null;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  Future<Map<String, Object?>?> createPasskeyOverHttp() {
+    bridge.confirmPasskeyCreation = (_) async =>
+        const PasskeyCreationDecision(entryId: null);
+    return post('/passkey-create', {
+      'rpId': 'example.com',
+      'challenge': 'Y2hhbGxlbmdl',
+      'username': 'ada',
+      'userHandle': 'dTE',
+      'topOrigin': _origin,
+      'crossOrigin': false,
+    });
+  }
+
+  for (final passkey in [true, false]) {
+    final what = passkey ? 'passkey' : 'login';
+    test(
+      'a republish while a $what is written lets the site hear of it',
+      () async {
+        await publish();
+        final id = passkey ? '' : capture();
+        late Future<void> republished;
+        vault.beforeWrite = () async {
+          republished = (await restartAsked()).done;
+        };
+
+        final answer = await (passkey
+            ? createPasskeyOverHttp()
+            : post('/save-answer', {'proposalId': id, 'answer': 'save'}));
+        await republished;
+
+        expect(answer?['ok'], isTrue);
+        expect(await entries(_old), hasLength(1));
+        // The restart only waited: the new bridge is up.
+        expect(await post('/status', const {}), isNotNull);
+      },
+    );
+  }
+
+  test(
+    'a lock does not wait for a passkey being written, and stops it',
+    () async {
+      await publish();
+      vault.beforeWrite = () => settings.lockVault(currentDatabasePath: path);
+
+      expect(await createPasskeyOverHttp(), isNull);
+
+      session.set(_old);
+      await vault.passkeyWritten.future;
+      expect(await entries(_old), isEmpty);
+    },
+  );
+
+  /// A passkey asked over the bridge, its write held until [release].
+  Future<({Future<Map<String, Object?>?> answer, Completer<void> release})>
+  heldPasskey() async {
+    await publish();
+    final writing = Completer<void>();
+    final release = Completer<void>();
+    vault.beforeWrite = () {
+      writing.complete();
+      return release.future;
+    };
+    final answer = createPasskeyOverHttp();
+    await writing.future;
+    return (answer: answer, release: release);
+  }
+
+  test('a lock releases a republish waiting for a passkey write, and leaves '
+      'nothing published', () async {
+    final held = await heldPasskey();
+    var published = false;
+    final publishing = (await restartAsked()).done.then(
+      (_) => published = true,
+    );
+    expect(published, isFalse);
+
+    await settings.lockVault(currentDatabasePath: path);
+    await publishing.timeout(const Duration(seconds: 20));
+
+    held.release.complete();
+    expect(await held.answer, isNull);
+    await vault.passkeyWritten.future;
+    expect(await store.readBridgeDescriptor(), isNull);
+    expect(await store.readMetadataCache(), isNull);
+    session.set(_old);
+    expect(await entries(_old), isEmpty);
+  });
+
+  test('after a lock and an unlock the new bridge does not wait for a write of '
+      'the old session', () async {
+    final held = await heldPasskey();
+    await settings.lockVault(currentDatabasePath: path);
+    session.set(_old);
+
+    await desktop
+        .publishVault(databasePath: path, entries: const [])
+        .timeout(const Duration(seconds: 20));
+
+    expect(await store.readBridgeDescriptor(), isNotNull);
+    held.release.complete();
+    expect(await held.answer, isNull);
+    await vault.passkeyWritten.future;
+    expect(await entries(_old), isEmpty);
+  });
+
+  test('a passkey is not written once its bridge has stopped', () async {
+    await publish();
+    // No lock and no session end: only the bridge is gone.
+    vault.beforeWrite = () => bridge.stop();
+
+    expect(await createPasskeyOverHttp(), isNull);
+
+    await vault.passkeyWritten.future;
+    expect(await entries(_old), isEmpty);
+  });
+
+  test(
+    'a passkey that took longer than the site waits is not written',
+    () async {
+      bridge = DesktopBrowserAutofillRevealBridgeService(
+        store: store,
+        mapper: const DesktopBrowserAutofillMetadataMapper(),
+        saveService: saves,
+        passkeyRequestBudget: const Duration(milliseconds: 500),
+      );
+      build();
+      await publish();
+      vault.beforeWrite = () =>
+          Future<void>.delayed(const Duration(milliseconds: 600));
+
+      final answer = await createPasskeyOverHttp();
+
+      expect(answer?['ok'], isFalse);
+      await vault.passkeyWritten.future;
+      expect(await entries(_old), isEmpty);
+    },
+  );
+
+  test('a passkey still waiting when its session ends is not written into the '
+      'next one', () async {
+    await publish();
+    late Future<PasskeyCreationOutcome> created;
+    vault.afterRekey = during(() {
+      created = bridge.writePasskey!(
+        entryId: null,
+        relyingPartyId: 'example.com',
+        username: 'ada',
+        userHandle: null,
+        replaceExisting: false,
+        userVerified: false,
+      );
+      // No bridge stop: the session alone has to end it.
+      session
+        ..clear()
+        ..set(_new);
+    });
+
+    await rekey();
+
+    expect((await created).reason, 'vault_locked');
+    expect(await entries(_new), isEmpty);
   });
 
   test('a login saved just before a re-key is in the re-keyed file', () async {

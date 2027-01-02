@@ -35,6 +35,56 @@ void main() {
     expect(slow.published, isFalse);
   });
 
+  test(
+    'an old publish that lands late leaves the newer session published',
+    () async {
+      final native = _HeldPublisher();
+      final composite = CompositeAutofillV2Coordinator([native]);
+      final gate = native.gate = Completer<void>();
+      final stale = composite.publishVault(
+        databasePath: '/old.kdbx',
+        entries: const [],
+      );
+
+      await composite.clearCredentials();
+      await composite.publishVault(
+        databasePath: '/new.kdbx',
+        entries: const [],
+      );
+      gate.complete();
+      await stale;
+
+      expect(native.published, '/new.kdbx');
+    },
+  );
+
+  test(
+    'a registry that cannot be read does not turn browser AutoFill off',
+    () async {
+      final directory = await Directory.systemTemp.createTemp('kv-noreg-');
+      addTearDown(() => directory.delete(recursive: true));
+      final store = DesktopBrowserAutofillCacheStore(directory: directory);
+      const mapper = DesktopBrowserAutofillMetadataMapper();
+      final coordinator = DesktopBrowserAutofillCoordinator(
+        store: store,
+        mapper: mapper,
+        revealBridge: DesktopBrowserAutofillRevealBridgeService(
+          store: store,
+          mapper: mapper,
+        ),
+        openDatabase: () async => throw const FileSystemException('locked'),
+      );
+      addTearDown(coordinator.clearCredentials);
+
+      await coordinator.publishVault(
+        databasePath: '/vault.kdbx',
+        entries: const [],
+      );
+
+      expect(await store.readBridgeDescriptor(), isNotNull);
+    },
+  );
+
   test('the native host is refreshed once, at the first unlock', () async {
     final directory = await Directory.systemTemp.createTemp('kv-refresh-');
     addTearDown(() => directory.delete(recursive: true));
@@ -435,6 +485,30 @@ class _SlowPublisher implements AppleAutofillV2CoordinatorContract {
     if (clearFails) throw const AutofillClearException();
     published = false;
   }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// A native cache that keeps the last vault written; one write can hang.
+class _HeldPublisher implements AppleAutofillV2CoordinatorContract {
+  Completer<void>? gate;
+  String? published;
+
+  @override
+  Future<void> publishVault({
+    required String databasePath,
+    required List<VaultEntry> entries,
+  }) async {
+    final held = gate;
+    gate = null;
+    await held?.future;
+    published = databasePath;
+  }
+
+  @override
+  Future<void> clearCredentials({String? databasePath}) async =>
+      published = null;
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);

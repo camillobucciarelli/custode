@@ -153,6 +153,16 @@ class VaultSessionCoordinator {
     return _sessionKeyFilePath(profile?.keyFilePath);
   }
 
+  /// The active database: its id and where its file is registered now.
+  Future<({String id, String path})?> getSelectedDatabase() async {
+    final id = await databaseRegistryRepository.getActive();
+    if (id == null) return null;
+    final record = (await databaseRegistryRepository.list())
+        .where((item) => item.databaseId == id)
+        .firstOrNull;
+    return record == null ? null : (id: id, path: record.canonicalPath);
+  }
+
   /// The key file this session was unlocked with wins over a profile the
   /// unlock could not update (see `SessionSecretHolder.keyFileOverride`).
   String? _sessionKeyFilePath(String? profileKeyFilePath) {
@@ -570,8 +580,10 @@ class VaultSessionCoordinator {
       }
 
       // The flag is saved before a password is, so the check after the save
-      // reads it.
-      return [clearBeforeFlag, registry, security, keystore];
+      // reads it. The registry comes first: it does not touch the keystore,
+      // and a clear that hangs there must not leave a renamed file recorded
+      // under its old name.
+      return [registry, clearBeforeFlag, security, keystore];
     }
 
     KdbxCredentialChange? credentialChange;

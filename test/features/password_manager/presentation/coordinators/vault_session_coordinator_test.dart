@@ -432,6 +432,24 @@ void main() {
         await waiting;
       }
 
+      test('a rename whose keystore clear hangs has already recorded the new '
+          'name', () async {
+        final clearing = Completer<void>();
+        // Never answers: the app is killed while it waits.
+        secureDataSource.onNextClear = () {
+          clearing.complete();
+          return Completer<void>().future;
+        };
+
+        late_
+            .updateDatabaseSettings(request(fileName: 'renamed.kdbx'))
+            .ignore();
+        await clearing.future;
+
+        expect(record().canonicalPath, endsWith('renamed.kdbx'));
+        expect(File(record().canonicalPath).existsSync(), isTrue);
+      });
+
       test('a rename waiting for the file keeps the path it wrote', () async {
         await saveWhileWaiting(
           request(fileName: 'renamed.kdbx', biometric: true),

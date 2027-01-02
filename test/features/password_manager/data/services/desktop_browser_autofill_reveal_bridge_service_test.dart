@@ -68,6 +68,31 @@ void main() {
       expect(data['password'], 'super-secret');
     });
 
+    test('stop does not delete the descriptor written after it', () async {
+      final directory = await Directory.systemTemp.createTemp(
+        'kv-reveal-bridge-',
+      );
+      addTearDown(() => directory.delete(recursive: true));
+      final store = DesktopBrowserAutofillCacheStore(directory: directory);
+      final service = DesktopBrowserAutofillRevealBridgeService(
+        store: store,
+        mapper: const DesktopBrowserAutofillMetadataMapper(),
+      );
+      await service.start(
+        databasePath: '/vaults/example.kdbx',
+        entries: const [],
+      );
+      final descriptor = await store.readBridgeDescriptor();
+
+      // A newer bridge writes its descriptor while this one is closing.
+      final stopping = service.stop();
+      await store.writeBridgeDescriptor(descriptor!);
+      await stopping;
+      await pumpEventQueue();
+
+      expect(await store.bridgeDescriptorFile!.exists(), isTrue);
+    });
+
     test('returns authenticated status without credential data', () async {
       final directory = await Directory.systemTemp.createTemp(
         'kv-reveal-bridge-',
@@ -2094,6 +2119,7 @@ void main() {
                 required Uint8List? userHandle,
                 required bool replaceExisting,
                 required bool userVerified,
+                bool Function()? isAnswerable,
               }) async {
                 verifiedWrites?.add(userVerified);
                 writes.add((entryId, replaceExisting, userHandle));
