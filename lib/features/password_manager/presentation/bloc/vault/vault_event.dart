@@ -1,9 +1,11 @@
 import 'dart:typed_data';
 
 import 'package:equatable/equatable.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:password_manager/core/utils/redacted_value.dart';
 
 import '../../../domain/models/vault_custom_field.dart';
+import '../../../domain/models/vault_entry.dart';
 import '../../../domain/models/sync_conflict.dart';
 import '../../../domain/models/sync_merge_models.dart';
 import '../../../domain/services/sync_merge_policy.dart' show MergeShortcut;
@@ -170,6 +172,7 @@ class UpdateVaultEntry extends VaultEvent {
     this.attachmentPaths = const [],
     this.removedAttachmentKeys = const [],
     this.answersOverwrite = false,
+    this.base,
   });
 
   final String entryId;
@@ -194,11 +197,15 @@ class UpdateVaultEntry extends VaultEvent {
   /// own. Any other edit of the record leaves that question open.
   final bool answersOverwrite;
 
+  /// For [VaultState.pendingOverwrite]: the record when the question came up.
+  final VaultEntry? base;
+
   /// The same edit with another password, for a record that now has [opened].
   UpdateVaultEntry withPassword(
     String password, {
     required String opened,
     bool answersOverwrite = false,
+    VaultEntry? base,
   }) => UpdateVaultEntry(
     entryId: entryId,
     title: title,
@@ -211,11 +218,61 @@ class UpdateVaultEntry extends VaultEvent {
     attachmentPaths: attachmentPaths,
     removedAttachmentKeys: removedAttachmentKeys,
     answersOverwrite: answersOverwrite,
+    base: base ?? this.base,
   );
+
+  /// This edit for the record as it is [now]: what changed since [base] stays,
+  /// whoever changed it. `dropped` names what this edit had for those fields.
+  ({UpdateVaultEntry edit, List<String> dropped}) rebasedOn(VaultEntry now) {
+    final dropped = <String>[];
+    T pick<T>(String name, T mine, T Function(VaultEntry entry) of) {
+      final current = of(now);
+      final before = base == null ? null : of(base!);
+      if (_same(current, before)) return mine;
+      if (!_same(mine, before) && !_same(mine, current)) dropped.add(name);
+      return current;
+    }
+
+    // A file replaced under the same key is not the one this edit removed.
+    final removable = [
+      for (final key in removedAttachmentKeys)
+        if (!now.attachments.any(
+          (file) =>
+              file.key == key && !(base?.attachments.contains(file) ?? false),
+        ))
+          key,
+    ];
+    if (removable.length < removedAttachmentKeys.length) {
+      dropped.add('removed attachments');
+    }
+    return (
+      edit: UpdateVaultEntry(
+        entryId: entryId,
+        title: pick('title', title, (entry) => entry.title),
+        username: pick('username', username, (entry) => entry.username),
+        password: password,
+        openedPassword: openedPassword,
+        url: pick('website', url, (entry) => entry.url),
+        notes: pick('notes', notes, (entry) => entry.notes),
+        customFields: pick(
+          'custom fields',
+          customFields,
+          (entry) => entry.customFields,
+        ),
+        attachmentPaths: attachmentPaths,
+        removedAttachmentKeys: removable,
+      ),
+      dropped: dropped,
+    );
+  }
+
+  static bool _same(Object? a, Object? b) =>
+      a is List && b is List ? listEquals(a, b) : a == b;
 
   @override
   List<Object?> get props => [
     answersOverwrite,
+    base,
     entryId,
     title,
     username,

@@ -7,6 +7,9 @@ import 'package:password_manager/features/password_manager/data/datasources/biom
 import 'package:password_manager/features/password_manager/data/services/desktop_browser_autofill_cache.dart';
 import 'package:password_manager/features/password_manager/data/services/desktop_browser_save_service.dart';
 import 'package:password_manager/features/password_manager/domain/errors/newer_password_lost.dart';
+import 'package:password_manager/features/password_manager/domain/models/vault_attachment.dart';
+import 'package:password_manager/features/password_manager/domain/models/vault_custom_field.dart';
+import 'package:password_manager/features/password_manager/domain/models/vault_entry.dart';
 import 'package:password_manager/features/password_manager/presentation/bloc/vault/vault_bloc.dart';
 import 'package:password_manager/features/password_manager/presentation/bloc/vault/vault_event.dart';
 import 'package:password_manager/features/password_manager/presentation/coordinators/vault_session_coordinator.dart';
@@ -232,6 +235,126 @@ void main() {
       await tester.pumpWidget(const SizedBox());
     });
   }
+
+  // [_edit] renames, changes the user name and clears the website.
+  for (final replace in [true, false]) {
+    testWidgets('a late answer keeps what a later edit changed, and says what '
+        'it left out, replace: $replace', (tester) async {
+      final bloc = await pump(tester);
+      bloc.add(_edit);
+      await tester.pumpAndSettle();
+      kdbx.updateFailure = StateError('disk full');
+      await tester.tap(find.text('Replace'));
+      await tester.pumpAndSettle();
+      await tester.tapAt(const Offset(4, 4));
+      await tester.pumpAndSettle();
+
+      kdbx.updateFailure = null;
+      const gmail = NavigationFixtureVaultKdbxService.gmail;
+      bloc.add(
+        UpdateVaultEntry(
+          entryId: gmail.id,
+          title: 'Later title',
+          username: gmail.username,
+          password: 'Newer-Pass-7q!m',
+          openedPassword: 'Newer-Pass-7q!m',
+          url: gmail.url,
+          notes: 'Later notes',
+        ),
+      );
+      await tester.pumpAndSettle();
+      await lock(tester);
+      await unlock(tester);
+      await tester.tap(find.text(replace ? 'Replace' : 'Keep the newer one'));
+      await tester.pumpAndSettle();
+
+      expect(kdbx.calls.last.fields, {
+        'title': 'Later title',
+        'username': 'me',
+        'url': '',
+        'notes': 'Later notes',
+      });
+      expect(
+        kdbx.lastEntryPassword,
+        replace ? 'Typed-Pass-4w!z' : 'Newer-Pass-7q!m',
+      );
+      // The notes were not in the first edit, so nothing of it was lost there.
+      expect(find.textContaining('were not saved: title.'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+    });
+  }
+
+  testWidgets('an edit that takes the place of a waiting one says so', (
+    tester,
+  ) async {
+    final bloc = await pump(tester);
+    bloc.add(_edit);
+    await tester.pumpAndSettle();
+    kdbx.updateFailure = StateError('disk full');
+    await tester.tap(find.text('Replace'));
+    await tester.pumpAndSettle();
+    await tester.tapAt(const Offset(4, 4));
+    await tester.pumpAndSettle();
+
+    kdbx.updateFailure = const NewerPasswordLost('Newest-Pass-9k!r');
+    bloc.add(_edit);
+    // After the message about the failed write.
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('takes its place'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  test('an edit moved onto a changed record drops nothing unnamed', () {
+    const old = VaultAttachment(key: 'a', name: 'a', size: 1);
+    const mine = VaultCustomField(key: 'k', value: 'mine');
+    const later = VaultCustomField(key: 'k', value: 'later');
+    VaultEntry record({
+      List<VaultCustomField> fields = const [],
+      List<VaultAttachment> files = const [old],
+    }) => VaultEntry(
+      id: 'e',
+      groupId: 'g',
+      title: 't',
+      username: 'u',
+      password: '',
+      url: 'w',
+      notes: '',
+      customFields: fields,
+      attachments: files,
+    );
+    UpdateVaultEntry edit(VaultEntry? base) => UpdateVaultEntry(
+      entryId: 'e',
+      title: 't',
+      username: 'u',
+      password: '',
+      url: 'w',
+      notes: '',
+      customFields: const [mine],
+      removedAttachmentKeys: const ['a'],
+      base: base,
+    );
+
+    final same = edit(record()).rebasedOn(record());
+    expect(same.dropped, isEmpty);
+    expect(same.edit.customFields, [mine]);
+    expect(same.edit.removedAttachmentKeys, ['a']);
+
+    final changed = record(
+      fields: const [later],
+      files: const [VaultAttachment(key: 'a', name: 'a', size: 2)],
+    );
+    // Without the record it started from, what is there now wins too.
+    for (final base in [record(), null]) {
+      final moved = edit(base).rebasedOn(changed);
+      expect(moved.edit.customFields, [later]);
+      expect(moved.edit.removedAttachmentKeys, isEmpty);
+      expect(
+        moved.dropped,
+        unorderedEquals(['custom fields', 'removed attachments']),
+      );
+    }
+  });
 
   testWidgets('locked before asking: not asked until the unlock', (
     tester,
