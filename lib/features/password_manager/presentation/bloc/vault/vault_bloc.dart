@@ -771,12 +771,7 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
   ) async {
     final question = state.pendingOverwrite;
     final isAnswer = event.answersOverwrite;
-    final now = state.allEntries
-        .where((entry) => entry.id == event.entryId)
-        .firstOrNull;
-    final (:edit, :dropped) = isAnswer && now != null
-        ? event.rebasedOn(now)
-        : (edit: event, dropped: const <String>[]);
+    var dropped = const <String>[];
     _safeEmit(
       emit,
       state.copyWith(
@@ -791,18 +786,25 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
         databasePath: state.databasePath,
         password: _password,
         keyFilePath: _keyFilePath,
-        entryId: edit.entryId,
-        title: edit.title,
-        username: edit.username,
-        entryPassword: edit.password,
-        openedPassword: edit.openedPassword,
-        url: edit.url,
-        notes: edit.notes,
-        customFields: edit.customFields,
+        entryId: event.entryId,
+        title: event.title,
+        username: event.username,
+        entryPassword: event.password,
+        openedPassword: event.openedPassword,
+        url: event.url,
+        notes: event.notes,
+        customFields: event.customFields,
         // The editor stages attachment changes; they land in the same write
         // as the fields, so a save is all or nothing.
-        addedAttachmentPaths: edit.attachmentPaths,
-        removedAttachmentKeys: edit.removedAttachmentKeys,
+        addedAttachmentPaths: event.attachmentPaths,
+        removedAttachmentKeys: event.removedAttachmentKeys,
+        rebase: !isAnswer
+            ? null
+            : (now) {
+                final moved = event.rebasedOn(now);
+                dropped = moved.dropped;
+                return moved.fields;
+              },
       );
       written = true;
       await _reload(
@@ -841,7 +843,12 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
           pendingOverwrite: event.withPassword(
             event.password,
             opened: e.newerPassword,
-            base: event.base ?? now,
+            base:
+                event.base ??
+                state.allEntries
+                    .where((entry) => entry.id == event.entryId)
+                    .firstOrNull,
+            removedFiles: event.base == null ? e.removedFiles : null,
           ),
         ),
       );

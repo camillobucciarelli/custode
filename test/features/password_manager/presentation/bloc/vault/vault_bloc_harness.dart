@@ -55,7 +55,7 @@ VaultBloc buildTestVaultBloc({
   VaultDuplicateService? duplicateService,
   VaultHealthService? healthService,
   AppleAutofillV2CoordinatorContract? autofill,
-  FakeVaultKdbxService? kdbx,
+  VaultKdbxService? kdbx,
   SharedPreferences? folderExpansionPreferences,
   String databasePath = testDatabasePath,
   EntryHistoryCoordinator? entryHistoryCoordinator,

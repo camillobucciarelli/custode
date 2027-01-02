@@ -3138,8 +3138,8 @@
       "property": "a frame of another site cannot hold the question back",
       "edits": [
         {
-          "find": "frames.filter(({ result }) => sites.has(result))",
-          "replace": "frames"
+          "find": "return frames.filter(({ result }) => sites.has(result));",
+          "replace": "return frames;"
         }
       ]
     }

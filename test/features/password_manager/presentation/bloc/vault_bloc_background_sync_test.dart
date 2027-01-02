@@ -1607,6 +1607,7 @@ class _FakeVaultKdbxService
     List<VaultCustomField> customFields = const [],
     List<String> addedAttachmentPaths = const [],
     List<String> removedAttachmentKeys = const [],
+    RebasedEntryFields Function(VaultEntry now)? rebase,
   }) async {
     operations.add('updateEntry');
     updateCallCount += 1;

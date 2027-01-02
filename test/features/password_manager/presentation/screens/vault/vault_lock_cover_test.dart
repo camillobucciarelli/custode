@@ -8,6 +8,8 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:password_manager/features/password_manager/data/services/vault_kdbx_service.dart';
+import 'package:password_manager/features/password_manager/domain/models/vault_entry.dart';
 import 'package:password_manager/features/password_manager/data/datasources/biometric_data_source.dart';
 import 'package:password_manager/features/password_manager/data/services/desktop_browser_autofill_reveal_bridge_service.dart';
 import 'package:password_manager/features/password_manager/data/services/desktop_passkey_approval_service.dart';
@@ -787,6 +789,7 @@ class _SlowSave extends NavigationFixtureVaultKdbxService {
     List<VaultCustomField> customFields = const [],
     List<String> addedAttachmentPaths = const [],
     List<String> removedAttachmentKeys = const [],
+    RebasedEntryFields Function(VaultEntry now)? rebase,
   }) async {
     await gate.future;
     return super.updateEntry(
@@ -801,6 +804,7 @@ class _SlowSave extends NavigationFixtureVaultKdbxService {
       url: url,
       notes: notes,
       customFields: customFields,
+      rebase: rebase,
     );
   }
 }

@@ -52,6 +52,17 @@ class _NotAgreed implements Exception {
   const _NotAgreed();
 }
 
+/// What [VaultKdbxService.updateEntry] writes for an edit moved onto the entry
+/// as it is now.
+typedef RebasedEntryFields = ({
+  String title,
+  String username,
+  String url,
+  String notes,
+  List<VaultCustomField> customFields,
+  List<String> removedAttachmentKeys,
+});
+
 /// The fields [VaultKdbxService.patchEntry] sets; a null one is left alone.
 typedef VaultEntryPatch = ({
   String? password,
@@ -529,6 +540,9 @@ class VaultKdbxService implements PasskeyAdoptionVaultPort {
   /// then true: it replaced a newer password, which the history keeps. When the
   /// vault's history limits would not, throws [NewerPasswordLost] instead and
   /// writes nothing.
+  ///
+  /// [rebase] gets the entry as the file has it now, and what it returns is
+  /// written instead of the same arguments. Nothing can change in between.
   Future<bool> updateEntry({
     required String databasePath,
     required String password,
@@ -543,6 +557,7 @@ class VaultKdbxService implements PasskeyAdoptionVaultPort {
     List<String> addedAttachmentPaths = const [],
     List<String> removedAttachmentKeys = const [],
     String? openedPassword,
+    RebasedEntryFields Function(VaultEntry now)? rebase,
   }) {
     return _mutex.withDatabaseLock([databasePath], () async {
       final file = await _openFile(
@@ -562,8 +577,23 @@ class VaultKdbxService implements PasskeyAdoptionVaultPort {
         for (final filePath in addedAttachmentPaths)
           (p.basename(filePath), await _readAttachmentSource(filePath)),
       ];
-      entry.setString(KdbxKeyCommon.TITLE, PlainValue(title));
-      entry.setString(KdbxKeyCommon.USER_NAME, PlainValue(username));
+      final now = _mapEntry(
+        entry.parent?.uuid.uuid ?? file.body.rootGroup.uuid.uuid,
+        entry,
+        withDigests: removedAttachmentKeys.isNotEmpty,
+      );
+      final fields =
+          rebase?.call(now) ??
+          (
+            title: title,
+            username: username,
+            url: url,
+            notes: notes,
+            customFields: customFields,
+            removedAttachmentKeys: removedAttachmentKeys,
+          );
+      entry.setString(KdbxKeyCommon.TITLE, PlainValue(fields.title));
+      entry.setString(KdbxKeyCommon.USER_NAME, PlainValue(fields.username));
       final current = entry.getString(KdbxKeyCommon.PASSWORD)?.getText() ?? '';
       final isNewer = openedPassword != null && current != openedPassword;
       final isTyped = entryPassword != openedPassword;
@@ -573,16 +603,16 @@ class VaultKdbxService implements PasskeyAdoptionVaultPort {
           ProtectedValue.fromString(entryPassword),
         );
       }
-      entry.setString(KdbxKeyCommon.URL, PlainValue(url));
-      entry.setString(_notesKey, PlainValue(notes));
-      _setCustomFields(entry, customFields);
+      entry.setString(KdbxKeyCommon.URL, PlainValue(fields.url));
+      entry.setString(_notesKey, PlainValue(fields.notes));
+      _setCustomFields(entry, fields.customFields);
       // Removals first, so a replaced file never collides with its old copy.
       // A key that is already gone (a sync merge removed it while the editor
       // was open) is the outcome the user asked for, not a failure.
       final existingKeys = entry.binaryEntries
           .map((binary) => binary.key.key)
           .toSet();
-      for (final attachmentKey in removedAttachmentKeys) {
+      for (final attachmentKey in fields.removedAttachmentKeys) {
         if (existingKeys.contains(attachmentKey)) {
           entry.removeBinary(KdbxKey(attachmentKey));
         }
@@ -595,7 +625,13 @@ class VaultKdbxService implements PasskeyAdoptionVaultPort {
       // Asked of the result, not of the limits: count, size and the dates of
       // the revisions all decide what the history drops.
       if (replacesNewer && !_historyHolds(entry, current)) {
-        throw NewerPasswordLost(current);
+        throw NewerPasswordLost(
+          current,
+          removedFiles: [
+            for (final file in now.attachments)
+              if (removedAttachmentKeys.contains(file.key)) file,
+          ],
+        );
       }
       await _save(databasePath, file);
       return replacesNewer;
@@ -2192,7 +2228,11 @@ class VaultKdbxService implements PasskeyAdoptionVaultPort {
     );
   }
 
-  VaultEntry _mapEntry(String groupId, KdbxEntry entry) {
+  VaultEntry _mapEntry(
+    String groupId,
+    KdbxEntry entry, {
+    bool withDigests = false,
+  }) {
     final customFields = _mapCustomFields(entry);
 
     final attachments = entry.binaryEntries
@@ -2201,6 +2241,9 @@ class VaultKdbxService implements PasskeyAdoptionVaultPort {
             key: binaryEntry.key.key,
             name: binaryEntry.key.key,
             size: binaryEntry.value.value.length,
+            digest: withDigests
+                ? sha256.convert(binaryEntry.value.value).toString()
+                : null,
           ),
         )
         .toList(growable: false);
