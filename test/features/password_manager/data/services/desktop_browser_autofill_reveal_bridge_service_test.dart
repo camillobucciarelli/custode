@@ -2060,6 +2060,7 @@ void main() {
                 required Uint8List? userHandle,
                 required bool replaceExisting,
                 required bool userVerified,
+                bool Function()? isAnswerable,
               }) async {
                 verifiedWrites?.add(userVerified);
                 writes.add((entryId, replaceExisting, userHandle));

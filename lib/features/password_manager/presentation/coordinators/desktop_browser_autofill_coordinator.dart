@@ -115,7 +115,13 @@ class DesktopBrowserAutofillCoordinator
       // That clear was queued behind the write, and removed it.
       if (clears != _clears) return;
       metadataPublished = true;
-      final open = await openDatabase?.call();
+      ({String id, String path})? open;
+      try {
+        open = await openDatabase?.call();
+      } catch (e, st) {
+        // Without it a rename is not followed; the rest works.
+        logWarning('Desktop browser Autofill database lookup failed.', e, st);
+      }
       if (clears != _clears) return;
       final vaultId = open?.path == databasePath ? open?.id : null;
       // spec 023: the bridge's passkey hooks are bound per session, because
@@ -173,6 +179,7 @@ class DesktopBrowserAutofillCoordinator
           required Uint8List? userHandle,
           required bool replaceExisting,
           required bool userVerified,
+          bool Function()? isAnswerable,
         }) async {
           // The bridge has checked the lock right before this call.
           final locks = revealBridge.lockCount?.call();
@@ -190,6 +197,7 @@ class DesktopBrowserAutofillCoordinator
             isOpen: () =>
                 // The session may have ended during the wait above.
                 sessionSecretHolder?.endedSessions == ended &&
+                (isAnswerable?.call() ?? true) &&
                 !(revealBridge.isLocked?.call() ?? false) &&
                 revealBridge.lockCount?.call() == locks,
           );

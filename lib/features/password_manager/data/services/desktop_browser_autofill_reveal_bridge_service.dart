@@ -265,6 +265,10 @@ class DesktopBrowserAutofillRevealBridgeService {
     required Uint8List? userHandle,
     required bool replaceExisting,
     required bool userVerified,
+
+    /// False once the site can no longer be told: the bridge the request
+    /// came to is gone, or it has waited too long.
+    bool Function()? isAnswerable,
   })?
   writePasskey;
 
@@ -299,9 +303,10 @@ class DesktopBrowserAutofillRevealBridgeService {
   /// when it succeeded.
   final Future<bool> Function(String reason)? verifyUser;
 
-  /// Time from a passkey request to the end of its system check. Under the
-  /// native host's 90 s: past that the site has been told no, and a passkey
-  /// written then would be one it never heard about.
+  /// Time from a passkey request to the end of its system check, and for a
+  /// new one to its file write. Under the native host's 90 s: past that the
+  /// site has been told no, and a passkey written then would be one it never
+  /// heard about.
   final Duration passkeyRequestBudget;
 
   /// True while the system's dialog is open. It cannot be closed from here, so
@@ -359,12 +364,37 @@ class DesktopBrowserAutofillRevealBridgeService {
   /// by [stop]: it says the browser is set up, and a lock does not change that.
   bool _browserSeen = false;
 
+  /// Browser writes under way, each done once its answer is sent.
+  final _answering = <Future<void>>{};
+
+  /// Counts the starts and stops, so that a start that waited can tell it was
+  /// overtaken.
+  int _calls = 0;
+
+  /// A restart waits for [writeAndAnswer], so that a site is not cut off from
+  /// hearing about what is already in the vault. [stop] never waits.
+  Future<void> _heldFromRestart(Future<void> Function() writeAndAnswer) {
+    final answered = writeAndAnswer();
+    final done = answered.then<void>((_) {}, onError: (_) {});
+    _answering.add(done);
+    unawaited(done.whenComplete(() => _answering.remove(done)));
+    return answered;
+  }
+
   Future<void> start({
     required String databasePath,
     required List<VaultEntry> entries,
   }) async {
     if (store.directory == null) {
       return;
+    }
+
+    final call = ++_calls;
+    if (_answering.isNotEmpty) {
+      await Future.wait([..._answering])
+          .then<void>((_) {})
+          .timeout(passkeyRequestBudget, onTimeout: () {});
+      if (call != _calls) return;
     }
 
     final stopped = stop();
@@ -450,6 +480,7 @@ class DesktopBrowserAutofillRevealBridgeService {
   }
 
   Future<void> stop() async {
+    _calls++;
     final server = _server;
     _server = null;
     _databaseId = null;
@@ -589,6 +620,11 @@ class DesktopBrowserAutofillRevealBridgeService {
 
       if (request.uri.path == '/passkey-cancel') {
         await _handlePasskeyCancel(request, payload);
+        return;
+      }
+
+      if (request.uri.path == '/save-answer') {
+        await _heldFromRestart(() => _handleSave(request, payload));
         return;
       }
 
@@ -1053,35 +1089,41 @@ class DesktopBrowserAutofillRevealBridgeService {
       return;
     }
 
-    final outcome = await write(
-      entryId: decision.entryId,
-      relyingPartyId: rpId,
-      username: username,
-      userHandle: userHandle,
-      replaceExisting: decision.replaceExisting,
-      userVerified: userVerified,
-    );
-    if (!outcome.ok) {
-      await _writePasskeyRefusal(request, outcome.reason!);
-      return;
-    }
+    final agreed = decision;
+    await _heldFromRestart(() async {
+      final outcome = await write(
+        entryId: agreed.entryId,
+        relyingPartyId: rpId,
+        username: username,
+        userHandle: userHandle,
+        replaceExisting: agreed.replaceExisting,
+        userVerified: userVerified,
+        isAnswerable: () =>
+            _sessionEpoch == epochAtEntry &&
+            elapsed.elapsed < passkeyRequestBudget,
+      );
+      if (!outcome.ok) {
+        await _writePasskeyRefusal(request, outcome.reason!);
+        return;
+      }
 
-    await _writeJson(request, HttpStatus.ok, {
-      'ok': true,
-      'data': {
-        'credentialId': outcome.credentialId,
-        'attestationObject': outcome.attestationObject,
-        'publicKeyCose': outcome.publicKeyCose,
-        'clientDataJSON': _base64UrlUnpadded(
-          DesktopPasskeySigner.clientDataJson(
-            challenge: challenge,
-            origin: origin,
-            type: 'webauthn.create',
-            crossOrigin: frame.crossOrigin,
-            topOrigin: frame.topOrigin,
+      await _writeJson(request, HttpStatus.ok, {
+        'ok': true,
+        'data': {
+          'credentialId': outcome.credentialId,
+          'attestationObject': outcome.attestationObject,
+          'publicKeyCose': outcome.publicKeyCose,
+          'clientDataJSON': _base64UrlUnpadded(
+            DesktopPasskeySigner.clientDataJson(
+              challenge: challenge,
+              origin: origin,
+              type: 'webauthn.create',
+              crossOrigin: frame.crossOrigin,
+              topOrigin: frame.topOrigin,
+            ),
           ),
-        ),
-      },
+        },
+      });
     });
   }
 

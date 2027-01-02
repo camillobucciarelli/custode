@@ -58,6 +58,33 @@ void main() {
     },
   );
 
+  test(
+    'a registry that cannot be read does not turn browser AutoFill off',
+    () async {
+      final directory = await Directory.systemTemp.createTemp('kv-noreg-');
+      addTearDown(() => directory.delete(recursive: true));
+      final store = DesktopBrowserAutofillCacheStore(directory: directory);
+      const mapper = DesktopBrowserAutofillMetadataMapper();
+      final coordinator = DesktopBrowserAutofillCoordinator(
+        store: store,
+        mapper: mapper,
+        revealBridge: DesktopBrowserAutofillRevealBridgeService(
+          store: store,
+          mapper: mapper,
+        ),
+        openDatabase: () async => throw const FileSystemException('locked'),
+      );
+      addTearDown(coordinator.clearCredentials);
+
+      await coordinator.publishVault(
+        databasePath: '/vault.kdbx',
+        entries: const [],
+      );
+
+      expect(await store.readBridgeDescriptor(), isNotNull);
+    },
+  );
+
   test('the native host is refreshed once, at the first unlock', () async {
     final directory = await Directory.systemTemp.createTemp('kv-refresh-');
     addTearDown(() => directory.delete(recursive: true));
