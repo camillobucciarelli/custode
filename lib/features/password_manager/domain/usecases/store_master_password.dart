@@ -26,8 +26,9 @@ Future<void> clearStoredMasterPassword(Future<void> Function() clear) async {
 
 /// The only way to store a master password: kept while the database is listed
 /// and its saved profile has biometrics on, cleared otherwise. A save can wait
-/// on a system prompt, so that is asked before it and again after it, also when
-/// it fails. False when nothing is left stored.
+/// on a system prompt, so that is asked before it and again after it. A save
+/// that fails may have written, so it is cleared too. False when nothing is
+/// left stored.
 Future<bool> storeMasterPasswordIfAllowed({
   required String databaseId,
   required DatabaseRegistryRepository registry,
@@ -54,7 +55,7 @@ Future<bool> storeMasterPasswordIfAllowed({
   try {
     await save();
   } catch (_) {
-    await keep();
+    await clearStoredMasterPassword(clear);
     rethrow;
   }
   return keep();

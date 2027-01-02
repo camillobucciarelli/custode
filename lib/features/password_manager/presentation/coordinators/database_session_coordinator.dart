@@ -1372,10 +1372,16 @@ class DatabaseSessionCoordinator {
     if (!sessionSecretHolder.hasSecret || sessionSecretHolder.read().isEmpty) {
       return true;
     }
-    final stored = await _storeBiometricCredential(
-      record.databaseId,
-      sessionSecretHolder.read(),
-    );
+    var stored = false;
+    StoredPasswordMayRemainException? mayRemain;
+    try {
+      stored = await _storeBiometricCredential(
+        record.databaseId,
+        sessionSecretHolder.read(),
+      );
+    } on StoredPasswordMayRemainException catch (e) {
+      mayRemain = e;
+    }
     if (!stored && existing?.biometricProtectionEnabled != true) {
       // Withdraw the flag only where it is still the one written above: not
       // over a newer profile, and not into a removed record.
@@ -1392,10 +1398,8 @@ class DatabaseSessionCoordinator {
           ),
         );
       }
-      await clearStoredMasterPassword(
-        () => databaseSessionRepository.clearMasterPassword(record.databaseId),
-      );
     }
+    if (mayRemain != null) throw mayRemain;
     return stored;
   }
 

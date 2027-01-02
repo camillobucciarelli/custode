@@ -2231,6 +2231,22 @@ void main() {
         expect(sessionSecretHolder.read(), 'fresh-secret');
       });
 
+      test('a keystore save that writes and then throws leaves nothing stored '
+          'for the created database', () async {
+        await seedPriorState();
+        secureDataSource.failNextSaveAfterWriting = true;
+
+        final result = await realCoordinator.createNewDatabase(
+          databaseFileName: 'fresh.kdbx',
+          password: 'fresh-secret',
+          biometricProtectionEnabled: true,
+          generateKeyFile: false,
+        );
+
+        expect(result.message, biometricsNotEnabledNotice);
+        expect(secureDataSource.passwords.keys, ['db-prior']);
+      });
+
       test('T006: the user-selected key file survives every failure', () async {
         await seedPriorState();
         final selectedKey = File('${tempDir.path}/picked/user.key');
@@ -2675,6 +2691,7 @@ class _FakeSecureDataSource implements SecureDataSource {
 
   /// spec-011 FR-4: one entry per database id.
   final Map<String, String> passwords = {};
+  bool failNextSaveAfterWriting = false;
   bool failNextSaveMasterPassword = false;
 
   @override
@@ -2688,6 +2705,11 @@ class _FakeSecureDataSource implements SecureDataSource {
 
   @override
   Future<void> saveMasterPassword(String databaseId, String password) async {
+    if (failNextSaveAfterWriting) {
+      failNextSaveAfterWriting = false;
+      passwords[databaseId] = password;
+      throw Exception('keystore write failed late');
+    }
     if (failNextSaveMasterPassword) {
       failNextSaveMasterPassword = false;
       throw Exception('Simulated keystore failure.');
