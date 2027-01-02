@@ -285,6 +285,30 @@ class VaultSessionCoordinator {
     return change;
   }
 
+  /// Per database, the last change to queue for its metadata and the one
+  /// writing it now.
+  final _metadataQueue = <String, Future<void>>{};
+  final _metadataHolder = <String, Object>{};
+
+  /// One change at a time reads and writes a database's metadata. The wait is
+  /// bounded, so a keystore prompt that never answers holds nobody for good:
+  /// [action] learns from `overtaken` that another one went ahead of it.
+  Future<void> _withMetadata(
+    String databaseId,
+    Future<void> Function(bool Function() overtaken) action,
+  ) async {
+    final previous = _metadataQueue[databaseId];
+    final done = Completer<void>();
+    _metadataQueue[databaseId] = done.future;
+    try {
+      await previous?.timeout(settingsWait, onTimeout: () {});
+      _metadataHolder[databaseId] = done;
+      await action(() => _metadataHolder[databaseId] != done);
+    } finally {
+      done.complete();
+    }
+  }
+
   /// Per database, how many re-keys have reached the file.
   final _rekeys = <String, int>{};
 
@@ -394,6 +418,7 @@ class VaultSessionCoordinator {
       required String path,
       required bool newKey,
       required bool done,
+      required bool Function() overtaken,
     }) {
       bool latest() => _rekeys[id] == (rekey ?? rekeysBefore);
       Future<DatabaseSecurityProfile> stored() async =>
@@ -407,100 +432,116 @@ class VaultSessionCoordinator {
             : before.biometricProtectionEnabled,
       );
 
-      return [
-        // spec-011 FR-3/FR-5: the keystore mirrors the biometric flag; the
-        // password lives under the database's own key.
-        () async {
-          if (!biometric(await stored())) {
+      // spec-011 FR-3/FR-5: the keystore mirrors the biometric flag; the
+      // password lives under the database's own key.
+      Future<void> keystore() async {
+        if (!biometric(await stored())) {
+          await secureDataSource.clearMasterPassword(id);
+          return;
+        }
+        String? password;
+        if (!ended()) {
+          // The session's is the one the file has now.
+          if (sessionSecretHolder.hasSecret) {
+            password = sessionSecretHolder.read();
+          }
+        } else if (latest() &&
+            (rekey != null ||
+                await secureDataSource.getMasterPassword(id) == null)) {
+          password = rekey != null && newKey ? newPassword : storedPassword;
+        }
+        if (password != null) {
+          await secureDataSource.saveMasterPassword(id, password);
+          // Saved late: biometrics may have been turned off meanwhile.
+          if (overtaken() &&
+              (await databaseSecurityRepository.getProfile(id))
+                      ?.biometricProtectionEnabled !=
+                  true) {
             await secureDataSource.clearMasterPassword(id);
-            return;
           }
-          String? password;
-          if (!ended()) {
-            // The session's is the one the file has now.
-            if (sessionSecretHolder.hasSecret) {
-              password = sessionSecretHolder.read();
-            }
-          } else if (latest() &&
-              (rekey != null ||
-                  await secureDataSource.getMasterPassword(id) == null)) {
-            password = rekey != null && newKey ? newPassword : storedPassword;
-          }
-          if (password != null) {
-            await secureDataSource.saveMasterPassword(id, password);
-          } else if (!done && !ended()) {
-            await secureDataSource.clearMasterPassword(id);
-          }
-        },
-        () async {
-          final current =
-              (await databaseRegistryRepository.list())
-                  .where((item) => item.databaseId == id)
-                  .firstOrNull ??
-              record;
-          final now = done ? DateTime.now() : null;
-          await databaseRegistryRepository.upsert(
-            record.copyWith(
-              canonicalPath: _pick(
-                current.canonicalPath,
-                before: currentPath,
-                mine: effectivePath,
-                wanted: path,
-              ),
-              // The name the user typed, never the at-rest file name: on
-              // mobile that is an opaque identifier (spec 014 FR-3).
-              displayName: _pick(
-                current.displayName,
-                before: record.displayName,
-                mine: normalizedName,
-                wanted: done || !p.equals(path, currentPath)
-                    ? normalizedName
-                    : record.displayName,
-              ),
-              updatedAt: now,
-              lastOpenedAt: now,
+        } else if (!done && !ended()) {
+          await secureDataSource.clearMasterPassword(id);
+        }
+      }
+
+      Future<void> registry() async {
+        final current =
+            (await databaseRegistryRepository.list())
+                .where((item) => item.databaseId == id)
+                .firstOrNull ??
+            record;
+        final now = done ? DateTime.now() : null;
+        await databaseRegistryRepository.upsert(
+          record.copyWith(
+            canonicalPath: _pick(
+              current.canonicalPath,
+              before: currentPath,
+              mine: effectivePath,
+              wanted: path,
             ),
-          );
-        },
-        () async {
-          final current = await stored();
-          final keyFile = !latest()
-              ? current.keyFilePath
-              : _pick(
-                  current.keyFilePath,
-                  before: before.keyFilePath,
-                  mine: persistedKeyFilePath,
-                  wanted: newKey ? persistedKeyFilePath : before.keyFilePath,
-                );
-          final timeout = _pick(
-            current.inactivityLockTimeoutSeconds,
-            before: before.inactivityLockTimeoutSeconds,
-            mine: request.inactivityLockTimeoutSeconds,
-            wanted: done
-                ? request.inactivityLockTimeoutSeconds
-                : before.inactivityLockTimeoutSeconds,
-          );
-          final profile = current.copyWith(
-            keyFilePath: keyFile,
-            biometricProtectionEnabled: biometric(current),
-            inactivityLockTimeoutSeconds: timeout,
-            updatedAt: done ? DateTime.now() : before.updatedAt,
-            clearKeyFilePath: keyFile == null,
-            clearInactivityTimeout: timeout == null,
-          );
-          // There was no profile and nothing is left to keep in one.
-          if (!done &&
-              existingProfile == null &&
-              keyFile == null &&
-              timeout == null &&
-              !profile.biometricProtectionEnabled &&
-              !profile.biometricOfferAnswered) {
-            await databaseSecurityRepository.removeProfile(id);
-          } else {
-            await databaseSecurityRepository.saveProfile(profile);
-          }
-        },
-      ];
+            // The name the user typed, never the at-rest file name: on
+            // mobile that is an opaque identifier (spec 014 FR-3).
+            displayName: _pick(
+              current.displayName,
+              before: record.displayName,
+              mine: normalizedName,
+              wanted: done || !p.equals(path, currentPath)
+                  ? normalizedName
+                  : record.displayName,
+            ),
+            updatedAt: now,
+            lastOpenedAt: now,
+          ),
+        );
+      }
+
+      Future<void> security() async {
+        final current = await stored();
+        final keyFile = !latest()
+            ? current.keyFilePath
+            : _pick(
+                current.keyFilePath,
+                before: before.keyFilePath,
+                mine: persistedKeyFilePath,
+                wanted: newKey ? persistedKeyFilePath : before.keyFilePath,
+              );
+        final timeout = _pick(
+          current.inactivityLockTimeoutSeconds,
+          before: before.inactivityLockTimeoutSeconds,
+          mine: request.inactivityLockTimeoutSeconds,
+          wanted: done
+              ? request.inactivityLockTimeoutSeconds
+              : before.inactivityLockTimeoutSeconds,
+        );
+        final profile = current.copyWith(
+          keyFilePath: keyFile,
+          biometricProtectionEnabled: biometric(current),
+          inactivityLockTimeoutSeconds: timeout,
+          updatedAt: done ? DateTime.now() : before.updatedAt,
+          clearKeyFilePath: keyFile == null,
+          clearInactivityTimeout: timeout == null,
+        );
+        // There was no profile and nothing is left to keep in one.
+        if (!done &&
+            existingProfile == null &&
+            keyFile == null &&
+            timeout == null &&
+            !profile.biometricProtectionEnabled &&
+            !profile.biometricOfferAnswered) {
+          await databaseSecurityRepository.removeProfile(id);
+        } else {
+          await databaseSecurityRepository.saveProfile(profile);
+        }
+      }
+
+      // Turning it off, the flag is saved before the password is cleared: a
+      // save that lands late then finds it off.
+      final enabling = done
+          ? request.biometricProtectionEnabled
+          : before.biometricProtectionEnabled;
+      return enabling
+          ? [keystore, registry, security]
+          : [registry, security, keystore];
     }
 
     KdbxCredentialChange? credentialChange;
@@ -525,13 +566,16 @@ class VaultSessionCoordinator {
       if (request.changePassword && !ended()) {
         sessionSecretHolder.set(newPassword!);
       }
-      for (final write in writes(
-        path: effectivePath,
-        newKey: true,
-        done: true,
-      )) {
-        await write();
-      }
+      await _withMetadata(id, (overtaken) async {
+        for (final write in writes(
+          path: effectivePath,
+          newKey: true,
+          done: true,
+          overtaken: overtaken,
+        )) {
+          await write();
+        }
+      });
       if (!ended()) sessionSecretHolder.keyFileOverride = null;
 
       if (credentialChange != null) {
@@ -606,15 +650,19 @@ class VaultSessionCoordinator {
           sessionSecretHolder.set(password);
         }
       }
-      for (final write in writes(
-        path: await File(currentPath).exists() ? currentPath : effectivePath,
-        newKey: newKey,
-        done: newKey,
-      )) {
-        try {
-          await write();
-        } catch (_) {}
-      }
+      final at = await File(currentPath).exists() ? currentPath : effectivePath;
+      await _withMetadata(id, (overtaken) async {
+        for (final write in writes(
+          path: at,
+          newKey: newKey,
+          done: newKey,
+          overtaken: overtaken,
+        )) {
+          try {
+            await write();
+          } catch (_) {}
+        }
+      });
       if (newKey) {
         if (!ended()) sessionSecretHolder.keyFileOverride = null;
         throw const CredentialKeptException();

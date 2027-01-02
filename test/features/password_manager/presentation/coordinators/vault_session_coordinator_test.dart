@@ -449,6 +449,49 @@ void main() {
         },
       );
 
+      for (final afterTheWait in [false, true]) {
+        test('biometrics turned off while an older password change is about '
+            'to store it leave nothing stored (after the wait: '
+            '$afterTheWait)', () async {
+          enrolled();
+          final hung = Completer<void>();
+          final release = Completer<void>();
+          secureDataSource.onNextSave = () async {
+            hung.complete();
+            await release.future;
+          };
+          final older = late_.updateDatabaseSettings(
+            request(password: 'new', current: 'old', biometric: true),
+          );
+          await hung.future;
+          final off = late_.updateDatabaseSettings(request());
+          // The newer one gives up on the older after `settingsWait`.
+          if (afterTheWait) {
+            await off;
+          } else {
+            // Time to get as far as it can while the older one still hangs.
+            await Future<void>.delayed(const Duration(milliseconds: 50));
+          }
+          release.complete();
+          await older;
+          await off;
+
+          expect(profile().biometricProtectionEnabled, isFalse);
+          expect(secureDataSource.passwords, isEmpty);
+        });
+      }
+
+      test('a stored password that cannot be cleared is reported', () async {
+        enrolled();
+        secureDataSource.passwords['db-1'] = 'old';
+        secureDataSource.onNextClear = () async => throw Exception('denied');
+
+        await expectLater(
+          late_.updateDatabaseSettings(request()),
+          throwsException,
+        );
+      });
+
       test('a missing file is put back', () async {
         await failAfter(
           request(password: 'new', current: 'old', biometric: true),
