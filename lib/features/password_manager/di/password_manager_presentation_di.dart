@@ -67,6 +67,7 @@ void registerPasswordManagerPresentationDependencies(GetIt sl) {
         currentKeyFilePath: () =>
             sl<VaultSessionCoordinator>().getSelectedKeyFilePath(),
         settingsChange: () => sl<VaultSessionCoordinator>().settingsChange,
+        openDatabase: () => sl<VaultSessionCoordinator>().getSelectedDatabase(),
       ),
     ]),
   );

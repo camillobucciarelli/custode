@@ -117,9 +117,10 @@ class DesktopBrowserSaveService {
   final _declines = <({String origin, String username, DateTime at})>[];
 
   BrowserSaveVault? _vault;
-  String? _databasePath;
+  String? _vaultId;
 
-  /// Changes with a lock or another database, not with a reload of this one.
+  /// Changes with a lock or another database, not with a reload or a rename of
+  /// this one.
   int _session = 0;
   (int, int) get _openSession => (_session, endedSessions?.call() ?? 0);
 
@@ -131,16 +132,23 @@ class DesktopBrowserSaveService {
   @visibleForTesting
   int get pendingCount => _pending.length;
 
-  /// Lends the open vault. A reload of the same one keeps what is waiting.
-  void bind({required String databasePath, required BrowserSaveVault vault}) {
-    if (databasePath != _databasePath) unbind();
-    _databasePath = databasePath;
+  /// Lends the open vault. A reload or a rename of the same one keeps what is
+  /// waiting.
+  /// [vaultId] is what stays the same across a rename; [databasePath] without it.
+  void bind({
+    required String databasePath,
+    String? vaultId,
+    required BrowserSaveVault vault,
+  }) {
+    final id = vaultId ?? databasePath;
+    if (id != _vaultId) unbind();
+    _vaultId = id;
     _vault = vault;
   }
 
   void unbind() {
     _vault = null;
-    _databasePath = null;
+    _vaultId = null;
     _declines.clear();
     refusedSite.value = null;
     _forgetAll();

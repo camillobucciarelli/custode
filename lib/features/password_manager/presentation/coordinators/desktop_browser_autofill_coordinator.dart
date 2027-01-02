@@ -30,6 +30,7 @@ class DesktopBrowserAutofillCoordinator
     this.sessionSecretHolder,
     this.currentKeyFilePath,
     this.settingsChange,
+    this.openDatabase,
     this.settingsWait = const Duration(seconds: 10),
     this.refreshNativeHost,
   });
@@ -74,6 +75,10 @@ class DesktopBrowserAutofillCoordinator
   final Future<void>? Function()? settingsChange;
   final Duration settingsWait;
 
+  /// The open database: its registry id, which a rename keeps, and where its
+  /// file is now.
+  final Future<({String id, String path})?> Function()? openDatabase;
+
   /// Brings the installed native host up to this app's version. It never
   /// throws, and it runs once per app start, at the first publish.
   final Future<bool> Function()? refreshNativeHost;
@@ -110,12 +115,15 @@ class DesktopBrowserAutofillCoordinator
       // That clear was queued behind the write, and removed it.
       if (clears != _clears) return;
       metadataPublished = true;
+      final open = await openDatabase?.call();
+      if (clears != _clears) return;
+      final vaultId = open?.path == databasePath ? open?.id : null;
       // spec 023: the bridge's passkey hooks are bound per session, because
       // both need the path of the vault that is open right now. Rebinding on
       // every publish is what keeps a write from landing in the vault the user
       // just switched away from.
-      _bindPasskeyHooks(databasePath);
-      _bindSaves(databasePath, entries);
+      _bindPasskeyHooks(databasePath, vaultId);
+      _bindSaves(databasePath, vaultId, entries);
       await revealBridge.start(databasePath: databasePath, entries: entries);
     } catch (e, st) {
       if (clears != _clears) return;
@@ -145,7 +153,8 @@ class DesktopBrowserAutofillCoordinator
   /// Both are cleared by [_unbindPasskeyHooks] on teardown, so a bridge that
   /// outlived its vault answers nothing rather than writing to a path that is
   /// no longer open.
-  void _bindPasskeyHooks(String databasePath) {
+  void _bindPasskeyHooks(String databasePath, String? vaultId) {
+    final filePath = _filePath(databasePath, vaultId);
     final approvals = passkeyApprovals;
     final coordinator = passkeyCoordinator;
     revealBridge.confirmPasskeyAssertion = approvals?.request;
@@ -167,9 +176,11 @@ class DesktopBrowserAutofillCoordinator
         }) async {
           // The bridge has checked the lock right before this call.
           final locks = revealBridge.lockCount?.call();
+          final ended = sessionSecretHolder?.endedSessions;
+          final keyFilePath = await _settledKeyFilePath();
           final result = await coordinator.createPasskey(
-            databasePath: databasePath,
-            keyFilePath: await currentKeyFilePath?.call(),
+            databasePath: await filePath(),
+            keyFilePath: keyFilePath,
             entryId: entryId,
             relyingPartyId: relyingPartyId,
             username: username,
@@ -177,6 +188,8 @@ class DesktopBrowserAutofillCoordinator
             replaceExisting: replaceExisting,
             userVerified: userVerified,
             isOpen: () =>
+                // The session may have ended during the wait above.
+                sessionSecretHolder?.endedSessions == ended &&
                 !(revealBridge.isLocked?.call() ?? false) &&
                 revealBridge.lockCount?.call() == locks,
           );
@@ -207,18 +220,24 @@ class DesktopBrowserAutofillCoordinator
         };
   }
 
-  void _bindSaves(String databasePath, List<VaultEntry> entries) {
+  void _bindSaves(
+    String databasePath,
+    String? vaultId,
+    List<VaultEntry> entries,
+  ) {
+    final filePath = _filePath(databasePath, vaultId);
     final vault = vaultKdbxService;
     final session = sessionSecretHolder;
     if (vault == null || session == null) return;
     saveService?.bind(
       databasePath: databasePath,
+      vaultId: vaultId,
       vault: (
         entries: entries,
         loadEntries: () async {
           final keyFilePath = await _settledKeyFilePath();
           return vault.loadAllEntries(
-            databasePath: databasePath,
+            databasePath: await filePath(),
             password: session.read(),
             keyFilePath: keyFilePath,
           );
@@ -233,9 +252,10 @@ class DesktopBrowserAutofillCoordinator
               required bool Function() isOpen,
             }) async {
               final keyFilePath = await _settledKeyFilePath();
+              final path = await filePath();
               final written = entryId == null
                   ? await vault.createEntryIf(
-                      databasePath: databasePath,
+                      databasePath: path,
                       password: session.read(),
                       keyFilePath: keyFilePath,
                       title: Uri.parse(origin).host,
@@ -246,7 +266,7 @@ class DesktopBrowserAutofillCoordinator
                       isOpen: isOpen,
                     )
                   : await vault.patchEntry(
-                      databasePath: databasePath,
+                      databasePath: path,
                       password: session.read(),
                       keyFilePath: keyFilePath,
                       entryId: entryId,
@@ -263,6 +283,19 @@ class DesktopBrowserAutofillCoordinator
             },
       ),
     );
+  }
+
+  /// Where the file of the vault bound now is when asked: a rename moves it.
+  /// Only for that vault, and in the session that bound it.
+  Future<String> Function() _filePath(String databasePath, String? vaultId) {
+    final ended = sessionSecretHolder?.endedSessions;
+    return () async {
+      if (vaultId == null) return databasePath;
+      final open = await openDatabase?.call();
+      return open?.id == vaultId && sessionSecretHolder?.endedSessions == ended
+          ? open!.path
+          : databasePath;
+    };
   }
 
   /// The key file once no re-key is under way; the session's secret is right
@@ -382,12 +415,16 @@ class CompositeAutofillV2Coordinator
   /// Bumped by every clear, so a publish it overtook can tell.
   int _clears = 0;
 
+  /// The last publish since the last clear: what should be published now.
+  ({String databasePath, List<VaultEntry> entries})? _latest;
+
   @override
   Future<void> publishVault({
     required String databasePath,
     required List<VaultEntry> entries,
   }) async {
     final clears = _clears;
+    _latest = (databasePath: databasePath, entries: entries);
     for (final coordinator in coordinators) {
       await coordinator.publishVault(
         databasePath: databasePath,
@@ -395,20 +432,42 @@ class CompositeAutofillV2Coordinator
       );
       // A lock does not wait for a publish (it could be stuck): the publish
       // undoes whatever it wrote after the clear instead.
-      if (clears != _clears) {
+      if (clears != _clears) return _undoOvertaken();
+    }
+  }
+
+  /// Clears what an overtaken publish wrote. If a newer one has started
+  /// since, that one is written again instead, over the late write. The
+  /// desktop coordinator stops by itself, and touching it here would drop the
+  /// logins waiting in the newer session.
+  Future<void> _undoOvertaken() async {
+    while (true) {
+      final clears = _clears;
+      final latest = _latest;
+      if (latest == null) {
         try {
           await _clearAll(null, overtaken: true);
         } on AutofillClearException {
           // Best effort, and already logged: publishing never throws.
         }
-        return;
+      } else {
+        for (final coordinator in coordinators) {
+          if (coordinator is DesktopBrowserAutofillCoordinator) continue;
+          await coordinator.publishVault(
+            databasePath: latest.databasePath,
+            entries: latest.entries,
+          );
+          if (clears != _clears) break;
+        }
       }
+      if (clears == _clears && latest == _latest) return;
     }
   }
 
   @override
   Future<void> clearCredentials({String? databasePath}) {
     _clears++;
+    _latest = null;
     return _clearAll(databasePath);
   }
 

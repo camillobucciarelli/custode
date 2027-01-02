@@ -12,6 +12,7 @@ import 'package:password_manager/features/password_manager/data/services/databas
 import 'package:password_manager/features/password_manager/data/services/desktop_browser_autofill_cache.dart';
 import 'package:password_manager/features/password_manager/data/services/desktop_browser_autofill_reveal_bridge_service.dart';
 import 'package:password_manager/features/password_manager/data/services/desktop_browser_save_service.dart';
+import 'package:password_manager/features/password_manager/data/services/desktop_passkey_approval_service.dart';
 import 'package:password_manager/features/password_manager/data/services/vault_kdbx_service.dart';
 import 'package:password_manager/features/password_manager/domain/entities/database_record.dart';
 import 'package:password_manager/features/password_manager/domain/entities/database_security_profile.dart';
@@ -21,6 +22,7 @@ import 'package:password_manager/features/password_manager/domain/models/sync_me
 import 'package:password_manager/features/password_manager/domain/models/vault_entry.dart';
 import 'package:password_manager/features/password_manager/presentation/coordinators/apple_autofill_v2_coordinator.dart';
 import 'package:password_manager/features/password_manager/presentation/coordinators/desktop_browser_autofill_coordinator.dart';
+import 'package:password_manager/features/password_manager/presentation/coordinators/passkey_coordinator.dart';
 import 'package:password_manager/features/password_manager/presentation/coordinators/session_secret_holder.dart';
 import 'package:password_manager/features/password_manager/presentation/coordinators/sync_merge_coordinator.dart';
 import 'package:password_manager/features/password_manager/presentation/coordinators/vault_session_coordinator.dart';
@@ -35,8 +37,25 @@ const _origin = 'https://example.com';
 /// Runs a hook around the re-key of the file.
 class _Vault extends VaultKdbxService {
   _Vault({required super.mutex});
+  Future<void> Function()? beforeLoad;
   Future<void> Function()? beforeRekey;
   Future<void> Function()? afterRekey;
+
+  @override
+  Future<List<VaultEntry>> loadAllEntries({
+    required String databasePath,
+    required String password,
+    String? keyFilePath,
+  }) async {
+    final hook = beforeLoad;
+    beforeLoad = null;
+    await hook?.call();
+    return super.loadAllEntries(
+      databasePath: databasePath,
+      password: password,
+      keyFilePath: keyFilePath,
+    );
+  }
 
   @override
   Future<KdbxCredentialChange> beginCredentialChange({
@@ -159,6 +178,7 @@ void main() {
   late CompositeAutofillV2Coordinator autofill;
   late VaultSessionCoordinator settings;
   late Duration wait;
+  late DesktopPasskeyApprovalService approvals;
 
   void build() {
     const mapper = DesktopBrowserAutofillMetadataMapper();
@@ -169,6 +189,13 @@ void main() {
       saveService: saves,
       vaultKdbxService: vault,
       sessionSecretHolder: session,
+      passkeyApprovals: approvals,
+      passkeyCoordinator: PasskeyCoordinator(
+        vaultKdbxService: vault,
+        sessionSecretHolder: session,
+        databaseFileRepository: FakeDatabaseFileRepository(),
+      ),
+      openDatabase: () => settings.getSelectedDatabase(),
       currentKeyFilePath: () => settings.getSelectedKeyFilePath(),
       settingsChange: () => settings.settingsChange,
       settingsWait: wait,
@@ -198,6 +225,8 @@ void main() {
     merge = _Merge();
     apple = _SlowPublisher();
     wait = const Duration(seconds: 10);
+    approvals = DesktopPasskeyApprovalService();
+    addTearDown(approvals.dispose);
     store = _Store(directory: Directory('${directory.path}/store'));
     const mapper = DesktopBrowserAutofillMetadataMapper();
     saves = DesktopBrowserSaveService(
@@ -364,6 +393,61 @@ void main() {
       expect((await entries(_old)).single.password, 'typed');
       expect(session.read(), _old);
     });
+  });
+
+  Future<void> rename() => settings.updateDatabaseSettings(
+    DatabaseSettingsUpdateRequest(
+      currentDatabasePath: path,
+      fileName: 'renamed.kdbx',
+      keyFilePath: null,
+      biometricProtectionEnabled: false,
+      changePassword: false,
+      inactivityLockTimeoutSeconds: null,
+    ),
+  );
+
+  for (final republished in [false, true]) {
+    test('a login accepted during a rename is saved in the renamed file'
+        '${republished ? ', also once the app has republished it' : ''}', () async {
+      await publish();
+      final id = capture();
+      final renamed = '${directory.path}/renamed.kdbx';
+      late Future<BrowserSaveResult> saved;
+      security.onNextSave = during(() {
+        saved = accept(id);
+        if (republished) {
+          // As the shell the rename opens does, while the save reads the file.
+          vault.beforeLoad = () =>
+              desktop.publishVault(databasePath: renamed, entries: const []);
+        }
+      });
+
+      await rename();
+
+      expect(await saved, BrowserSaveResult.saved);
+      expect((await entries(_old, at: renamed)).single.password, 'typed');
+      expect(await File(path).exists(), isFalse);
+    });
+  }
+
+  test('a passkey created during a re-key waits for it', () async {
+    await publish();
+    late Future<PasskeyCreationOutcome> created;
+    vault.afterRekey = during(
+      () => created = bridge.writePasskey!(
+        entryId: null,
+        relyingPartyId: 'example.com',
+        username: 'ada',
+        userHandle: null,
+        replaceExisting: false,
+        userVerified: false,
+      ),
+    );
+
+    await rekey();
+
+    expect((await created).reason, isNull);
+    expect((await entries(_new)).single.username, 'ada');
   });
 
   test('a login saved just before a re-key is in the re-keyed file', () async {
