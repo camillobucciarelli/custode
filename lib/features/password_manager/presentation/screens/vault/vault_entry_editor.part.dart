@@ -28,36 +28,19 @@ Future<EntryEditResult?> _showEntryDialog(
   String? initialUrl,
   bool initialPendingHint = false,
   VaultShellRouter? router,
-  // Closes the editor, unsaved, when it turns true: a pushed editor sits above
-  // the lock overlay.
-  ValueListenable<bool>? closeWhen,
 }) async {
-  final target = router ?? VaultShellRouterScope.of(context);
-  VaultOperationId? id;
-  void close() {
-    if (closeWhen!.value && id != null) target.cancel(id!);
-  }
-
-  closeWhen?.addListener(close);
-  try {
-    return await target.open<EntryEditResult>(
-      context: context,
-      surface: EntrySurface<EntryEditResult>(
-        builder: (surfaceContext) {
-          id = VaultOperationScope.of(surfaceContext).operationId;
-          return _EntryDialog(
-            initial: initial,
-            initialOtpAuth: initialOtpAuth,
-            initialTitle: initialTitle,
-            initialUrl: initialUrl,
-            initialPendingHint: initialPendingHint,
-          );
-        },
+  return (router ?? VaultShellRouterScope.of(context)).open<EntryEditResult>(
+    context: context,
+    surface: EntrySurface<EntryEditResult>(
+      builder: (_) => _EntryDialog(
+        initial: initial,
+        initialOtpAuth: initialOtpAuth,
+        initialTitle: initialTitle,
+        initialUrl: initialUrl,
+        initialPendingHint: initialPendingHint,
       ),
-    );
-  } finally {
-    closeWhen?.removeListener(close);
-  }
+    ),
+  );
 }
 
 class _EntryDialog extends StatefulWidget {

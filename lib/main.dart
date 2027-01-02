@@ -10,6 +10,7 @@ import 'core/theme/app_theme.dart';
 import 'core/theme/theme_cubit.dart';
 import 'core/update/install_source.dart';
 import 'core/update/update_check_cubit.dart';
+import 'core/widgets/app_cover.dart';
 import 'injection_container.dart' as di;
 import 'features/password_manager/data/services/dropbox_auth_service.dart';
 import 'features/password_manager/data/services/dropbox_mobile_auth_service.dart';
@@ -100,33 +101,35 @@ class PasswordManagerApp extends StatelessWidget {
       ],
       child: BlocBuilder<ThemeCubit, ThemeMode>(
         builder: (context, themeMode) {
-          return MaterialApp(
-            title: 'Custode',
-            theme: AppTheme.lightTheme,
-            darkTheme: AppTheme.darkTheme,
-            themeMode: themeMode,
-            home: const DatabaseSelectionScreen(),
-            builder: (context, child) {
-              final brightness = Theme.of(context).brightness;
-              final overlayStyle = brightness == Brightness.light
-                  ? SystemUiOverlayStyle.dark
-                  : SystemUiOverlayStyle.light;
-              return BlocListener<UpdateCheckCubit, UpdateCheckState>(
-                listenWhen: (_, current) => current.announce,
-                listener: (context, state) => ScaffoldMessenger.of(context)
-                    .showSnackBar(
-                      SnackBar(
-                        content: Text(
-                          'Version ${state.availableVersion} is available',
+          return AppCover(
+            child: MaterialApp(
+              title: 'Custode',
+              theme: AppTheme.lightTheme,
+              darkTheme: AppTheme.darkTheme,
+              themeMode: themeMode,
+              home: const DatabaseSelectionScreen(),
+              builder: (context, child) {
+                final brightness = Theme.of(context).brightness;
+                final overlayStyle = brightness == Brightness.light
+                    ? SystemUiOverlayStyle.dark
+                    : SystemUiOverlayStyle.light;
+                return BlocListener<UpdateCheckCubit, UpdateCheckState>(
+                  listenWhen: (_, current) => current.announce,
+                  listener: (context, state) => ScaffoldMessenger.of(context)
+                      .showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            'Version ${state.availableVersion} is available',
+                          ),
                         ),
                       ),
-                    ),
-                child: AnnotatedRegion<SystemUiOverlayStyle>(
-                  value: overlayStyle,
-                  child: child ?? const SizedBox.shrink(),
-                ),
-              );
-            },
+                  child: AnnotatedRegion<SystemUiOverlayStyle>(
+                    value: overlayStyle,
+                    child: AppCover.builder(context, child),
+                  ),
+                );
+              },
+            ),
           );
         },
       ),

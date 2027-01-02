@@ -21,6 +21,7 @@ void main() {
     registerPasswordManagerDataDependencies(
       sl,
       keepVaultsOpenWhile: () => false,
+      endedSessions: () => 0,
       dropboxAppKey: appKey,
       isMobile: isMobile,
     );

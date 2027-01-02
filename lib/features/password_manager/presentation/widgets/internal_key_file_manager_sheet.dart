@@ -4,6 +4,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
+import '../../../../core/widgets/app_cover.dart';
 import '../../../../core/theme/app_icons.dart';
 import '../../../../core/theme/app_radii.dart';
 import '../../../../core/theme/app_text_styles.dart';
@@ -142,22 +143,28 @@ class _InternalKeyFileManagerSheetState
   }
 
   Future<void> _exportKeyFile(AppStorageFileEntry entry) async {
-    final savePath = await FilePicker.saveFile(
-      dialogTitle: 'Export key file',
-      fileName: entry.name,
-      type: FileType.any,
-    );
-    if (!mounted || savePath == null || savePath.trim().isEmpty) return;
-
-    final source = File(entry.path);
-    if (!await source.exists()) {
-      if (!mounted) return;
+    // Before the picker: nothing may be awaited between the lock check on its
+    // answer and the copy.
+    final exists = await File(entry.path).exists();
+    if (!mounted) return;
+    if (!exists) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Selected key file was not found.')),
       );
       await _reloadEntries();
       return;
     }
+
+    final savePath = await AppCover.unlessLocked(
+      context,
+      FilePicker.saveFile(
+        dialogTitle: 'Export key file',
+        fileName: entry.name,
+        type: FileType.any,
+      ),
+      notice: 'Vault locked: nothing was exported.',
+    );
+    if (!mounted || savePath == null || savePath.trim().isEmpty) return;
 
     // spec 008 T102: exports go through the domain port, never dart:io.
     await di.sl<DatabaseFileRepository>().copyFile(

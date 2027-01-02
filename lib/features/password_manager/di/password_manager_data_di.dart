@@ -63,14 +63,15 @@ import '../domain/services/apple_autofill_v2_payload_mapper.dart';
 import '../domain/services/vault_autofill_matcher.dart';
 
 /// [keepVaultsOpenWhile] is "a session is unlocked": decrypted vaults stay in
-/// memory only while it holds. The composition root supplies it, since the
-/// session lives in presentation.
+/// memory only while it holds. [endedSessions] counts the sessions that ended.
+/// The composition root supplies both, since the session lives in presentation.
 ///
 /// Without [dropboxAppKey] the build has no Dropbox: nothing of it is
 /// registered and its provider id is unsupported. [isMobile] is for tests.
 void registerPasswordManagerDataDependencies(
   GetIt sl, {
   required bool Function() keepVaultsOpenWhile,
+  required int Function() endedSessions,
   String dropboxAppKey = const String.fromEnvironment('DROPBOX_APP_KEY'),
   bool? isMobile,
 }) {
@@ -162,6 +163,8 @@ void registerPasswordManagerDataDependencies(
       mapper: sl(),
       sharedPreferences: sl(),
       locked: sl<DesktopPasskeyApprovalService>().lockedListenable,
+      lockCheck: () => sl<DesktopPasskeyApprovalService>().lockedNow,
+      endedSessions: endedSessions,
     ),
   );
   // spec 023 T502: the bridge has no UI, so its confirmation is delegated

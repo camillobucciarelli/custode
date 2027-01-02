@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -63,6 +64,7 @@ void main() {
         databaseSyncRepository: syncRepository,
         vaultKdbxService: vaultKdbxService,
         appleAutofillV2Coordinator: appleAutofillV2Coordinator,
+        settingsWait: const Duration(milliseconds: 500),
       );
     });
 
@@ -145,6 +147,159 @@ void main() {
         );
 
         expect(sessionSecretHolder.read(), 'new-secret');
+      });
+    });
+
+    group('a session that ends during a settings change', () {
+      late String databasePath;
+
+      setUp(() async {
+        final tempDir = await Directory.systemTemp.createTemp('vault_ended_');
+        addTearDown(() => tempDir.delete(recursive: true));
+        databasePath = '${tempDir.path}/vault.kdbx';
+        await File(databasePath).writeAsBytes(const [1, 2, 3], flush: true);
+        registryRepository.records = [_recordForTest('db-1', databasePath)];
+        sessionSecretHolder.set('old-secret');
+      });
+
+      Future<DatabaseSettingsUpdateResult> update({
+        String fileName = 'vault.kdbx',
+        bool changePassword = false,
+      }) => coordinator.updateDatabaseSettings(
+        DatabaseSettingsUpdateRequest(
+          currentDatabasePath: databasePath,
+          fileName: fileName,
+          keyFilePath: null,
+          biometricProtectionEnabled: false,
+          changePassword: changePassword,
+          inactivityLockTimeoutSeconds: null,
+          currentPassword: changePassword ? 'old-secret' : null,
+          newPassword: changePassword ? 'new-secret' : null,
+        ),
+      );
+
+      // Runs [end] while the change is writing its profile.
+      void during(Future<void> Function() end, {bool fail = false}) {
+        securityRepository.onNextSave = () async {
+          await end();
+          if (fail) throw Exception('Profile write failed.');
+        };
+      }
+
+      Future<void> lock() =>
+          coordinator.lockVault(currentDatabasePath: databasePath);
+
+      final ends = <String, Future<void> Function()>{
+        'a lock': lock,
+        'a close': () =>
+            coordinator.changeDatabase(currentDatabasePath: databasePath),
+        'a detach': () async => coordinator.handleAppDetached(),
+        'a lock whose autofill clear fails': () async {
+          appleAutofillV2Coordinator.clearError = Exception('no');
+          await expectLater(lock(), throwsException);
+        },
+      };
+
+      for (final MapEntry(key: name, value: end) in ends.entries) {
+        test('$name: a failing rename leaves the vault locked', () async {
+          during(end, fail: true);
+
+          await expectLater(update(fileName: 'new.kdbx'), throwsException);
+
+          expect(sessionSecretHolder.hasSecret, isFalse);
+          expect(File(databasePath).existsSync(), isTrue);
+          expect(registryRepository.records.single.canonicalPath, databasePath);
+        });
+      }
+
+      for (final clearFails in [false, true]) {
+        test('a lock waits for the change, with the secret already gone '
+            '(autofill clear fails: $clearFails)', () async {
+          if (clearFails) {
+            appleAutofillV2Coordinator.clearError = Exception('no');
+          }
+          final writing = Completer<void>();
+          final release = Completer<void>();
+          securityRepository.onNextSave = () {
+            writing.complete();
+            return release.future;
+          };
+          final changing = update(changePassword: true);
+          await writing.future;
+
+          var locked = false;
+          final locking = lock()
+              .catchError((_) {})
+              .whenComplete(() => locked = true);
+          await pumpEventQueue();
+
+          expect(sessionSecretHolder.hasSecret, isFalse);
+          expect(locked, isFalse);
+          release.complete();
+          await changing;
+          await locking;
+        });
+      }
+
+      test('a change that never ends does not keep the lock waiting', () async {
+        final writing = Completer<void>();
+        securityRepository.onNextSave = () {
+          writing.complete();
+          return Completer<void>().future;
+        };
+        unawaited(update(changePassword: true));
+        await writing.future;
+
+        await lock().timeout(const Duration(seconds: 5));
+
+        expect(sessionSecretHolder.hasSecret, isFalse);
+      });
+
+      test('a rename still lands', () async {
+        during(lock);
+
+        final result = await update(fileName: 'new.kdbx');
+
+        expect(sessionSecretHolder.hasSecret, isFalse);
+        expect(File(result.databasePath).existsSync(), isTrue);
+        expect(
+          registryRepository.records.single.canonicalPath,
+          result.databasePath,
+        );
+      });
+
+      test('a password change does not bring the session back', () async {
+        // While re-keying, before the new password would be set.
+        vaultKdbxService.onChange = lock;
+
+        await update(changePassword: true);
+
+        expect(sessionSecretHolder.hasSecret, isFalse);
+        expect(vaultKdbxService.finalizeCount, 1);
+      });
+
+      for (final fail in [false, true]) {
+        test('a later unlock keeps its own secret (fails: $fail)', () async {
+          during(() async {
+            await lock();
+            sessionSecretHolder.set('unlocked-again');
+            sessionSecretHolder.keyFileOverride = (path: '/keys/k');
+          }, fail: fail);
+
+          final done = update(changePassword: true);
+          fail ? await expectLater(done, throwsException) : await done;
+
+          expect(sessionSecretHolder.read(), 'unlocked-again');
+          expect(sessionSecretHolder.keyFileOverride, (path: '/keys/k'));
+        });
+      }
+
+      test('without one, a failed change keeps the session', () async {
+        during(() async {}, fail: true);
+
+        await expectLater(update(changePassword: true), throwsException);
+
+        expect(sessionSecretHolder.read(), 'old-secret');
       });
     });
 
@@ -946,6 +1101,7 @@ class _FakeRegistryRepository implements DatabaseRegistryRepository {
 class _FakeSecurityRepository implements DatabaseSecurityRepository {
   final Map<String, DatabaseSecurityProfile> profiles = {};
   bool failNextSave = false;
+  Future<void> Function()? onNextSave;
 
   @override
   Future<DatabaseSecurityProfile?> getProfile(String databaseId) async {
@@ -959,6 +1115,9 @@ class _FakeSecurityRepository implements DatabaseSecurityRepository {
 
   @override
   Future<void> saveProfile(DatabaseSecurityProfile profile) async {
+    final hook = onNextSave;
+    onNextSave = null;
+    await hook?.call();
     if (failNextSave) {
       failNextSave = false;
       throw Exception('Profile write failed.');
@@ -1011,6 +1170,7 @@ class _FakeSecureDataSource implements SecureDataSource {
 
 class _FakeVaultKdbxService extends VaultKdbxService {
   bool shouldThrowOnChangeMasterPassword = false;
+  Future<void> Function()? onChange;
   String? currentKeyFilePath;
   String? newKeyFilePath;
   String? currentPassword;
@@ -1026,6 +1186,7 @@ class _FakeVaultKdbxService extends VaultKdbxService {
     required String newPassword,
     String? newKeyFilePath,
   }) async {
+    await onChange?.call();
     if (shouldThrowOnChangeMasterPassword) {
       throw Exception('Unable to change password.');
     }

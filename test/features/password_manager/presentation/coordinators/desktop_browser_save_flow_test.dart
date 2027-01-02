@@ -14,10 +14,12 @@ import 'package:password_manager/features/password_manager/data/services/vault_k
 import 'package:password_manager/features/password_manager/domain/errors/newer_password_lost.dart';
 import 'package:password_manager/features/password_manager/domain/models/vault_entry.dart';
 import 'package:password_manager/features/password_manager/presentation/coordinators/desktop_browser_autofill_coordinator.dart';
+import 'package:password_manager/features/password_manager/presentation/coordinators/passkey_coordinator.dart';
 import 'package:password_manager/features/password_manager/presentation/coordinators/session_secret_holder.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../../../../tool/native_host_protocol.dart';
+import 'fake_database_ports.dart';
 
 const _master = 'master';
 const _origin = 'https://example.com';
@@ -33,6 +35,11 @@ void main() {
   late DesktopBrowserSaveService saves;
   late DesktopPasskeyApprovalService approvals;
   late DesktopBrowserAutofillCoordinator coordinator;
+  late DesktopBrowserAutofillRevealBridgeService bridge;
+  late SessionSecretHolder session;
+  // What the shell and its cover would say.
+  late bool overdue;
+  late int locks;
 
   Future<List<VaultEntry>> entries() =>
       vault.loadAllEntries(databasePath: databasePath, password: _master);
@@ -115,17 +122,25 @@ void main() {
     const mapper = DesktopBrowserAutofillMetadataMapper();
     mutex = DatabasePathMutex();
     vault = VaultKdbxService(mutex: mutex);
-    approvals = DesktopPasskeyApprovalService();
+    session = SessionSecretHolder()..set(_master);
+    overdue = false;
+    locks = 0;
+    approvals = DesktopPasskeyApprovalService()..lockCheck = () => overdue;
     saves = DesktopBrowserSaveService(
       mapper: mapper,
       sharedPreferences: await SharedPreferences.getInstance(),
       locked: approvals.lockedListenable,
+      lockCheck: () => approvals.lockedNow,
+      endedSessions: () => session.endedSessions,
     );
-    final bridge = DesktopBrowserAutofillRevealBridgeService(
-      store: store,
-      mapper: mapper,
-      saveService: saves,
-    );
+    bridge =
+        DesktopBrowserAutofillRevealBridgeService(
+            store: store,
+            mapper: mapper,
+            saveService: saves,
+          )
+          ..isLocked = (() => approvals.lockedNow)
+          ..lockCount = (() => locks);
     coordinator = DesktopBrowserAutofillCoordinator(
       store: store,
       mapper: mapper,
@@ -133,7 +148,12 @@ void main() {
       passkeyApprovals: approvals,
       saveService: saves,
       vaultKdbxService: vault,
-      sessionSecretHolder: SessionSecretHolder()..set(_master),
+      sessionSecretHolder: session,
+      passkeyCoordinator: PasskeyCoordinator(
+        vaultKdbxService: vault,
+        sessionSecretHolder: session,
+        databaseFileRepository: FakeDatabaseFileRepository(),
+      ),
     );
     addTearDown(approvals.dispose);
     addTearDown(bridge.stop);
@@ -411,27 +431,118 @@ void main() {
     },
   );
 
-  test('a lock while the file is busy stops the write', () async {
-    for (final known in [false, true]) {
-      if (known) await addEntry();
-      await publish();
-      final id = dataOf(await capture())['proposalId'];
-      final bytes = await File(databasePath).readAsBytes();
-      final busy = Completer<void>();
-      final other = mutex.withDatabaseLock([databasePath], () => busy.future);
-      final accepted = saves.accept(
+  void lockAndUnlock() {
+    locks++;
+    approvals
+      ..locked = true
+      ..locked = false;
+  }
+
+  void endSession() => session
+    ..clear()
+    ..set(_master);
+
+  /// Runs [start] while the file is busy, then [act], then lets it go on.
+  /// The file must be as it was.
+  Future<T> whileBusy<T>(
+    Future<T> Function() start,
+    void Function() act,
+  ) async {
+    final bytes = await File(databasePath).readAsBytes();
+    final busy = Completer<void>();
+    final other = mutex.withDatabaseLock([databasePath], () => busy.future);
+    final pending = start();
+    await Future<void>.delayed(const Duration(seconds: 1));
+    act();
+    busy.complete();
+    await other;
+    final result = await pending;
+    expect(await File(databasePath).readAsBytes(), bytes);
+    approvals
+      ..locked = false
+      ..lockCheck = () => overdue;
+    overdue = false;
+    return result;
+  }
+
+  Future<BrowserSaveResult> accept(Object? id, {required bool known}) =>
+      saves.accept(
         id! as String,
         origin: _origin,
         kind: known ? BrowserSaveKind.update : BrowserSaveKind.save,
       );
-      await Future<void>.delayed(const Duration(seconds: 1));
-      approvals.locked = true;
-      busy.complete();
-      await other;
-      expect(await accepted, BrowserSaveResult.gone);
-      expect(await File(databasePath).readAsBytes(), bytes);
-      approvals.locked = false;
+
+  for (final (name, act) in <(String, void Function())>[
+    ('a lock', () => approvals.locked = true),
+    ('a lock that is due but not up yet', () => overdue = true),
+    ('a lock lifted again', lockAndUnlock),
+    ('a session that ended, with the next one open', endSession),
+  ]) {
+    test('$name while the file is busy stops a save and a passkey', () async {
+      for (final known in [false, true]) {
+        final entryId = known ? await addEntry() : null;
+        await publish();
+        final id = dataOf(await capture())['proposalId'];
+        expect(
+          await whileBusy(() => accept(id, known: known), act),
+          BrowserSaveResult.gone,
+        );
+        final passkey = await whileBusy(
+          () => bridge.writePasskey!(
+            entryId: entryId,
+            relyingPartyId: 'example.com',
+            username: 'alice',
+            userHandle: null,
+            replaceExisting: false,
+            userVerified: false,
+          ),
+          act,
+        );
+        expect(passkey.reason, 'vault_locked');
+        expect(passkey.credentialId, isNull);
+      }
+    });
+  }
+
+  test('a lock while the new file is being encrypted stops the save', () async {
+    for (final known in [false, true]) {
+      if (known) await addEntry();
+      await publish();
+      final id = dataOf(await capture())['proposalId'];
+      final result = await whileBusy(
+        () => accept(id, known: known),
+        // The next question comes right before the encryption starts.
+        () => approvals.lockCheck = () {
+          approvals.lockCheck = null;
+          scheduleMicrotask(lockAndUnlock);
+          return false;
+        },
+      );
+      expect(result, BrowserSaveResult.gone);
     }
+  });
+
+  test('a login waiting for an answer goes with its session or a due lock, '
+      'and none is taken in', () async {
+    await publish();
+    final ended = dataOf(await capture())['proposalId'];
+    endSession();
+    expect(dataOf(await offerOn(ended)), isEmpty);
+    expect(await accept(ended, known: false), BrowserSaveResult.gone);
+
+    final id = dataOf(await capture())['proposalId'];
+    overdue = true;
+    expect(await accept(id, known: false), BrowserSaveResult.gone);
+    expect(
+      saves.capture(
+        origin: _origin,
+        username: 'bob',
+        password: 'x',
+        isNewPassword: false,
+      ),
+      isNull,
+    );
+    expect(await entries(), isEmpty);
   });
 
   test('an account a sync brings in meanwhile is neither doubled nor left '

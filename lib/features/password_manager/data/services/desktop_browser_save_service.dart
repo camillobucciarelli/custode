@@ -50,7 +50,8 @@ typedef BrowserSaveDecision = ({
 /// the password of that entry. `isAgreed` is asked right before the write, with
 /// the vault held, about what the file holds then: all its entries, or the one
 /// to update. On a no, or when that entry is gone, `write` answers false and
-/// has written nothing.
+/// has written nothing. `isOpen` is asked once more when the new file is ready
+/// to replace the old one: encrypting it can take seconds.
 typedef BrowserSaveVault = ({
   List<VaultEntry> entries,
   Future<List<VaultEntry>> Function() loadEntries,
@@ -60,6 +61,7 @@ typedef BrowserSaveVault = ({
     required String username,
     required String password,
     required bool Function(List<VaultEntry> now) isAgreed,
+    required bool Function() isOpen,
   })
   write,
 });
@@ -75,6 +77,8 @@ class DesktopBrowserSaveService {
     required this.mapper,
     required this.sharedPreferences,
     this.locked,
+    this.lockCheck,
+    this.endedSessions,
     DateTime Function()? clock,
   }) : _clock = clock ?? DateTime.now,
        _neverSites = ValueNotifier(
@@ -98,6 +102,14 @@ class DesktopBrowserSaveService {
   /// True while the app shows its lock. The vault is still bound then and the
   /// bridge still up, but nothing is taken in, shown or written.
   final ValueListenable<bool>? locked;
+
+  /// The same by the clock: after a sleep an answer can arrive before the
+  /// timer that sets [locked].
+  final bool Function()? lockCheck;
+
+  /// Counts the sessions that ended, so that a login of one never reaches the
+  /// next, even of the same vault.
+  final int Function()? endedSessions;
   final DateTime Function() _clock;
   final ValueNotifier<List<String>> _neverSites;
   final _random = Random.secure();
@@ -109,11 +121,12 @@ class DesktopBrowserSaveService {
 
   /// Changes with a lock or another database, not with a reload of this one.
   int _session = 0;
+  (int, int) get _openSession => (_session, endedSessions?.call() ?? 0);
 
   /// The bridge advertises the capability only while this holds.
   bool get isBound => _vault != null;
 
-  bool get isLocked => locked?.value ?? false;
+  bool get isLocked => (lockCheck?.call() ?? false) || (locked?.value ?? false);
 
   @visibleForTesting
   int get pendingCount => _pending.length;
@@ -134,7 +147,7 @@ class DesktopBrowserSaveService {
   }
 
   void _onLock() {
-    if (isLocked) _forgetAll();
+    if (locked!.value) _forgetAll();
   }
 
   /// An accept already on its way writes nothing after this.
@@ -164,6 +177,7 @@ class DesktopBrowserSaveService {
       password: password,
       isNewPassword: isNewPassword,
       expiresAt: _clock().add(lifetime),
+      session: _openSession,
     );
     final decision = _decide(save, vault.entries);
     if (decision == null) return null;
@@ -202,10 +216,10 @@ class DesktopBrowserSaveService {
       refusedSite.value = origin;
       return BrowserSaveResult.refused;
     }
-    final session = _session;
+    // False from the first lock on, unlocked again or not.
+    bool isOpen() => !isLocked && save.session == _openSession;
     try {
       final decision = _decide(save, await vault.loadEntries());
-      bool isOpen() => session == _session;
       if (!isOpen()) return BrowserSaveResult.gone;
       if (decision == null || decision.kind != kind) {
         return BrowserSaveResult.changed;
@@ -215,6 +229,7 @@ class DesktopBrowserSaveService {
         origin: origin,
         username: decision.username,
         password: save.password,
+        isOpen: isOpen,
         // A lock, a sync or an edit may have come since the file was read.
         isAgreed: (now) => isOpen() && _decide(save, now) == decision,
       );
@@ -358,8 +373,10 @@ class DesktopBrowserSaveService {
   /// A suspended computer stalls timers, so the age is checked on use too.
   _PendingSave? _live(String id, String origin) {
     final save = _pending[id];
-    if (save == null || save.origin != origin) return null;
-    if (_clock().isBefore(save.expiresAt)) return save;
+    if (save == null || save.origin != origin || isLocked) return null;
+    if (_clock().isBefore(save.expiresAt) && save.session == _openSession) {
+      return save;
+    }
     _drop(id);
     return null;
   }
@@ -374,6 +391,7 @@ class _PendingSave {
     required this.password,
     required this.isNewPassword,
     required this.expiresAt,
+    required this.session,
   });
 
   final String origin;
@@ -381,6 +399,7 @@ class _PendingSave {
   final String password;
   final bool isNewPassword;
   final DateTime expiresAt;
+  final (int, int) session;
   Timer? expiry;
 
   /// The password an update would replace, as it was at the submit.

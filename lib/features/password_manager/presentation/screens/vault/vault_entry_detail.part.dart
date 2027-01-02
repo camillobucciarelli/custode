@@ -190,7 +190,11 @@ class _EntryDetailPanelState extends State<_EntryDetailPanel> {
     // Captured before the await: the detail can be rebuilt or replaced while
     // the system folder picker is open.
     final bloc = context.read<VaultBloc>();
-    final directory = await FilePicker.getDirectoryPath();
+    final directory = await AppCover.unlessLocked(
+      context,
+      FilePicker.getDirectoryPath(),
+      notice: _kLockedExportNotice,
+    );
     if (directory == null) return;
     bloc.add(
       ExportVaultAttachment(
@@ -865,6 +869,17 @@ class _MetadataGrid extends StatelessWidget {
 Future<bool> _resolveRevealPermission(
   BuildContext context,
   String databasePath,
+) async =>
+    // A yes given across a lock is no yes: the user asks again.
+    await AppCover.unlessLocked(
+      context,
+      _askRevealPermission(context, databasePath),
+    ) ??
+    false;
+
+Future<bool> _askRevealPermission(
+  BuildContext context,
+  String databasePath,
 ) async {
   bool biometricEnabled;
   try {
@@ -893,7 +908,10 @@ Future<bool> _resolveRevealPermission(
     return true;
   }
 
-  if (!context.mounted) return false;
+  // Behind a lock there is nobody to offer the fallback to.
+  if (!context.mounted || (AppCover.maybeOf(context)?.blocks ?? false)) {
+    return false;
+  }
   return await _showBiometricRevealGate(context, databasePath) == true;
 }
 

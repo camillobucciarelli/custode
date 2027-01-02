@@ -10,6 +10,7 @@ import 'package:password_manager/features/password_manager/domain/errors/newer_p
 import 'package:password_manager/features/password_manager/presentation/bloc/vault/vault_bloc.dart';
 import 'package:password_manager/features/password_manager/presentation/bloc/vault/vault_event.dart';
 import 'package:password_manager/features/password_manager/presentation/coordinators/vault_session_coordinator.dart';
+import 'package:password_manager/features/password_manager/presentation/screens/vault_screen.dart';
 import 'package:password_manager/injection_container.dart' as di;
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -58,7 +59,13 @@ class _Biometric implements BiometricDataSource {
 }
 
 void main() {
-  tearDown(resetVaultShellTestDi);
+  // How far the wall clock is ahead of the timers: time spent asleep.
+  var asleep = Duration.zero;
+  setUp(() => asleep = Duration.zero);
+  tearDown(() async {
+    debugLockOverlayNowOverride = DateTime.now;
+    await resetVaultShellTestDi();
+  });
 
   late NavigationFixtureVaultKdbxService kdbx;
   late DesktopBrowserSaveService saves;
@@ -69,6 +76,7 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
+    debugLockOverlayNowOverride = () => tester.binding.clock.now().add(asleep);
     kdbx = NavigationFixtureVaultKdbxService()
       ..updateFailure = const NewerPasswordLost('Newer-Pass-7q!m');
     final shell = await pumpableVaultShell(
@@ -230,6 +238,48 @@ void main() {
     await tester.pumpAndSettle();
     expect(kdbx.calls, hasLength(1));
     expect(find.text(_question), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('an answer on wake, before any tick, is none: locked, and asked '
+      'again after the unlock', (tester) async {
+    final bloc = await pump(tester);
+    bloc.add(_edit);
+    await tester.pumpAndSettle();
+    kdbx.updateFailure = null;
+    asleep = const Duration(hours: 8);
+    await tester.tap(find.text('Replace'));
+    await tester.pump();
+    expect(kdbx.calls, hasLength(1));
+    await tester.pumpAndSettle();
+    expect(lockCover, findsOneWidget);
+    expect(kdbx.calls, hasLength(1));
+    await unlock(tester);
+    expect(find.text(_question), findsOneWidget);
+    await tester.tap(find.text('Keep the newer one'));
+    await tester.pumpAndSettle();
+    expect(kdbx.calls, hasLength(2));
+
+    saves.refusedSite.value = 'https://example.com';
+    await tester.pumpAndSettle();
+    biometric.accepts = false;
+    asleep += const Duration(hours: 8);
+    await tester.tap(find.text('OK'));
+    await tester.pumpAndSettle();
+    expect(lockCover, findsOneWidget);
+    expect(saves.refusedSite.value, isNotNull);
+    await unlock(tester);
+    expect(find.text(_refusal), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('on wake, before any tick, nothing is asked', (tester) async {
+    await pump(tester);
+    asleep = const Duration(hours: 8);
+    saves.refusedSite.value = 'https://example.com';
+    await tester.pump();
+    expect(find.text(_refusal, skipOffstage: false), findsNothing);
+    expect(lockCover, findsOneWidget);
     await tester.pumpWidget(const SizedBox());
   });
 

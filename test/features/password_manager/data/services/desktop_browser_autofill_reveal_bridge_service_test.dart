@@ -1142,6 +1142,153 @@ void main() {
     });
   });
 
+  group('while the app is locked', () {
+    /// The four routes that give out a credential or say the vault is open.
+    Future<Map<String, _RevealHttpResponse>> askAll(
+      DesktopBrowserAutofillBridgeDescriptor descriptor,
+    ) async => {
+      for (final (path, body) in [
+        (
+          '/reveal',
+          <String, Object?>{
+            'databaseId': descriptor.databaseId,
+            'entryId': 'entry-1',
+            'origin': 'https://example.com',
+          },
+        ),
+        ('/overlay-reveal', _overlayBody(descriptor)),
+        ('/generate-pending', _generateBody(descriptor)),
+        ('/status', <String, Object?>{}),
+      ])
+        path: await _postBridge(descriptor: descriptor, path: path, body: body),
+    };
+
+    void expectLocked(_RevealHttpResponse response) {
+      expect(response.statusCode, HttpStatus.locked);
+      expect(
+        (response.json['error']! as Map<String, Object?>)['code'],
+        'app_bridge_unavailable',
+      );
+      expect(response.json, isNot(contains('data')));
+    }
+
+    test(
+      'every route answers as unavailable and nothing counts as a fill',
+      () async {
+        final bridge = await _startGenerationBridge();
+        var fills = 0;
+        bridge.service
+          ..isLocked = (() => true)
+          ..onCredentialFilled = () => fills++;
+
+        final responses = await askAll(bridge.descriptor);
+
+        responses.values.forEach(expectLocked);
+        expect(bridge.pending.pendingCount, 0);
+        expect(fills, 0);
+      },
+    );
+
+    test('only a credential that leaves counts as a fill', () async {
+      final bridge = await _startOverlayBridge();
+      var fills = 0;
+      bridge.service.onCredentialFilled = () => fills++;
+
+      await _postBridge(
+        descriptor: bridge.descriptor,
+        path: '/status',
+        body: const {},
+      );
+      await _postBridge(
+        descriptor: bridge.descriptor,
+        path: '/overlay-reveal',
+        body: _overlayBody(bridge.descriptor, entryId: 'no-such-entry'),
+      );
+      await _postBridge(
+        descriptor: bridge.descriptor,
+        body: {
+          'databaseId': bridge.descriptor.databaseId,
+          'entryId': 'entry-1',
+          'origin': 'https://evil.example',
+        },
+      );
+      expect(fills, 0);
+
+      await _postBridge(
+        descriptor: bridge.descriptor,
+        path: '/overlay-reveal',
+        body: _overlayBody(bridge.descriptor),
+      );
+      expect(fills, 1);
+      await _postBridge(
+        descriptor: bridge.descriptor,
+        body: {
+          'databaseId': bridge.descriptor.databaseId,
+          'entryId': 'entry-1',
+          'origin': 'https://example.com',
+        },
+      );
+      expect(fills, 2);
+    });
+
+    test('a lock during an awaited overlay reveal keeps the secret', () async {
+      final bridge = await _startOverlayBridge();
+      var locked = false;
+      var fills = 0;
+      bridge.service
+        ..isLocked = (() => locked)
+        ..onCredentialFilled = (() => fills++)
+        ..debugBeforeOverlayRevealResponse = () async {
+          locked = true;
+        };
+
+      final response = await _postBridge(
+        descriptor: bridge.descriptor,
+        path: '/overlay-reveal',
+        body: _overlayBody(bridge.descriptor),
+      );
+
+      expectLocked(response);
+      expect(fills, 0);
+    });
+
+    test(
+      'a lock during an awaited generation keeps and holds nothing',
+      () async {
+        final bridge = await _startGenerationBridge();
+        var locked = false;
+        bridge.service
+          ..isLocked = (() => locked)
+          ..debugBeforeGeneratePendingResponse = () async {
+            locked = true;
+          };
+
+        final response = await _postBridge(
+          descriptor: bridge.descriptor,
+          path: '/generate-pending',
+          body: _generateBody(bridge.descriptor),
+        );
+
+        expectLocked(response);
+        expect(bridge.pending.pendingCount, 0);
+      },
+    );
+
+    test('the passkey routes keep their own handling', () async {
+      final bridge = await _startOverlayBridge();
+      bridge.service.isLocked = () => true;
+
+      final response = await _postBridge(
+        descriptor: bridge.descriptor,
+        path: '/passkey-assert',
+        body: const {},
+      );
+
+      expect(response.statusCode, HttpStatus.ok);
+      expect(response.json['data'], {'reason': 'declined'});
+    });
+  });
+
   // ===========================================================================
   // spec 023 T502 — `/passkey-assert`: the app signs, nothing else sees the
   // key (FR-013a), and the user authorises every signature (FR-015).
@@ -1162,6 +1309,7 @@ void main() {
       bool canVerify = true,
       Future<bool> Function(String reason)? verify,
       Duration budget = const Duration(seconds: 85),
+      _Lock? lock,
     }) async {
       final directory = await Directory.systemTemp.createTemp('kv-passkey-');
       final store = DesktopBrowserAutofillCacheStore(directory: directory);
@@ -1179,6 +1327,7 @@ void main() {
         verifyUser: verify ?? (_) async => true,
         passkeyRequestBudget: budget,
       );
+      lock?.guard(service);
       addTearDown(service.stop);
       addTearDown(() => directory.delete(recursive: true));
 
@@ -1811,6 +1960,27 @@ void main() {
       expect((await pending).json['data'], {'reason': 'not_verified'});
     });
 
+    for (final (name, during) in _lockDuringCheck) {
+      test('$name during the system check signs nothing', () async {
+        final lock = _Lock();
+        final (:descriptor, prompts: _) = await startWithPasskey(
+          lock: lock,
+          verify: (_) async {
+            during(lock);
+            return true;
+          },
+        );
+
+        final response = await _postBridge(
+          descriptor: descriptor,
+          path: '/passkey-assert',
+          body: body(descriptor),
+        );
+
+        expect((response.json['data']! as Map)['reason'], 'declined');
+      });
+    }
+
     // ---- US3: /passkey-create ------------------------------------------
 
     Future<
@@ -1837,6 +2007,7 @@ void main() {
       bool canVerify = true,
       Future<bool> Function(String reason)? verify,
       List<bool>? verifiedWrites,
+      _Lock? lock,
     }) async {
       final directory = await Directory.systemTemp.createTemp('kv-pk-create-');
       final store = DesktopBrowserAutofillCacheStore(directory: directory);
@@ -1848,6 +2019,7 @@ void main() {
         canVerifyUser: () async => canVerify,
         verifyUser: verify ?? (_) async => true,
       );
+      lock?.guard(service);
       if (withHooks) {
         service
           ..confirmPasskeyCreation = (prompt) async {
@@ -1907,6 +2079,43 @@ void main() {
       'username': 'ada',
       'userHandle': ?userHandle,
     };
+
+    for (final (name, during) in _lockDuringCheck) {
+      test('$name during the system check creates nothing', () async {
+        final lock = _Lock();
+        final (:descriptor, prompts: _, :writes) = await startForCreate(
+          lock: lock,
+          verify: (_) async {
+            during(lock);
+            return true;
+          },
+        );
+
+        final response = await _postBridge(
+          descriptor: descriptor,
+          path: '/passkey-create',
+          body: createBody(descriptor),
+        );
+
+        expect((response.json['data']! as Map)['reason'], 'declined');
+        expect(writes, isEmpty);
+      });
+    }
+
+    test('a lock before the request is the prompt\'s to refuse', () async {
+      // The arrival stays open: the app declines, or waits for the unlock.
+      final lock = _Lock()..count = 3;
+      final (:descriptor, :prompts, :writes) = await startForCreate(lock: lock);
+
+      final response = await _postBridge(
+        descriptor: descriptor,
+        path: '/passkey-create',
+        body: createBody(descriptor),
+      );
+
+      expect(response.json['ok'], isTrue);
+      expect(writes, hasLength(1));
+    });
 
     test('creates after the user chooses a record', () async {
       final (:descriptor, :prompts, :writes) = await startForCreate();
@@ -2523,6 +2732,27 @@ Map<String, Object?> _overlayBody(
     'bridgeGeneration': bridgeGeneration ?? descriptor.bridgeGeneration,
   };
 }
+
+class _Lock {
+  bool locked = false;
+  int count = 0;
+
+  void guard(DesktopBrowserAutofillRevealBridgeService service) => service
+    ..isLocked = (() => locked)
+    ..lockCount = (() => count);
+}
+
+final _lockDuringCheck = <(String, void Function(_Lock))>[
+  (
+    'a lock',
+    (lock) {
+      lock.locked = true;
+      lock.count++;
+    },
+  ),
+  // Already lifted when the check answers: only the count tells.
+  ('a lock and unlock', (lock) => lock.count++),
+];
 
 Future<_RevealHttpResponse> _postBridge({
   required DesktopBrowserAutofillBridgeDescriptor descriptor,

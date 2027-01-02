@@ -13,15 +13,18 @@ final class VaultShellSession {
     required VoidCallback this._onUserActivity,
     required Future<void> Function(String databasePath)
     this._lockAndReauthenticate,
+    required Future<void> Function(Future<String> rename) this._followRename,
   });
 
   final ValueNotifier<bool> _locked = ValueNotifier<bool>(false);
   VoidCallback? _onUserActivity;
   Future<void> Function(String databasePath)? _lockAndReauthenticate;
 
-  /// True while the shell's lock overlay is up. The overlay is a widget in
-  /// the shell's body, so it cannot cover a route: a surface above it watches
-  /// this and dismisses itself.
+  Future<void> Function(Future<String> rename)? _followRename;
+
+  /// True while the shell's lock is up. The lock covers every route; a surface
+  /// watches this only to drop what must not survive it, like a revealed
+  /// secret.
   ValueListenable<bool> get locked => _locked;
   bool get isLocked => _locked.value;
   set isLocked(bool value) => _locked.value = value;
@@ -41,8 +44,18 @@ final class VaultShellSession {
     await lock(databasePath);
   }
 
+  /// Replaces the shell once [rename] gives the database's new path: with the
+  /// vault, or with the unlock screen if a lock landed meanwhile. Throws what
+  /// [rename] throws.
+  Future<void> followRename(Future<String> rename) async {
+    final follow = _followRename;
+    if (follow == null) return;
+    await follow(rename);
+  }
+
   void dispose() {
     _onUserActivity = null;
+    _followRename = null;
     _lockAndReauthenticate = null;
     _locked.dispose();
   }

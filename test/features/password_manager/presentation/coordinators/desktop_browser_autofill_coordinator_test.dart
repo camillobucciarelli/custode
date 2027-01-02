@@ -428,6 +428,7 @@ class _RecordingKdbxService implements VaultKdbxService {
     required String entryId,
     required VaultPasskey passkey,
     bool replaceExisting = false,
+    bool Function()? isOpen,
   }) async {
     lastKeyFilePath = keyFilePath;
     lastPasskey = passkey;

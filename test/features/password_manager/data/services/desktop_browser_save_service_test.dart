@@ -48,6 +48,7 @@ void main() {
                 required username,
                 required password,
                 required isAgreed,
+                required isOpen,
               }) async {
                 if (writeError case final error?) throw error;
                 await beforeWrite?.call();

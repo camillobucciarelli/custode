@@ -81,7 +81,14 @@ class VaultSessionCoordinator {
     this.appleAutofillV2Coordinator = const NoopAppleAutofillV2Coordinator(),
     this.syncMergeCoordinator,
     this.onDatabaseClosed,
+    this.settingsWait = settingsChangeWait,
   });
+
+  /// How long a full lock waits for a settings change still running, so that a
+  /// re-key cannot end under a session unlocked meanwhile. Bounded: a change
+  /// that never ends must not keep the unlock screen away.
+  static const settingsChangeWait = Duration(seconds: 30);
+  final Duration settingsWait;
 
   /// What else must not outlive the open database; a lock keeps it.
   final Future<void> Function()? onDatabaseClosed;
@@ -181,8 +188,15 @@ class VaultSessionCoordinator {
   Future<void> lockVault({required String currentDatabasePath}) async {
     await _invalidateSyncMerge(currentDatabasePath);
     sessionSecretHolder.clear();
-    await appleAutofillV2Coordinator.clearCredentials();
+    try {
+      await appleAutofillV2Coordinator.clearCredentials();
+    } finally {
+      await _settling?.timeout(settingsWait, onTimeout: () {});
+    }
   }
+
+  /// Completes when no settings change is running any more.
+  Future<void>? _settling;
 
   /// spec-011 FR-2: on `AppLifecycleState.detached` only the in-memory
   /// session secret is dropped. The keystore holds at most the per-database
@@ -233,7 +247,21 @@ class VaultSessionCoordinator {
 
   Future<DatabaseSettingsUpdateResult> updateDatabaseSettings(
     DatabaseSettingsUpdateRequest request,
+  ) {
+    final change = _updateDatabaseSettings(request);
+    final ignored = change.then<void>((_) {}, onError: (_) {});
+    final before = _settling;
+    _settling = before == null ? ignored : before.then((_) => ignored);
+    return change;
+  }
+
+  Future<DatabaseSettingsUpdateResult> _updateDatabaseSettings(
+    DatabaseSettingsUpdateRequest request,
   ) async {
+    // A lock or close can land at any await below. The data is still written;
+    // the session is then left alone.
+    final session = sessionSecretHolder.endedSessions;
+    bool ended() => sessionSecretHolder.endedSessions != session;
     final normalizedName = _normalizeFileName(request.fileName);
     final normalizedKeyFilePath = _normalizeKeyFilePath(request.keyFilePath);
     if (normalizedKeyFilePath != null &&
@@ -351,7 +379,7 @@ class VaultSessionCoordinator {
         );
       }
 
-      if (request.changePassword) {
+      if (request.changePassword && !ended()) {
         sessionSecretHolder.set(newPassword!);
       }
       // spec-011 FR-3/FR-5: the keystore mirrors the biometric flag being
@@ -378,7 +406,7 @@ class VaultSessionCoordinator {
         ),
       );
       await databaseSecurityRepository.saveProfile(profile);
-      sessionSecretHolder.keyFileOverride = null;
+      if (!ended()) sessionSecretHolder.keyFileOverride = null;
 
       if (credentialChange != null) {
         try {
@@ -403,6 +431,7 @@ class VaultSessionCoordinator {
         databasePath: currentPath,
         keyFilePath: currentKeyFilePath,
         password: storedPassword,
+        sessionEnded: ended,
       );
       if (mappingMoved) {
         try {
@@ -431,6 +460,7 @@ class VaultSessionCoordinator {
     required String databasePath,
     required String? keyFilePath,
     required String? password,
+    required bool Function() sessionEnded,
   }) async {
     try {
       await databaseRegistryRepository.upsert(record);
@@ -443,10 +473,13 @@ class VaultSessionCoordinator {
       }
     } catch (_) {}
     try {
-      if (password == null) {
-        sessionSecretHolder.clear();
-      } else {
-        sessionSecretHolder.set(password);
+      // Asked here: the awaits above give a lock time to land.
+      if (!sessionEnded()) {
+        if (password == null) {
+          sessionSecretHolder.clear();
+        } else {
+          sessionSecretHolder.set(password);
+        }
       }
       // spec-011 FR-3: re-establish the keystore entry only when the
       // restored profile has biometric protection enabled (FR-5 keeps it

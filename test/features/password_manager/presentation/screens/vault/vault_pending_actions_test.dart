@@ -144,21 +144,24 @@ void main() {
     await tester.pump(const Duration(minutes: 6));
   });
 
-  testWidgets('an open save prompt closes on lock, keeps the capture, and '
-      'returns after the unlock', (tester) async {
-    final client = _Client()..token = 't1';
-    final unlock = await pumpShell(tester, capture: client);
-    expect(find.text(_savePrompt), findsOneWidget);
+  testWidgets(
+    'an open save prompt is covered by the lock, keeps the capture, and '
+    'is there after the unlock',
+    (tester) async {
+      final client = _Client()..token = 't1';
+      final unlock = await pumpShell(tester, capture: client);
+      expect(find.text(_savePrompt), findsOneWidget);
 
-    await leaveAndReturn(tester, longEnoughToLock: true);
-    expect(find.text(_savePrompt), findsNothing);
-    expect(client.resolved, isEmpty);
+      await leaveAndReturn(tester, longEnoughToLock: true);
+      expect(find.text(_savePrompt).hitTestable(), findsNothing);
+      expect(client.resolved, isEmpty);
 
-    unlock.complete(true);
-    await tester.pumpAndSettle();
-    expect(find.text(_savePrompt), findsOneWidget);
-    await tester.pump(const Duration(minutes: 6));
-  });
+      unlock.complete(true);
+      await tester.pumpAndSettle();
+      expect(find.text(_savePrompt), findsOneWidget);
+      await tester.pump(const Duration(minutes: 6));
+    },
+  );
 
   testWidgets('a second capture is asked about after the first, and both '
       'wait', (tester) async {
@@ -214,8 +217,8 @@ void main() {
     expect(find.text(_otpPrompt), findsOneWidget);
   });
 
-  testWidgets('the editor behind Review closes on lock and the link is asked '
-      'about again', (tester) async {
+  testWidgets('the editor behind Review is covered by the lock '
+      'and kept', (tester) async {
     final unlock = await pumpShell(tester);
     di.sl<OtpAuthDeepLinkCoordinator>().receiveUrl(_otpUrl);
     await tester.pumpAndSettle();
@@ -225,12 +228,12 @@ void main() {
     expect(editor, findsOneWidget);
 
     await leaveAndReturn(tester, longEnoughToLock: true);
-    expect(editor, findsNothing);
-    expect(find.text(_otpPrompt), findsNothing);
+    expect(editor.hitTestable(), findsNothing);
 
     unlock.complete(true);
     await tester.pumpAndSettle();
-    expect(find.text(_otpPrompt), findsOneWidget);
+    expect(editor.hitTestable(), findsOneWidget);
+    expect(find.text(_otpPrompt), findsNothing);
   });
 
   testWidgets('pending associations are read again on resume', (tester) async {
@@ -247,22 +250,25 @@ void main() {
     expect(find.byType(AlertDialog), findsNothing);
   });
 
-  testWidgets('Waiting closes on lock and the link is still there after the '
-      'unlock', (tester) async {
-    final associations = _Associations()..pending = [_association];
-    final unlock = await pumpShell(tester, associations: associations);
-    await tester.tap(find.byKey(const ValueKey('waiting-row')));
-    await tester.pumpAndSettle();
-    expect(find.text(_linkCard), findsOneWidget);
+  testWidgets(
+    'Waiting is covered by the lock and the link is still there after the '
+    'unlock',
+    (tester) async {
+      final associations = _Associations()..pending = [_association];
+      final unlock = await pumpShell(tester, associations: associations);
+      await tester.tap(find.byKey(const ValueKey('waiting-row')));
+      await tester.pumpAndSettle();
+      expect(find.text(_linkCard), findsOneWidget);
 
-    await leaveAndReturn(tester, longEnoughToLock: true);
-    expect(find.text(_linkCard), findsNothing);
-    expect(associations.cleared, isEmpty);
+      await leaveAndReturn(tester, longEnoughToLock: true);
+      expect(find.text(_linkCard).hitTestable(), findsNothing);
+      expect(associations.cleared, isEmpty);
 
-    unlock.complete(true);
-    await tester.pumpAndSettle();
-    expect(find.text('1 item waiting'), findsOneWidget);
-  });
+      unlock.complete(true);
+      await tester.pumpAndSettle();
+      expect(find.text(_linkCard).hitTestable(), findsOneWidget);
+    },
+  );
 
   testWidgets('an association whose entry is gone is discarded', (
     tester,

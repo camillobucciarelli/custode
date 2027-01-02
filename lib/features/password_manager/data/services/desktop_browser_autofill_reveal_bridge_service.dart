@@ -268,6 +268,29 @@ class DesktopBrowserAutofillRevealBridgeService {
   })?
   writePasskey;
 
+  /// Whether the app is locked over a running bridge. Every route that gives
+  /// out a credential or says the vault is open then answers as if the app
+  /// were closed. The passkey routes ask in the app, which declines while
+  /// locked.
+  bool Function()? isLocked;
+
+  /// How many locks there have been: one lifted again before [isLocked] is
+  /// asked still counts.
+  int Function()? lockCount;
+
+  /// A credential has just left for the browser: the user is using the vault.
+  void Function()? onCredentialFilled;
+
+  bool get _locked => isLocked?.call() ?? false;
+  int get _locks => lockCount?.call() ?? 0;
+
+  /// Whether the app is locked, or was since [approvedAt]: the system check is
+  /// answered in the system's own dialog, which the app's lock does not reach.
+  bool _lockedSince(int approvedAt) => _locked || _locks != approvedAt;
+
+  Future<void> _writeLocked(HttpRequest request) =>
+      _writeError(request, HttpStatus.locked, 'app_bridge_unavailable');
+
   /// Whether this system can check who the user is: Touch ID or the login
   /// password on a Mac, Windows Hello. Null, or false, on a system that cannot.
   final Future<bool> Function()? canVerifyUser;
@@ -503,6 +526,12 @@ class DesktopBrowserAutofillRevealBridgeService {
         _browserSeen = true;
       }
 
+      final passkeyRoute = request.uri.path.startsWith('/passkey-');
+      if (!passkeyRoute && _locked) {
+        await _writeLocked(request);
+        return;
+      }
+
       if (request.uri.path == '/status') {
         await _writeJson(request, HttpStatus.ok, {
           'ok': true,
@@ -521,6 +550,11 @@ class DesktopBrowserAutofillRevealBridgeService {
       );
       if (payload == null) {
         await _writeError(request, HttpStatus.badRequest, 'invalid_request');
+        return;
+      }
+      // Reading the body took time.
+      if (!passkeyRoute && _locked) {
+        await _writeLocked(request);
         return;
       }
 
@@ -589,6 +623,7 @@ class DesktopBrowserAutofillRevealBridgeService {
         return;
       }
 
+      onCredentialFilled?.call();
       await _writeJson(request, HttpStatus.ok, {
         'ok': true,
         'data': {
@@ -693,6 +728,12 @@ class DesktopBrowserAutofillRevealBridgeService {
       return;
     }
 
+    // No await between this check and the write.
+    if (_locked) {
+      await _writeLocked(request);
+      return;
+    }
+    onCredentialFilled?.call();
     await _writeJson(request, HttpStatus.ok, {
       'ok': true,
       'data': {
@@ -809,6 +850,7 @@ class DesktopBrowserAutofillRevealBridgeService {
       return;
     }
     final (_, passkey) = matches[chosen];
+    final approvedAt = _locks;
 
     final userVerified = needsVerification;
     if (userVerified &&
@@ -831,6 +873,12 @@ class DesktopBrowserAutofillRevealBridgeService {
         durable.databaseId != databaseId ||
         durable.bridgeGeneration != _bridgeGeneration) {
       await _writeError(request, HttpStatus.conflict, 'stale_session');
+      return;
+    }
+
+    // Nothing is awaited from here to the signature.
+    if (_lockedSince(approvedAt)) {
+      await _writePasskeyRefusal(request, 'declined');
       return;
     }
 
@@ -957,6 +1005,7 @@ class DesktopBrowserAutofillRevealBridgeService {
       return;
     }
 
+    final approvedAt = _locks;
     // Nothing is created for an excluded passkey, so there is nothing to
     // verify.
     final userVerified = excluded == null && needsVerification;
@@ -979,6 +1028,12 @@ class DesktopBrowserAutofillRevealBridgeService {
         durable.databaseId != databaseId ||
         durable.bridgeGeneration != _bridgeGeneration) {
       await _writeError(request, HttpStatus.conflict, 'stale_session');
+      return;
+    }
+
+    // Before either answer below, with nothing awaited up to the write.
+    if (_lockedSince(approvedAt)) {
+      await _writePasskeyRefusal(request, 'declined');
       return;
     }
 
@@ -1375,6 +1430,10 @@ class DesktopBrowserAutofillRevealBridgeService {
 
     // Latest *committed* app settings — never anything from the caller.
     final settings = await settingsRepository.read();
+    if (_locked) {
+      await _writeLocked(request);
+      return;
+    }
     final password = passwordGenerator.generate(settings.toOptions());
     final pending = pendingGeneration.create(
       databaseId: databaseId!,
@@ -1407,6 +1466,11 @@ class DesktopBrowserAutofillRevealBridgeService {
         durable.bridgeGeneration != bridgeGeneration) {
       pendingGeneration.reject(pending.id);
       await _writeError(request, HttpStatus.conflict, 'stale_session');
+      return;
+    }
+    if (_locked) {
+      pendingGeneration.reject(pending.id);
+      await _writeLocked(request);
       return;
     }
 

@@ -2,11 +2,13 @@ import 'dart:async';
 
 import 'package:equatable/equatable.dart';
 import 'package:flutter/foundation.dart';
+
+import '../../../../core/widgets/kv_confirm_dialog.dart';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../core/responsive/breakpoints.dart';
 import '../../../../core/widgets/kv_bottom_sheet.dart';
-import '../../../../core/widgets/kv_confirm_dialog.dart';
 import 'vault_shell_session_scope.dart';
 import '../../domain/models/sync_conflict.dart';
 import '../../domain/models/vault_custom_field.dart';

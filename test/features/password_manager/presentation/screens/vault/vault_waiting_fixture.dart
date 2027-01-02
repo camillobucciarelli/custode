@@ -100,6 +100,7 @@ mixin PatchesLoadedEntry implements VaultKdbxService {
     String? keyFilePath,
     required String entryId,
     bool Function(List<VaultEntry> current)? onlyIf,
+    bool Function()? isOpen,
     required VaultEntryPatch? Function(VaultEntry current) change,
   }) async {
     final vault = await loadVault(

@@ -149,6 +149,8 @@ class DesktopBrowserAutofillCoordinator
           required bool replaceExisting,
           required bool userVerified,
         }) async {
+          // The bridge has checked the lock right before this call.
+          final locks = revealBridge.lockCount?.call();
           final result = await coordinator.createPasskey(
             databasePath: databasePath,
             keyFilePath: await currentKeyFilePath?.call(),
@@ -158,6 +160,9 @@ class DesktopBrowserAutofillCoordinator
             userHandle: userHandle,
             replaceExisting: replaceExisting,
             userVerified: userVerified,
+            isOpen: () =>
+                !(revealBridge.isLocked?.call() ?? false) &&
+                revealBridge.lockCount?.call() == locks,
           );
           final created = result.created;
           if (created == null) {
@@ -206,6 +211,7 @@ class DesktopBrowserAutofillCoordinator
               required String username,
               required String password,
               required bool Function(List<VaultEntry> now) isAgreed,
+              required bool Function() isOpen,
             }) async {
               final keyFilePath = await currentKeyFilePath?.call();
               final written = entryId == null
@@ -218,6 +224,7 @@ class DesktopBrowserAutofillCoordinator
                       entryPassword: password,
                       url: origin,
                       onlyIf: isAgreed,
+                      isOpen: isOpen,
                     )
                   : await vault.patchEntry(
                       databasePath: databasePath,
@@ -225,6 +232,7 @@ class DesktopBrowserAutofillCoordinator
                       keyFilePath: keyFilePath,
                       entryId: entryId,
                       onlyIf: isAgreed,
+                      isOpen: isOpen,
                       change: (_) =>
                           (password: password, url: null, customFields: null),
                     );

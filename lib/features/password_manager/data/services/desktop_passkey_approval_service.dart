@@ -73,10 +73,19 @@ class DesktopPasskeyApprovalService {
   final ValueNotifier<int> _written = ValueNotifier<int>(0);
   final ValueNotifier<bool> _locked = ValueNotifier<bool>(false);
 
-  /// Set by the vault shell while its lock is up.
+  /// Set by the vault shell while its lock is up. No yes is accepted then. A
+  /// request still opens its prompt, which waits, out of reach, for the
+  /// unlock within [promptBudget].
   bool get locked => _locked.value;
   set locked(bool value) => _locked.value = value;
   ValueListenable<bool> get lockedListenable => _locked;
+
+  /// The shell's live answer, by the clock: after a sleep an answer can arrive
+  /// before the timer that sets [locked].
+  bool Function()? lockCheck;
+
+  /// Asked live: it raises a lock that is due.
+  bool get lockedNow => (lockCheck?.call() ?? false) || locked;
 
   /// True from the moment a prompt's budget expires until the widget that was
   /// showing it reports back.
@@ -275,7 +284,9 @@ class DesktopPasskeyApprovalService {
       return;
     }
     if (prompt != null && !identical(prompt, _pendingCreation.value)) return;
-    final answer = _armed.value ? decision : null;
+    final answer = _armed.value && decision != null && !lockedNow
+        ? decision
+        : null;
     if (answer != null) _forgive(_pendingCreation.value?.source);
     _closeCreation()?.complete(answer);
   }
@@ -289,7 +300,9 @@ class DesktopPasskeyApprovalService {
       return;
     }
     if (prompt != null && !identical(prompt, _pending.value)) return;
-    final answer = _armed.value ? account : null;
+    final answer = _armed.value && account != null && !lockedNow
+        ? account
+        : null;
     if (answer != null) _forgive(_pending.value?.source);
     _closeAssertion()?.complete(answer);
   }

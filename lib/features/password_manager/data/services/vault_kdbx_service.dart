@@ -47,7 +47,7 @@ class _OpenVault {
   final Uint8List bytes;
 }
 
-/// The `onlyIf` of [VaultKdbxService.createEntryIf] said no.
+/// The `onlyIf` of [VaultKdbxService.createEntryIf], or an `isOpen`, said no.
 class _NotAgreed implements Exception {
   const _NotAgreed();
 }
@@ -357,6 +357,7 @@ class VaultKdbxService implements PasskeyAdoptionVaultPort {
     required String entryPassword,
     required String url,
     required bool Function(List<VaultEntry> current) onlyIf,
+    bool Function()? isOpen,
   }) async {
     try {
       await _createEntry(
@@ -369,6 +370,7 @@ class VaultKdbxService implements PasskeyAdoptionVaultPort {
         url: url,
         notes: '',
         onlyIf: onlyIf,
+        isOpen: isOpen,
       );
       return true;
     } on _NotAgreed {
@@ -392,6 +394,7 @@ class VaultKdbxService implements PasskeyAdoptionVaultPort {
     required String username,
     required String url,
     required VaultPasskey passkey,
+    bool Function()? isOpen,
   }) => _createEntry(
     databasePath: databasePath,
     password: password,
@@ -403,6 +406,7 @@ class VaultKdbxService implements PasskeyAdoptionVaultPort {
     url: url,
     notes: '',
     passkey: passkey,
+    isOpen: isOpen,
   );
 
   Future<String> _createEntry({
@@ -418,6 +422,7 @@ class VaultKdbxService implements PasskeyAdoptionVaultPort {
     List<VaultCustomField> customFields = const [],
     VaultPasskey? passkey,
     bool Function(List<VaultEntry> current)? onlyIf,
+    bool Function()? isOpen,
   }) {
     return _mutex.withDatabaseLock([databasePath], () async {
       final file = await _openFile(
@@ -446,7 +451,7 @@ class VaultKdbxService implements PasskeyAdoptionVaultPort {
       if (passkey != null) _writePasskeyFields(entry, passkey);
       group.addEntry(entry);
 
-      await _save(databasePath, file);
+      await _save(databasePath, file, isOpen: isOpen);
       return entry.uuid.uuid;
     });
   }
@@ -640,14 +645,15 @@ class VaultKdbxService implements PasskeyAdoptionVaultPort {
   /// [onlyIf] is asked first, as in [createEntryIf], about every entry the
   /// file holds now.
   ///
-  /// False when the entry is gone or in the recycle bin, or [onlyIf] does not
-  /// agree: nothing is written.
+  /// False when the entry is gone or in the recycle bin, or [onlyIf] or
+  /// [isOpen] does not agree: nothing is written.
   Future<bool> patchEntry({
     required String databasePath,
     required String password,
     String? keyFilePath,
     required String entryId,
     bool Function(List<VaultEntry> current)? onlyIf,
+    bool Function()? isOpen,
     required VaultEntryPatch? Function(VaultEntry current) change,
   }) {
     return _mutex.withDatabaseLock([databasePath], () async {
@@ -682,7 +688,11 @@ class VaultKdbxService implements PasskeyAdoptionVaultPort {
       if (patch.customFields case final fields?) {
         _setCustomFields(entry, fields);
       }
-      await _save(databasePath, file);
+      try {
+        await _save(databasePath, file, isOpen: isOpen);
+      } on _NotAgreed {
+        return false;
+      }
       return true;
     });
   }
@@ -936,6 +946,7 @@ class VaultKdbxService implements PasskeyAdoptionVaultPort {
     required String entryId,
     required VaultPasskey passkey,
     bool replaceExisting = false,
+    bool Function()? isOpen,
   }) {
     return _mutex.withDatabaseLock([databasePath], () async {
       final file = await _openFile(
@@ -965,7 +976,7 @@ class VaultKdbxService implements PasskeyAdoptionVaultPort {
 
       _writePasskeyFields(entry, passkey);
 
-      await _save(databasePath, file);
+      await _save(databasePath, file, isOpen: isOpen);
     });
   }
 
@@ -2036,8 +2047,15 @@ class VaultKdbxService implements PasskeyAdoptionVaultPort {
     return (await dbFile.readAsBytes(), credentials);
   }
 
-  Future<void> _save(String databasePath, KdbxFile file) async {
+  /// With [isOpen], writes only if it still holds once the bytes are ready:
+  /// waiting for the lock and deriving the key give the app time to lock.
+  Future<void> _save(
+    String databasePath,
+    KdbxFile file, {
+    bool Function()? isOpen,
+  }) async {
     final bytes = await file.save();
+    if (isOpen?.call() == false) throw const _NotAgreed();
     // T109: same-directory temp + fsync + verify + atomic rename. No backup
     // here: routine saves never produced one (user behaviour unchanged); the
     // old bytes stay intact until the atomic replace.
