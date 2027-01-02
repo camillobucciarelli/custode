@@ -126,6 +126,35 @@ void main() {
       }
     });
 
+    test('the name as submitted wins over its stored form, in any order', () {
+      final exact = entry(
+        id: 'exact',
+        username: 'a{b}',
+        url: 'https://example.com',
+      );
+      final stored = entry(
+        id: 'stored',
+        username: 'a(b)',
+        url: 'https://example.com',
+      );
+      for (final entries in [
+        [exact, stored],
+        [stored, exact],
+      ]) {
+        for (final (username, id) in [('a{b}', 'exact'), ('a(b)', 'stored')]) {
+          final pending = coordinator.decide(
+            capture: capture(
+              username: username,
+              packageName: null,
+              webDomain: 'example.com',
+            ),
+            entries: entries,
+          );
+          expect(pending.existingEntry?.id, id);
+        }
+      }
+    });
+
     test('a site that is no hostname matches nothing, not even its app', () {
       final pending = coordinator.decide(
         capture: capture(webDomain: '{password}.evil.example'),
@@ -214,6 +243,51 @@ void main() {
         );
         expect(vaultKdbxService.created, [written]);
       }
+    });
+
+    test('a password another KeePass app would change is refused, new or '
+        'updated, and dropped', () async {
+      final site = entry(url: 'https://example.com');
+      for (final entries in [
+        <VaultEntry>[],
+        [site],
+      ]) {
+        client.resolved.clear();
+        final pending = await take(
+          capture(
+            password: 'x{ref:P@T:Bank}',
+            packageName: null,
+            webDomain: 'example.com',
+          ),
+          entries: entries,
+        );
+        expect(
+          pending.kind,
+          entries.isEmpty
+              ? AndroidAutofillSaveKind.create
+              : AndroidAutofillSaveKind.update,
+        );
+        final result = await coordinator.confirm(
+          pending: pending,
+          databasePath: '/vault.kdbx',
+          groupId: 'root',
+        );
+        expect(result.status, AndroidAutofillSaveStatus.refused);
+        expect(coordinator.holds('token-1'), isFalse);
+        // Not declined: the site's next password may be asked about.
+        expect(client.resolved, [
+          ('token-1', AndroidAutofillCaptureOutcome.cancelled),
+        ]);
+      }
+      expect(vaultKdbxService.createdPasswords, isEmpty);
+      expect(vaultKdbxService.patches, isEmpty);
+
+      await coordinator.confirm(
+        pending: await take(capture(password: 'x{y}z')),
+        databasePath: '/vault.kdbx',
+        groupId: 'root',
+      );
+      expect(vaultKdbxService.createdPasswords, ['x{y}z']);
     });
 
     test('an update writes only the password and resolves updated', () async {
@@ -539,6 +613,8 @@ class _FakeVaultKdbxService implements VaultKdbxService {
     required String password,
     String? keyFilePath,
     required String entryId,
+    bool Function(List<VaultEntry> current)? onlyIf,
+    bool Function()? isOpen,
     required VaultEntryPatch? Function(VaultEntry current) change,
   }) async {
     if (entryGone) return false;

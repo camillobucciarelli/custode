@@ -59,6 +59,7 @@ import '../../../../../injection_container.dart' as di;
 import '../../data/datasources/biometric_data_source.dart';
 import '../../data/services/desktop_browser_autofill_reveal_bridge_service.dart';
 import '../../data/services/desktop_browser_pending_generation_service.dart';
+import '../../data/services/desktop_browser_save_service.dart';
 import '../../data/services/desktop_passkey_approval_service.dart';
 import '../../data/services/vault_csv_import_service.dart';
 import '../../data/services/vault_duplicate_service.dart';

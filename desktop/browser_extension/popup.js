@@ -621,8 +621,8 @@ async function renderMatchesState(tab, origin, response) {
 // The copy below is deliberately explicit about the size of that grant. It
 // says what is being handed over (every http(s) site), why it is needed (the
 // overlay is a content script and Chromium has no "ask me later, per site"
-// injection), and what it does NOT imply (the extension does not read page
-// content, and the app still only ever reveals credentials for an exact
+// injection), and what it does NOT imply (the extension reads login forms and
+// nothing else of a page, and the app still only ever reveals credentials for an exact
 // origin match). Understating a broad permission is the failure mode worth
 // engineering against here.
 
@@ -681,7 +681,7 @@ function overlayControlCopy(state) {
  */
 const OVERLAY_SCOPE_NOTE =
   "The overlay needs access to every http(s) site because Chrome cannot grant " +
-  "it site by site as you browse. It does not read page content: it shows a " +
+  "it site by site as you browse. It reads login forms only: it shows a " +
   "suggestion box next to a login field, and only for entries already saved " +
   "in your vault that match the exact site, scheme and port (over HTTPS, www " +
   "and non-www count as one site). The same switch " +
@@ -705,6 +705,53 @@ function renderOverlayControl(state, onToggle) {
   wrapper.appendChild(row);
   wrapper.appendChild(renderFooterNote(OVERLAY_SCOPE_NOTE));
   return wrapper;
+}
+
+// ---------- "Save this account?" — the user's choice ----------
+//
+// Separate from the overlay switch: whoever turned that on agreed to suggestions,
+// not to their logins being read. Off until an explicit yes. The question is
+// put once; showing it stores the no, so closing the popup is an answer too.
+
+const SAVING_TITLE = "Offer to save logins";
+const SAVING_NOTE =
+  "If you turn this on, Custode reads the username and password when you " +
+  "submit a sign-in, sign-up or change-password form, in order to offer to " +
+  "save them. The password goes only to the Custode app on this computer. " +
+  "Autofill works the same either way, and you can change this at any time in the extension popup.";
+
+async function renderSavingControl(container) {
+  const key = overlaySecurity.SAVE_CONSENT_KEY;
+  const choice = (await chrome.storage.local.get(key))[key];
+  const choose = (value) => chrome.storage.local.set({ [key]: value });
+  if (choice === undefined) await choose(false);
+
+  const row = el("div", "tab-row");
+  const info = el("div", "tab-info");
+  info.appendChild(
+    el("div", "tab-title", choice === undefined ? `New: ${SAVING_TITLE.toLowerCase()}?` : SAVING_TITLE)
+  );
+  info.appendChild(
+    el("div", "tab-meta", choice === true ? "On." : "Off. Custode does not read what you submit.")
+  );
+  row.appendChild(info);
+  const button = (id, text, value) => {
+    const node = el("button", "tab-action", text);
+    node.type = "button";
+    node.id = id;
+    node.addEventListener("click", async () => {
+      await choose(value);
+      await renderSavingControl(container);
+    });
+    row.appendChild(node);
+  };
+  if (choice === undefined) button("savingRefuse", "No thanks", false);
+  if (choice === true) button("savingOff", "Turn off", false);
+  else button("savingAccept", "Turn on", true);
+
+  container.textContent = "";
+  container.appendChild(row);
+  container.appendChild(renderFooterNote(SAVING_NOTE));
 }
 
 async function sendOverlayMessage(type, fields) {
@@ -753,6 +800,11 @@ async function appendOverlayControl() {
       void toggleOverlay(state, tabId);
     })
   );
+  if (state === "enabled") {
+    const saving = el("div");
+    bodyElement.appendChild(saving);
+    await renderSavingControl(saving);
+  }
 }
 
 /**
@@ -947,16 +999,23 @@ async function renderWelcome() {
   status.setAttribute("role", "status");
   bodyElement.appendChild(button);
   bodyElement.appendChild(status);
+  const saving = el("div");
+  bodyElement.appendChild(saving);
 
   const showOn = () => {
+    // Every storage change comes through here; the question is put once.
+    if (button.hidden) return;
     button.hidden = true;
     status.textContent = "Autofill is on. You can close this tab.";
+    saving.hidden = false;
+    void renderSavingControl(saving);
   };
   chrome.storage.onChanged.addListener(async () => {
     if (await overlayIsOn()) {
       showOn();
     } else if (button.hidden) {
       button.hidden = false;
+      saving.hidden = true;
       status.textContent = "Autofill is off.";
     }
   });

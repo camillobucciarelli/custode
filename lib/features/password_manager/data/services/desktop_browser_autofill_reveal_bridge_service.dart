@@ -6,6 +6,8 @@ import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 
+import '../../../../core/utils/display_text.dart';
+import '../../../../core/utils/public_suffix_list.dart';
 import '../../domain/models/vault_entry.dart';
 import '../../domain/repositories/password_generator_settings_repository.dart';
 import '../../domain/services/password_generator_service.dart';
@@ -13,6 +15,7 @@ import '../../domain/models/vault_passkey.dart';
 import 'browser_exact_origin.dart';
 import 'desktop_browser_autofill_cache.dart';
 import 'desktop_browser_pending_generation_service.dart';
+import 'desktop_browser_save_service.dart';
 import 'desktop_passkey_signer.dart';
 import 'passkey_rp_id.dart';
 
@@ -23,6 +26,16 @@ const _maxRevealRequestBytes = 4096;
 const _maxPasskeyRequestBytes = 32 * 1024;
 const _maxPasskeyCredentialIds = 32;
 const _maxPasskeyCredentialIdLength = 512;
+
+bool _isSameSite(String a, String b) {
+  if (a == b) return true;
+  final left = Uri.parse(a);
+  final right = Uri.parse(b);
+  final site = registrableDomain(left.host);
+  return left.scheme == right.scheme &&
+      site != null &&
+      site == registrableDomain(right.host);
+}
 
 /// Who a passkey question is from: the asking origin, and the top page when
 /// that is another site. Only the same source may replace its own question.
@@ -187,6 +200,7 @@ class DesktopBrowserAutofillRevealBridgeService {
     this.settingsRepository,
     this.passwordGenerator,
     this.pendingGeneration,
+    this.saveService,
     this.confirmPasskeyAssertion,
     this.confirmPasskeyCreation,
     this.writePasskey,
@@ -212,6 +226,10 @@ class DesktopBrowserAutofillRevealBridgeService {
   final PasswordGeneratorSettingsRepository? settingsRepository;
   final PasswordGeneratorService? passwordGenerator;
   final DesktopBrowserPendingGenerationService? pendingGeneration;
+
+  /// Judges and holds the logins submitted in the browser. Null, or not bound
+  /// to an open vault, and the `/save-*` endpoints do not exist.
+  final DesktopBrowserSaveService? saveService;
 
   /// spec 023 FR-015 — asks the user, in the app, to authorise one signature.
   ///
@@ -349,7 +367,10 @@ class DesktopBrowserAutofillRevealBridgeService {
       return;
     }
 
-    await stop();
+    final stopped = stop();
+    // Any later stop, or start, takes this one's place.
+    final epoch = _sessionEpoch;
+    await stopped;
 
     // Migration (fix/macos-autofill-store-location): the store moved out of
     // the shared app group container; delete the old macOS store so its
@@ -373,6 +394,10 @@ class DesktopBrowserAutofillRevealBridgeService {
     final credentials = _credentialsFromEntries(entries);
     final token = _newBridgeToken();
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    if (epoch != _sessionEpoch) {
+      await server.close(force: true);
+      return;
+    }
 
     _server = server;
     _databaseId = databaseId;
@@ -411,11 +436,13 @@ class DesktopBrowserAutofillRevealBridgeService {
             // answer.
             if (confirmPasskeyCreation != null && writePasskey != null)
               desktopBrowserPasskeyCreateCapability,
+            if (saveService?.isBound ?? false)
+              desktopBrowserSaveCredentialCapability,
           ],
         ),
       );
     } catch (_) {
-      await stop();
+      if (identical(_server, server)) await stop();
       rethrow;
     }
 
@@ -483,6 +510,9 @@ class DesktopBrowserAutofillRevealBridgeService {
               request.uri.path != '/passkey-assert' &&
               request.uri.path != '/passkey-create' &&
               request.uri.path != '/passkey-cancel' &&
+              request.uri.path != '/save-capture' &&
+              request.uri.path != '/save-offer' &&
+              request.uri.path != '/save-answer' &&
               request.uri.path != '/status')) {
         await _writeError(request, HttpStatus.notFound, 'not_found');
         return;
@@ -521,7 +551,9 @@ class DesktopBrowserAutofillRevealBridgeService {
 
       final payload = await _readJsonPayload(
         request,
-        maxBytes: request.uri.path.startsWith('/passkey-')
+        maxBytes:
+            request.uri.path.startsWith('/passkey-') ||
+                request.uri.path.startsWith('/save-')
             ? _maxPasskeyRequestBytes
             : _maxRevealRequestBytes,
       );
@@ -557,6 +589,11 @@ class DesktopBrowserAutofillRevealBridgeService {
 
       if (request.uri.path == '/passkey-cancel') {
         await _handlePasskeyCancel(request, payload);
+        return;
+      }
+
+      if (request.uri.path.startsWith('/save-')) {
+        await _handleSave(request, payload);
         return;
       }
 
@@ -1212,6 +1249,114 @@ class DesktopBrowserAutofillRevealBridgeService {
         'ok': false,
         'data': {'reason': reason},
       });
+
+  /// The three steps of "save this account?": a submitted login comes in, the
+  /// banner asks what to show, the user's answer comes back.
+  ///
+  /// The password travels inward only. Nothing here sends one out, and the
+  /// username goes out only for a proposal there is something to ask about.
+  Future<void> _handleSave(
+    HttpRequest request,
+    Map<String, Object?> payload,
+  ) async {
+    final saves = saveService;
+    if (saves == null || !saves.isBound) {
+      await _writeError(request, HttpStatus.notFound, 'not_found');
+      return;
+    }
+    if (saves.isLocked) {
+      // To the browser a locked app looks like a closed one.
+      await _writeError(request, HttpStatus.locked, 'app_bridge_unavailable');
+      return;
+    }
+    if (_safeString(payload['databaseId'], maxLength: 128) != _databaseId) {
+      await _writeError(request, HttpStatus.conflict, 'database_mismatch');
+      return;
+    }
+    final origin = browserExactOriginOrNull(payload['origin']);
+    final proposalId = _safeString(payload['proposalId'], maxLength: 64);
+    if (origin == null || !origin.startsWith('https://')) {
+      await _writeError(request, HttpStatus.badRequest, 'invalid_request');
+      return;
+    }
+
+    if (request.uri.path == '/save-capture') {
+      final username = payload['username'];
+      // Never trimmed: a space can be part of a password.
+      final password = payload['submittedPassword'];
+      if (username is! String ||
+          username.length > maxSavedUsernameLength ||
+          password is! String ||
+          password.isEmpty ||
+          password.length > maxSavedPasswordLength) {
+        await _writeError(request, HttpStatus.badRequest, 'invalid_request');
+        return;
+      }
+      final id = saves.capture(
+        origin: origin,
+        username: username.trim(),
+        password: password,
+        isNewPassword: payload['isNewPassword'] == true,
+        replaces: proposalId,
+      );
+      await _writeJson(request, HttpStatus.ok, {
+        'ok': true,
+        'data': {'proposalId': ?id},
+      });
+      return;
+    }
+
+    if (proposalId == null) {
+      await _writeError(request, HttpStatus.badRequest, 'invalid_request');
+      return;
+    }
+    if (request.uri.path == '/save-offer') {
+      // A login often ends on another host of the same site, and only there
+      // may the page that follows it show the question.
+      final page = browserExactOriginOrNull(payload['pageOrigin']);
+      if (page == null || !_isSameSite(page, origin)) {
+        await _writeError(request, HttpStatus.forbidden, 'forbidden');
+        return;
+      }
+      final offer = saves.offer(proposalId, origin: origin);
+      await _writeJson(request, HttpStatus.ok, {
+        'ok': true,
+        'data': {
+          if (offer != null) ...{
+            'kind': offer.kind.name,
+            'username': displayText(offer.username),
+          },
+        },
+      });
+      return;
+    }
+
+    final BrowserSaveResult result;
+    switch (payload['answer']) {
+      case 'save' || 'update':
+        result = await saves.accept(
+          proposalId,
+          origin: origin,
+          kind: BrowserSaveKind.values.byName(payload['answer']! as String),
+        );
+      case 'never':
+        result = await saves.never(proposalId, origin: origin);
+      case 'dismiss' || 'drop':
+        saves.dismiss(
+          proposalId,
+          origin: origin,
+          byUser: payload['answer'] == 'dismiss',
+        );
+        result = BrowserSaveResult.dismissed;
+      default:
+        await _writeError(request, HttpStatus.badRequest, 'invalid_request');
+        return;
+    }
+    await _writeJson(request, HttpStatus.ok, {
+      'ok': true,
+      'data': {'result': result.name},
+    });
+  }
 
   /// 009 / B006 — one-shot app-owned password generation.
   ///

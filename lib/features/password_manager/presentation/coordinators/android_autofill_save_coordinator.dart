@@ -60,7 +60,17 @@ class AndroidAutofillCaptureExpired implements Exception {
 ///
 /// [entryGone]: the entry to update is no longer in the vault. Nothing was
 /// written and the capture still waits.
-enum AndroidAutofillSaveStatus { created, updated, notSaved, failed, entryGone }
+///
+/// [refused]: another KeePass app would replace part of the password, so it
+/// would not be the password there. Nothing was written and it is dropped.
+enum AndroidAutofillSaveStatus {
+  created,
+  updated,
+  notSaved,
+  failed,
+  entryGone,
+  refused,
+}
 
 class AndroidAutofillSaveResult extends Equatable {
   const AndroidAutofillSaveResult(this.status, {this.entryTitle});
@@ -250,7 +260,8 @@ class AndroidAutofillSaveCoordinator {
     required List<VaultEntry> entries,
   }) {
     final association = capture.association?.trim().toLowerCase();
-    // As submitted, or as a new entry stores it.
+    // As submitted, then as a new entry stores it: with a record for each,
+    // the exact name is the account.
     final usernames = {
       for (final name in [capture.username, siteFieldText(capture.username)])
         name.trim().toLowerCase(),
@@ -265,23 +276,21 @@ class AndroidAutofillSaveCoordinator {
       );
     }
 
-    for (final entry in entries) {
-      if (!usernames.contains(entry.username.trim().toLowerCase())) {
-        continue;
-      }
-      final credential = mapper.mapEntry(entry);
-      if (credential == null) {
-        continue;
-      }
-      final matches = credential.serviceIdentifiers.any(
-        (identifier) => identifier.value.trim().toLowerCase() == association,
-      );
-      if (matches) {
-        return AndroidAutofillPendingSave(
-          capture: capture,
-          kind: AndroidAutofillSaveKind.update,
-          existingEntry: entry,
+    for (final username in usernames) {
+      for (final entry in entries) {
+        if (entry.username.trim().toLowerCase() != username) continue;
+        final credential = mapper.mapEntry(entry);
+        if (credential == null) continue;
+        final matches = credential.serviceIdentifiers.any(
+          (identifier) => identifier.value.trim().toLowerCase() == association,
         );
+        if (matches) {
+          return AndroidAutofillPendingSave(
+            capture: capture,
+            kind: AndroidAutofillSaveKind.update,
+            existingEntry: entry,
+          );
+        }
       }
     }
 
@@ -289,6 +298,30 @@ class AndroidAutofillSaveCoordinator {
       capture: capture,
       kind: AndroidAutofillSaveKind.create,
     );
+  }
+
+  /// Whether the vault would still have the old password after [confirm], for
+  /// the question to say so. False when it cannot tell: never a promise.
+  Future<bool> keepsPrevious(
+    AndroidAutofillPendingSave pending, {
+    required String databasePath,
+    String? keyFilePath,
+  }) async {
+    final capture = _liveCapture(pending.capture.token);
+    final existing = pending.existingEntry;
+    if (capture == null || existing == null) return false;
+    try {
+      return await vaultKdbxService.keepsReplacedPassword(
+        databasePath: databasePath,
+        password: sessionSecretHolder.read(),
+        keyFilePath: keyFilePath,
+        entryId: existing.id,
+        newPassword: capture.password,
+      );
+    } catch (e, st) {
+      logWarning('Android autofill history check failed.', e, st);
+      return false;
+    }
   }
 
   /// Writes the confirmed capture and resolves its token.
@@ -313,6 +346,12 @@ class AndroidAutofillSaveCoordinator {
       // The vault locked between the prompt and the confirmation: a lock keeps
       // what waits for an answer.
       return const AndroidAutofillSaveResult(AndroidAutofillSaveStatus.failed);
+    }
+
+    if (hasFieldPlaceholder(capture.password)) {
+      _forget(capture.token);
+      await _resolve(capture.token, AndroidAutofillCaptureOutcome.cancelled);
+      return const AndroidAutofillSaveResult(AndroidAutofillSaveStatus.refused);
     }
 
     _writingToken = capture.token;

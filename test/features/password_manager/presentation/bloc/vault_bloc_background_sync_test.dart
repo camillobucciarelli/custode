@@ -1232,6 +1232,38 @@ void _autoSyncAfterMutationTests() {
       },
     );
 
+    test(
+      'a password changed under the editor is not replaced in silence',
+      () async {
+        bloc.add(const InitializeVault());
+        await _waitUntil(() => bloc.state.currentGroupId == 'root');
+        for (final replaced in [false, true]) {
+          kdbx.updateReplacesNewer = replaced;
+          final updates = kdbx.updateCallCount;
+          bloc.add(
+            UpdateVaultEntry(
+              entryId: 'entry-1',
+              title: 'Renamed $replaced',
+              username: 'user',
+              password: 'typed',
+              openedPassword: 'opened',
+              url: '',
+              notes: '',
+            ),
+          );
+          await _waitUntil(
+            () => kdbx.updateCallCount > updates && !bloc.state.isSaving,
+          );
+          await pumpEventQueue();
+          expect(kdbx.lastOpenedPassword, 'opened');
+          expect(
+            bloc.state.infoMessage,
+            replaced ? contains('history') : isNull,
+          );
+        }
+      },
+    );
+
     test('a provider that reported disconnected at unlock is asked again, and '
         'the edit is synced', () async {
       repo.isConnectedResult = false;
@@ -1258,6 +1290,26 @@ void _autoSyncAfterMutationTests() {
         () => repo.syncNowCallCount == 1,
         timeout: const Duration(seconds: 10),
       );
+    });
+
+    test('logins and passkeys written by a browser are synced once', () async {
+      bloc.add(const InitializeVault());
+      await _waitUntil(() => bloc.state.currentGroupId == 'root');
+      bloc.add(const BackgroundDriveSync());
+      await _waitUntil(
+        () => bloc.state.isDriveConnected && bloc.state.isDriveLinked,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      final syncsBefore = repo.syncNowCallCount;
+      final loads = kdbx.loadCallCount;
+
+      bloc
+        ..add(const RefreshVault())
+        ..add(const RefreshVault());
+      await _waitUntil(() => kdbx.loadCallCount > loads);
+      // A sync that reloaded the vault through this event would run again.
+      await Future<void>.delayed(const Duration(seconds: 6));
+      expect(repo.syncNowCallCount, syncsBefore + 1);
     });
 
     test('no auto-sync when autoSyncEnabled is false', () async {
@@ -1541,10 +1593,11 @@ class _FakeVaultKdbxService
   }
 
   @override
-  Future<void> updateEntry({
+  Future<bool> updateEntry({
     required String databasePath,
     required String password,
     String? keyFilePath,
+    String? openedPassword,
     required String entryId,
     required String title,
     required String username,
@@ -1554,6 +1607,7 @@ class _FakeVaultKdbxService
     List<VaultCustomField> customFields = const [],
     List<String> addedAttachmentPaths = const [],
     List<String> removedAttachmentKeys = const [],
+    RebasedEntryFields Function(VaultEntry now)? rebase,
   }) async {
     operations.add('updateEntry');
     updateCallCount += 1;
@@ -1573,7 +1627,12 @@ class _FakeVaultKdbxService
       notes: notes,
       customFields: customFields,
     );
+    lastOpenedPassword = openedPassword;
+    return updateReplacesNewer;
   }
+
+  String? lastOpenedPassword;
+  bool updateReplacesNewer = false;
 
   @override
   Future<List<VaultEntry>> loadRecycleBinEntries({

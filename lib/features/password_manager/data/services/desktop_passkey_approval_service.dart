@@ -71,17 +71,21 @@ class DesktopPasskeyApprovalService {
   Completer<int?>? _completer;
   Completer<PasskeyCreationDecision?>? _creationCompleter;
   final ValueNotifier<int> _written = ValueNotifier<int>(0);
+  final ValueNotifier<bool> _locked = ValueNotifier<bool>(false);
 
   /// Set by the vault shell while its lock is up. No yes is accepted then. A
   /// request still opens its prompt, which waits, out of reach, for the
   /// unlock within [promptBudget].
-  bool locked = false;
+  bool get locked => _locked.value;
+  set locked(bool value) => _locked.value = value;
+  ValueListenable<bool> get lockedListenable => _locked;
 
   /// The shell's live answer, by the clock: after a sleep an answer can arrive
   /// before the timer that sets [locked].
   bool Function()? lockCheck;
 
-  bool get _refusesYes => (lockCheck?.call() ?? false) || locked;
+  /// Asked live: it raises a lock that is due.
+  bool get lockedNow => (lockCheck?.call() ?? false) || locked;
 
   /// True from the moment a prompt's budget expires until the widget that was
   /// showing it reports back.
@@ -105,7 +109,7 @@ class DesktopPasskeyApprovalService {
   ValueListenable<PasskeyCreationPrompt?> get pendingCreationListenable =>
       _pendingCreation;
 
-  /// Bumped once per passkey written to the vault from a browser.
+  /// Bumped once per passkey or login written to the vault from a browser.
   ///
   /// The write happens outside the app window, so nothing in the UI would
   /// otherwise know the vault changed: the record would show no passkey and
@@ -280,7 +284,7 @@ class DesktopPasskeyApprovalService {
       return;
     }
     if (prompt != null && !identical(prompt, _pendingCreation.value)) return;
-    final answer = _armed.value && decision != null && !_refusesYes
+    final answer = _armed.value && decision != null && !lockedNow
         ? decision
         : null;
     if (answer != null) _forgive(_pendingCreation.value?.source);
@@ -296,7 +300,7 @@ class DesktopPasskeyApprovalService {
       return;
     }
     if (prompt != null && !identical(prompt, _pending.value)) return;
-    final answer = _armed.value && account != null && !_refusesYes
+    final answer = _armed.value && account != null && !lockedNow
         ? account
         : null;
     if (answer != null) _forgive(_pending.value?.source);
@@ -322,5 +326,6 @@ class DesktopPasskeyApprovalService {
     _pending.dispose();
     _pendingCreation.dispose();
     _written.dispose();
+    _locked.dispose();
   }
 }

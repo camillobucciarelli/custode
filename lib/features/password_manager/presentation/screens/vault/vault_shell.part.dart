@@ -90,10 +90,14 @@ class _VaultView extends StatefulWidget {
 
 class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
   bool _syncConflictSheetOpen = false;
+  bool _overwriteQuestionOpen = false;
+  bool _overwriteLeft = false;
+  bool _refusedSaveOpen = false;
   late final VaultShellRouter _router;
   // The lock and privacy covers, drawn above the app's Navigator.
   late final AppCoverController _cover;
   DesktopPasskeyApprovalService? _passkeyApprovals;
+  DesktopBrowserSaveService? _browserSaves;
   // Resolved once, at construction, and held for this State's lifetime.
   // `dispose()` must not reach back into the service locator: a widget's
   // teardown has to stay valid even while the DI graph is being torn down or
@@ -198,6 +202,10 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
         ..lockCount = (() => cover.locks)
         ..onCredentialFilled = _resetInactivityTimer;
     }
+    if (di.sl.isRegistered<DesktopBrowserSaveService>()) {
+      _browserSaves = di.sl<DesktopBrowserSaveService>()
+        ..refusedSite.addListener(_maybeExplainRefusedSave);
+    }
     _isLocked = widget.debugInitiallyLocked;
     _isBackground = widget.debugInitiallyBackground;
     if (_isLocked) {
@@ -247,6 +255,7 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
   void dispose() {
     _isDisposing = true;
     _passkeyApprovals?.locked = false;
+    _browserSaves?.refusedSite.removeListener(_maybeExplainRefusedSave);
     // The tree is locked here, and the cover stays up until this frame ends.
     final cover = _cover..noteLock();
     // A newer shell may have set its own.
@@ -688,6 +697,9 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
     _pickUpPendingActions();
     final state = context.read<VaultBloc>().state;
     _maybeShowAndroidAutofillSaveDialog(context, state);
+    _overwriteLeft = false;
+    unawaited(_maybeAskToOverwrite(context, state.pendingOverwrite));
+    unawaited(_maybeExplainRefusedSave());
     _askNextOtpAuth();
     // PR #250 review: a resume that locked skipped adoption, and the unlock
     // is the first moment a pending passkey may be asked about again.
@@ -829,6 +841,102 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
     // rebuilt against the new domain contracts.
   }
 
+  /// The record's password changed while its editor was open, and the vault's
+  /// history would not keep it. Every other field is saved on either answer,
+  /// unless the record got a later value for it in the meantime.
+  ///
+  /// Only an answer given in the open vault counts. Closed by the lock it stays
+  /// in the state, and [_dismissLock] asks again; closed in any other way it is
+  /// asked again at once, since both ways out lose a password. Only after a
+  /// [failed] write may it be left, until the next unlock: the disk may stay
+  /// full, and the question must not hold the app.
+  Future<void> _maybeAskToOverwrite(
+    BuildContext context,
+    UpdateVaultEntry? edit, {
+    bool failed = false,
+  }) async {
+    if (edit == null) _overwriteLeft = false;
+    if (edit == null ||
+        _overwriteLeft ||
+        _overwriteQuestionOpen ||
+        _lockedNow()) {
+      return;
+    }
+    final bloc = context.read<VaultBloc>();
+    _overwriteQuestionOpen = true;
+    ConfirmDecision? decision;
+    try {
+      while (decision == null) {
+        decision = await _router.confirm(
+          context: context,
+          title: 'Replace the newer password?',
+          body:
+              '${failed ? 'Your edit could not be saved. Choose again to '
+                        'retry, or close this to be asked after the next '
+                        'unlock.\n\n' : ''}'
+              'The password changed while you were editing, and this vault does '
+              'not keep it in the history. If you replace it with yours, it '
+              'is lost.',
+          cancelLabel: 'Keep the newer one',
+          confirmLabel: 'Replace',
+          closeWhen: _session.locked,
+        );
+        if (!context.mounted || _lockedNow()) return;
+        if (decision == null && failed) {
+          _overwriteLeft = true;
+          return;
+        }
+      }
+    } finally {
+      _overwriteQuestionOpen = false;
+    }
+    final newer = edit.openedPassword!;
+    bloc.add(
+      edit.withPassword(
+        decision == ConfirmDecision.confirm ? edit.password : newer,
+        opened: newer,
+        answersOverwrite: true,
+      ),
+    );
+  }
+
+  /// A login from the browser that was not saved because other KeePass apps
+  /// would change its password. The password itself is never shown.
+  Future<void> _maybeExplainRefusedSave() async {
+    final site = _browserSaves?.refusedSite.value;
+    if (site == null || _refusedSaveOpen || _lockedNow()) return;
+    _refusedSaveOpen = true;
+    try {
+      var read = false;
+      while (!read) {
+        read =
+            await showKvConfirmDialog(
+              context,
+              title: 'Login not saved',
+              body:
+                  'The password for ${Uri.parse(site).host} contains text in '
+                  'braces that KeePass apps replace when they copy or type it, '
+                  'such as {TITLE}. They would fill in something else. Choose '
+                  'another password on the site, then save it.',
+              confirmLabel: 'OK',
+              cancelLabel: null,
+              dismissible: false,
+              closeWhen: _session.locked,
+            ) ==
+            true;
+        // Closed by the lock it was not read: said again after the unlock.
+        if (!mounted || _lockedNow()) return;
+      }
+    } finally {
+      _refusedSaveOpen = false;
+    }
+    if (_browserSaves?.refusedSite.value == site) {
+      _browserSaves?.refusedSite.value = null;
+    } else {
+      await _maybeExplainRefusedSave();
+    }
+  }
+
   Future<void> _closeCurrentDatabaseAndSelectAnother(
     BuildContext shellContext,
   ) async {
@@ -936,6 +1044,19 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
           );
     });
     try {
+      final keepsOld =
+          isUpdate &&
+          (await bloc.androidAutofillSaveCoordinator?.keepsPrevious(
+                pending,
+                databasePath: bloc.state.databasePath,
+                keyFilePath: await bloc.getSelectedKeyFilePath(),
+              ) ??
+              false);
+      if (!context.mounted) return;
+      if (_isLocked) {
+        _promptedCaptureTokens.remove(pending.capture.token);
+        return;
+      }
       // Name the username in both cases: which account is being written is the
       // thing the user needs to check before saying yes.
       final account = username.isEmpty ? 'this account' : username;
@@ -943,11 +1064,11 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
         context: context,
         title: isUpdate ? 'Update this password?' : 'Save to your vault?',
         body: isUpdate
-            // "history" is the KDBX record, not a screen in this app: there is
-            // no history UI, so promising one sends the user looking for it.
             ? 'The password for $account in "${displayText(pending.displayTitle)}" will be '
-                  'replaced. The previous one is kept in the entry\'s KDBX '
-                  'history, readable by any KeePass client.'
+                  'replaced${keepsOld ? '. The previous one is kept in the '
+                            'entry\'s KDBX history, readable by any KeePass '
+                            'client.' : ' for good. This vault does not keep '
+                            'the previous one in the entry\'s history.'}'
             : 'A new entry will be created for $account on $target.',
         cancelLabel: 'Not now',
         confirmLabel: isUpdate ? 'Update' : 'Save',
@@ -1127,6 +1248,13 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
                       ).whenComplete(() => _syncConflictSheetOpen = false),
                     );
                   }
+                  unawaited(
+                    _maybeAskToOverwrite(
+                      context,
+                      state.pendingOverwrite,
+                      failed: state.errorMessage != null,
+                    ),
+                  );
                   _maybePullAndroidAutofillCapture(context, state);
                   _maybeShowAndroidAutofillSaveDialog(context, state);
                 },

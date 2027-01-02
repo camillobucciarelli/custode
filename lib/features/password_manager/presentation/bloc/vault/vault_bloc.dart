@@ -13,6 +13,7 @@ import '../../../../../core/utils/display_text.dart';
 import '../../../data/services/vault_csv_import_service.dart';
 import '../../../data/services/vault_duplicate_service.dart';
 import '../../../data/services/vault_kdbx_service.dart';
+import '../../../domain/errors/newer_password_lost.dart';
 import '../../../domain/models/cloud_storage_error.dart';
 import '../../../domain/models/database_sync_mapping.dart';
 import '../../../domain/models/database_sync_status.dart';
@@ -55,6 +56,10 @@ const kPendingSaveFailed = "Couldn't save. Nothing was changed.";
 const kAnswerRefusedWhileSaving =
     'Another change is being saved. Try again in a moment.';
 const _kCaptureDiscarded = 'Not saved. The credential was discarded.';
+const _kCaptureRefused =
+    'Not saved. This password contains text in braces, such as {TITLE}, that '
+    'KeePass apps replace when they copy or type it. Choose another password '
+    'on the site, then save it.';
 const _kCaptureEntryGone =
     'That record is no longer in your vault. Nothing was changed: the login '
     'is still waiting, to save as a new one.';
@@ -429,6 +434,7 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
       currentGroupId: state.currentGroupId,
       keepLoadingFlag: false,
     );
+    _scheduleAutoSync();
     await _loadRecycleBinEntries(emit, isInitialLoad: true);
     _computeDuplicates(emit);
     _computeHealth(emit);
@@ -763,9 +769,20 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
     UpdateVaultEntry event,
     Emitter<VaultState> emit,
   ) async {
-    _safeEmit(emit, state.copyWith(isSaving: _saving(emit), clearError: true));
+    final question = state.pendingOverwrite;
+    final isAnswer = event.answersOverwrite;
+    var dropped = const <String>[];
+    _safeEmit(
+      emit,
+      state.copyWith(
+        isSaving: _saving(emit),
+        clearError: true,
+        clearPendingOverwrite: isAnswer,
+      ),
+    );
+    var written = false;
     try {
-      await vaultKdbxService.updateEntry(
+      final replacedNewer = await vaultKdbxService.updateEntry(
         databasePath: state.databasePath,
         password: _password,
         keyFilePath: _keyFilePath,
@@ -773,6 +790,7 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
         title: event.title,
         username: event.username,
         entryPassword: event.password,
+        openedPassword: event.openedPassword,
         url: event.url,
         notes: event.notes,
         customFields: event.customFields,
@@ -780,7 +798,15 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
         // as the fields, so a save is all or nothing.
         addedAttachmentPaths: event.attachmentPaths,
         removedAttachmentKeys: event.removedAttachmentKeys,
+        rebase: !isAnswer
+            ? null
+            : (now) {
+                final moved = event.rebasedOn(now);
+                dropped = moved.dropped;
+                return moved.fields;
+              },
       );
+      written = true;
       await _reload(
         emit,
         currentGroupId: state.currentGroupId,
@@ -788,6 +814,44 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
       );
       await _loadRecycleBinEntries(emit, isInitialLoad: true);
       _scheduleAutoSync();
+      if (replacedNewer || dropped.isNotEmpty) {
+        _safeEmit(
+          emit,
+          state.copyWith(
+            infoMessage: [
+              if (replacedNewer)
+                'The password had changed while you were editing. Yours is '
+                    'saved, the other one is in the history.',
+              if (dropped.isNotEmpty)
+                'This entry was changed again before you answered. The later '
+                    'changes were kept, and these from your first edit were '
+                    'not saved: ${dropped.join(', ')}.',
+            ].join(' '),
+          ),
+        );
+      }
+    } on NewerPasswordLost catch (e) {
+      _safeEmit(
+        emit,
+        state.copyWith(
+          isSaving: false,
+          infoMessage: question == null || isAnswer
+              ? null
+              : 'An earlier edit was still waiting for your answer about its '
+                    'password. This one takes its place, and the earlier one '
+                    'was not saved.',
+          pendingOverwrite: event.withPassword(
+            event.password,
+            opened: e.newerPassword,
+            base:
+                event.base ??
+                state.allEntries
+                    .where((entry) => entry.id == event.entryId)
+                    .firstOrNull,
+            removedFiles: event.base == null ? e.removedFiles : null,
+          ),
+        ),
+      );
     } catch (e, st) {
       logError('Failed updating vault entry.', e, st);
       _safeEmit(
@@ -795,6 +859,9 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
         state.copyWith(
           isSaving: false,
           errorMessage: 'Unable to update entry.',
+          // The question again, not the answer: "Keep" carries no typed
+          // password.
+          pendingOverwrite: isAnswer && !written ? question : null,
         ),
       );
     }
@@ -1445,6 +1512,11 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
             },
             errorMessage: kPendingSaveFailed,
           ),
+        );
+      case AndroidAutofillSaveStatus.refused:
+        _safeEmit(
+          emit,
+          state.copyWith(isSaving: false, errorMessage: _kCaptureRefused),
         );
       case AndroidAutofillSaveStatus.notSaved:
         _safeEmit(

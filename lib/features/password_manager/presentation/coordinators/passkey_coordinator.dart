@@ -81,6 +81,10 @@ class PasskeyCoordinator {
   ///
   /// A null [entryId] makes a new record for the site, in the root group, in
   /// the same write as its passkey.
+  ///
+  /// [isOpen] is asked right before the write, with the session itself: a
+  /// passkey approved before a lock is not written after it, unlocked again or
+  /// not.
   Future<PasskeyCreateResult> createPasskey({
     required String databasePath,
     String? keyFilePath,
@@ -90,7 +94,12 @@ class PasskeyCoordinator {
     Uint8List? userHandle,
     bool replaceExisting = false,
     bool userVerified = false,
+    bool Function()? isOpen,
   }) async {
+    final session = sessionSecretHolder.endedSessions;
+    bool stillOpen() =>
+        (isOpen?.call() ?? true) &&
+        sessionSecretHolder.endedSessions == session;
     if (!sessionSecretHolder.hasSecret) {
       return const PasskeyCreateResult(PasskeyOutcome.vaultLocked);
     }
@@ -134,6 +143,7 @@ class PasskeyCoordinator {
           username: username,
           url: 'https://$relyingPartyId',
           passkey: created.passkey,
+          isOpen: stillOpen,
         );
       } else {
         await vaultKdbxService.createPasskey(
@@ -143,6 +153,7 @@ class PasskeyCoordinator {
           entryId: entryId,
           passkey: created.passkey,
           replaceExisting: replaceExisting,
+          isOpen: stillOpen,
         );
       }
       return PasskeyCreateResult(
@@ -158,7 +169,10 @@ class PasskeyCoordinator {
     } catch (_) {
       // The key exists only in this frame and is dropped with it: a failed
       // write must not leave a credential the site could be told about.
-      return PasskeyCreateResult(PasskeyOutcome.failed, backupPath: backupPath);
+      return PasskeyCreateResult(
+        stillOpen() ? PasskeyOutcome.failed : PasskeyOutcome.vaultLocked,
+        backupPath: backupPath,
+      );
     }
   }
 

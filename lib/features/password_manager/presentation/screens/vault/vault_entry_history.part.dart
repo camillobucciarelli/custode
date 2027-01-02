@@ -68,6 +68,7 @@ class _EntryHistoryDialogState extends State<_EntryHistoryDialog> {
   /// revision of that second at once.
   int? _revealedIndex;
   bool _isCheckingBiometrics = false;
+  bool _isAskingRestore = false;
 
   @override
   void initState() {
@@ -127,32 +128,49 @@ class _EntryHistoryDialogState extends State<_EntryHistoryDialog> {
       revision: revision,
       currentEntry: currentEntry,
     ).contains(VaultEntryField.attachments);
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('Restore this version?'),
-        insetPadding: _dialogInsetPadding(dialogContext),
-        contentPadding: _dialogContentPadding(dialogContext),
-        content: Text(
-          'The title, username, password, website, notes and custom fields '
-          'of “${currentEntry.title}” will be replaced with the version '
-          'saved ${_formatEntryDateTime(revision.replacedAt)}. The version '
-          'you have now is kept in the history.'
-          '${attachmentsDiffer ? '\n\nAttachments are not restored: the '
-                    'record keeps the attachments it has now.' : ''}',
+    if (_isAskingRestore) return;
+    _isAskingRestore = true;
+    final bool? confirmed;
+    try {
+      final keepsCurrent =
+          await _bloc.entryHistoryCoordinator?.keepsCurrent(
+            databasePath: _bloc.state.databasePath,
+            keyFilePath: await _bloc.getSelectedKeyFilePath(),
+            entryId: widget.entryId,
+            replacedAt: revision.replacedAt,
+            ordinal: revision.ordinal,
+          ) ??
+          false;
+      if (!mounted || widget.locked.value) return;
+      confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Restore this version?'),
+          insetPadding: _dialogInsetPadding(dialogContext),
+          contentPadding: _dialogContentPadding(dialogContext),
+          content: Text(
+            'The title, username, password, website, notes and custom fields '
+            'of “${currentEntry.title}” will be replaced with the version '
+            'saved ${_formatEntryDateTime(revision.replacedAt)}. '
+            '${keepsCurrent ? 'The version you have now is kept in the history.' : 'The version you have now will be replaced for good: this vault does not keep it in the history.'}'
+            '${attachmentsDiffer ? '\n\nAttachments are not restored: the '
+                      'record keeps the attachments it has now.' : ''}',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('Restore'),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: const Text('Restore'),
-          ),
-        ],
-      ),
-    );
+      );
+    } finally {
+      _isAskingRestore = false;
+    }
     if (confirmed != true || !mounted) return;
     _revealController.hide();
     _bloc.add(

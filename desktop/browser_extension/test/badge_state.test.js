@@ -289,6 +289,7 @@ test("007: a tab closed during the host ping does not reject and does not throw"
 
 test("007: a tab closed before the refresh even starts is a silent no-op", async () => {
   const { browser, worker } = bootWorker({ tabs: [], status: HOST_UNLOCKED });
+  browser.store.saveConsentV1 = false;
 
   await worker.refreshBadgeForTab(404);
 

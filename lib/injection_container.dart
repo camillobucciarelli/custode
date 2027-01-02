@@ -22,6 +22,7 @@ Future<void> init() async {
   registerPasswordManagerDataDependencies(
     sl,
     keepVaultsOpenWhile: () => sl<SessionSecretHolder>().hasSecret,
+    endedSessions: () => sl<SessionSecretHolder>().endedSessions,
   );
   registerPasswordManagerDomainDependencies(sl);
   registerPasswordManagerPresentationDependencies(sl);

@@ -202,4 +202,18 @@ void main() {
       expect(service.clears, isEmpty);
     });
   });
+
+  test('a check that fails, or a locked vault, promises no history', () async {
+    for (final locked in [true, false]) {
+      // The fake has no such method, so the unlocked one throws.
+      expect(
+        await build(locked: locked).coordinator.keepsCurrent(
+          databasePath: '/vault.kdbx',
+          entryId: 'e1',
+          replacedAt: replacedAt,
+        ),
+        isFalse,
+      );
+    }
+  });
 }

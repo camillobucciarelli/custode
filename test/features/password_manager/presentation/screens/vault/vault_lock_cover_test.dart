@@ -8,6 +8,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:password_manager/features/password_manager/domain/models/vault_entry.dart';
 import 'package:password_manager/features/password_manager/data/datasources/biometric_data_source.dart';
 import 'package:password_manager/features/password_manager/data/services/desktop_browser_autofill_reveal_bridge_service.dart';
 import 'package:password_manager/features/password_manager/data/services/desktop_passkey_approval_service.dart';
@@ -773,7 +774,7 @@ class _SlowSave extends NavigationFixtureVaultKdbxService {
   final gate = Completer<void>();
 
   @override
-  Future<void> updateEntry({
+  Future<bool> updateEntry({
     required String databasePath,
     required String password,
     String? keyFilePath,
@@ -781,14 +782,16 @@ class _SlowSave extends NavigationFixtureVaultKdbxService {
     required String title,
     required String username,
     required String entryPassword,
+    String? openedPassword,
     required String url,
     required String notes,
     List<VaultCustomField> customFields = const [],
     List<String> addedAttachmentPaths = const [],
     List<String> removedAttachmentKeys = const [],
+    RebasedEntryFields Function(VaultEntry now)? rebase,
   }) async {
     await gate.future;
-    await super.updateEntry(
+    return super.updateEntry(
       databasePath: databasePath,
       password: password,
       keyFilePath: keyFilePath,
@@ -796,9 +799,11 @@ class _SlowSave extends NavigationFixtureVaultKdbxService {
       title: title,
       username: username,
       entryPassword: entryPassword,
+      openedPassword: openedPassword,
       url: url,
       notes: notes,
       customFields: customFields,
+      rebase: rebase,
     );
   }
 }

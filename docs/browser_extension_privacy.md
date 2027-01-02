@@ -1,6 +1,6 @@
 # Custode Browser Autofill privacy policy
 
-Last updated: August 2, 2026
+Last updated: January 1, 2027
 
 This policy applies to the Custode Browser Autofill extension for Chrome and
 Microsoft Edge. The extension requires the Custode desktop application and its
@@ -28,12 +28,30 @@ locally installed Native Messaging host.
 - If the user requests a new site association, local pending-association metadata
   is created for confirmation in the Custode app. It contains no password.
 
+- Only if the user has also agreed to it in the extension, which asks once and
+  is off until then: when the user submits a login, signup or
+  change-password form on an HTTPS page, the extension reads the username and
+  password from that form and passes them through the Native Messaging host to
+  the unlocked Custode app on the same computer. The app compares them with the
+  vault and, if the account is new or its password changed, the extension asks
+  whether to save or update it. Nothing is written to the vault unless the user
+  clicks **Save** or **Update**. While the vault is locked nothing is passed on.
+
 ## Storage and retention
 
-The extension uses no browser extension storage and retains no credentials or
-search queries. Username and password copies handled by the extension and Native
-Messaging host exist only transiently during an explicit fill and are not
-retained by either component.
+Extension storage holds the overlay's on/off setting, the choice about saving
+logins, the toolbar badge state
+and, in memory only while an offer to save is open, an identifier of that offer
+and the site's origin. It never holds credentials or search queries. Username and
+password copies handled by the extension and Native Messaging host exist only
+transiently during an explicit fill or while a submitted login is passed to the
+app. The username typed on the first page of a two-page login is kept in the
+extension's memory for at most 5 minutes.
+
+The Custode app keeps a submitted login in memory for at most 5 minutes, and
+drops it when the user answers, when the app locks or changes vault, when the
+user turns saving or the overlay off, and when the app closes. If the user chooses **Never for this site**, the app stores that
+site's origin on the computer until the user removes it in the app.
 
 The Custode desktop app necessarily keeps unlocked vault data, including
 decrypted credentials and the reveal bridge's credential map, in process memory

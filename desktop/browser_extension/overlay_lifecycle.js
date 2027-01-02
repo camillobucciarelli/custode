@@ -1059,7 +1059,24 @@ class OverlayLifecycle {
       frameId: auth.sender.frameId,
       frameSupport: auth.frameSupport,
       revision: auth.config.revision,
+      // The page script reads no login unless this is true.
+      saving: await this.savingAllowed(),
     };
+  }
+
+  /** Read every time: the popup writes it, and a worker forgets. */
+  async savingAllowed() {
+    const key = securityModule.SAVE_CONSENT_KEY;
+    try {
+      return (await this._browser.storage.local.get([key]))?.[key] === true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /** The choice about saving changed: every open page asks again. */
+  async announceSavingChoice() {
+    await this._broadcastTeardown((await this.readCommittedConfig()).revision);
   }
 }
 

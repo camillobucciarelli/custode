@@ -230,6 +230,12 @@ class VaultSessionCoordinator {
   /// One per settings change still running, and not yet given up on.
   final _settling = <Future<void>>{};
 
+  /// Ends with the settings changes running now; null when there are none.
+  /// During a re-key neither the session's secret nor the profile's key file
+  /// is sure to open the file.
+  Future<void>? get settingsChange =>
+      _settling.isEmpty ? null : Future.wait([..._settling]).then<void>((_) {});
+
   Future<void> _waitForSettingsChanges() async {
     if (_settling.isEmpty) return;
     final running = [..._settling];

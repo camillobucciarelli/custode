@@ -117,6 +117,7 @@ class _FakeVault implements VaultKdbxService {
     required String entryId,
     required VaultPasskey passkey,
     bool replaceExisting = false,
+    bool Function()? isOpen,
   }) async {
     onWrite?.call();
     if (writeDelay != null) await Future<void>.delayed(writeDelay!);
@@ -139,6 +140,7 @@ class _FakeVault implements VaultKdbxService {
     required String username,
     required String url,
     required VaultPasskey passkey,
+    bool Function()? isOpen,
   }) async {
     onWrite?.call();
     if (writeDelay != null) await Future<void>.delayed(writeDelay!);

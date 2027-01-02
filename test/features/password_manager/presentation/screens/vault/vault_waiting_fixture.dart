@@ -50,6 +50,7 @@ class FakeAssociations extends NoopAppleAutofillV2Coordinator {
 }
 
 class FakeCaptureClient implements AppleAutofillV2Client {
+  String password = 'submitted';
   String? token;
   int capturedAtEpochMs = DateTime.now().millisecondsSinceEpoch;
   String username = 'ada';
@@ -70,7 +71,7 @@ class FakeCaptureClient implements AppleAutofillV2Client {
       AndroidAutofillCapture(
         token: token,
         username: username,
-        password: 'submitted',
+        password: password,
         packageName: 'com.example.app',
         webDomain: '$token.example.com',
         capturedAtEpochMs: capturedAtEpochMs,
@@ -98,6 +99,8 @@ mixin PatchesLoadedEntry implements VaultKdbxService {
     required String password,
     String? keyFilePath,
     required String entryId,
+    bool Function(List<VaultEntry> current)? onlyIf,
+    bool Function()? isOpen,
     required VaultEntryPatch? Function(VaultEntry current) change,
   }) async {
     final vault = await loadVault(
@@ -178,10 +181,11 @@ class WaitingKdbx with PatchesLoadedEntry implements VaultKdbxService {
   }
 
   @override
-  Future<void> updateEntry({
+  Future<bool> updateEntry({
     required String databasePath,
     required String password,
     String? keyFilePath,
+    String? openedPassword,
     required String entryId,
     required String title,
     required String username,
@@ -191,10 +195,12 @@ class WaitingKdbx with PatchesLoadedEntry implements VaultKdbxService {
     List<VaultCustomField> customFields = const [],
     List<String> addedAttachmentPaths = const [],
     List<String> removedAttachmentKeys = const [],
+    RebasedEntryFields Function(VaultEntry now)? rebase,
   }) async {
     await gate;
     if (fail) throw StateError('disk full');
     updated.add(url);
+    return false;
   }
 
   @override
@@ -206,6 +212,18 @@ class OneRecordKdbx extends WaitingKdbx {
   OneRecordKdbx([this.entry = kWaitingEntry]);
 
   VaultEntry? entry;
+
+  /// Null: the check itself fails.
+  bool? keepsHistory = true;
+
+  @override
+  Future<bool> keepsReplacedPassword({
+    required String databasePath,
+    required String password,
+    String? keyFilePath,
+    required String entryId,
+    required String newPassword,
+  }) async => keepsHistory ?? (throw StateError('unreadable'));
 
   @override
   Future<VaultSnapshot> loadVault({
@@ -223,10 +241,11 @@ class OneRecordKdbx extends WaitingKdbx {
   );
 
   @override
-  Future<void> updateEntry({
+  Future<bool> updateEntry({
     required String databasePath,
     required String password,
     String? keyFilePath,
+    String? openedPassword,
     required String entryId,
     required String title,
     required String username,
@@ -236,6 +255,7 @@ class OneRecordKdbx extends WaitingKdbx {
     List<VaultCustomField> customFields = const [],
     List<String> addedAttachmentPaths = const [],
     List<String> removedAttachmentKeys = const [],
+    RebasedEntryFields Function(VaultEntry now)? rebase,
   }) async {
     await gate;
     entry = VaultEntry(
@@ -248,5 +268,6 @@ class OneRecordKdbx extends WaitingKdbx {
       notes: notes,
       customFields: customFields,
     );
+    return false;
   }
 }

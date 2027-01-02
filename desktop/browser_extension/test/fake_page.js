@@ -158,6 +158,25 @@ class FakeEventTarget {
   }
 }
 
+/** Only the two selectors the content script uses. Shadow trees excluded. */
+function selectInputs(root, selector) {
+  if (!["input", 'input[type="password"]'].includes(selector)) {
+    throw new Error(`unmodelled ${selector}`);
+  }
+  root._doc._page.domWork.queries += 1;
+  const found = [];
+  const walk = (node) => {
+    for (const child of node._children) {
+      if (child.tagName === "INPUT" && (selector === "input" || child.type === "password")) {
+        found.push(child);
+      }
+      if (child._children) walk(child);
+    }
+  };
+  walk(root);
+  return found;
+}
+
 class FakeShadowRoot extends FakeEventTarget {
   constructor(host) {
     super();
@@ -203,7 +222,7 @@ class FakeElement extends FakeEventTarget {
     this._attributes = new Map();
     this.dataset = {};
     this.style = {};
-    this.childNodes = [];
+    this._children = [];
     this.parentNode = null;
     this._text = "";
     this.id = "";
@@ -216,6 +235,25 @@ class FakeElement extends FakeEventTarget {
     this._rect = null;
   }
 
+  /** Counted: a script that walks the page by hand pays for each node. */
+  get childNodes() {
+    this._doc._page.domWork.nodes += 1;
+    return this._children;
+  }
+
+  set childNodes(nodes) {
+    this._children = nodes;
+  }
+
+  querySelectorAll(selector) {
+    return selectInputs(this, selector);
+  }
+
+  contains(other) {
+    for (let node = other; node; node = node.parentNode) if (node === this) return true;
+    return false;
+  }
+
   // -- attributes -----------------------------------------------------------
 
   setAttribute(name, value) {
@@ -225,6 +263,7 @@ class FakeElement extends FakeEventTarget {
   }
 
   getAttribute(name) {
+    this._doc._page.domWork.attributes += 1;
     return this._attributes.has(name) ? this._attributes.get(name) : null;
   }
 
@@ -241,7 +280,7 @@ class FakeElement extends FakeEventTarget {
   appendChild(child) {
     if (child.parentNode) child.remove();
     child.parentNode = this;
-    this.childNodes.push(child);
+    this._children.push(child);
     return child;
   }
 
@@ -269,7 +308,7 @@ class FakeElement extends FakeEventTarget {
 
   get textContent() {
     return (
-      this._text + this.childNodes.map((child) => child.textContent ?? "").join("")
+      this._text + this._children.map((child) => child.textContent ?? "").join("")
     );
   }
 
@@ -296,7 +335,7 @@ class FakeElement extends FakeEventTarget {
     if (this.tagName !== "FORM") return undefined;
     const found = [];
     const walk = (node) => {
-      for (const child of node.childNodes ?? []) {
+      for (const child of node._children ?? node.childNodes ?? []) {
         if (child instanceof FakeElement) {
           if (FOCUSABLE_TAGS.has(child.tagName)) found.push(child);
           walk(child);
@@ -309,12 +348,13 @@ class FakeElement extends FakeEventTarget {
 
   /** Real `HTMLInputElement.labels`, for `<label for=id>` and wrapping labels. */
   get labels() {
+    this._doc._page.domWork.labels += 1;
     const found = [];
     for (let node = this.parentNode; node; node = node.parentNode ?? null) {
       if (node.tagName === "LABEL") found.push(node);
     }
     const walk = (node) => {
-      for (const child of node.childNodes ?? []) {
+      for (const child of node._children ?? node.childNodes ?? []) {
         if (child.tagName === "LABEL" && this.id && child.getAttribute("for") === this.id) {
           found.push(child);
         }
@@ -349,21 +389,30 @@ class FakeElement extends FakeEventTarget {
     return true;
   }
 
+  scrollLeft = 0;
+  scrollTop = 0;
+
+  get parentElement() {
+    return this.parentNode instanceof FakeElement ? this.parentNode : null;
+  }
+
   getClientRects() {
     return this._isRendered() ? [this.getBoundingClientRect()] : [];
   }
 
   getBoundingClientRect() {
+    // A field on screen has a size; the rest is placed by the tests that care.
+    const [width, height] = this.tagName === "INPUT" ? [100, 20] : [0, 0];
     return (
       this._rect ?? {
         x: 0,
         y: 0,
         top: 0,
         left: 0,
-        bottom: 0,
-        right: 0,
-        width: 0,
-        height: 0,
+        bottom: height,
+        right: width,
+        width,
+        height,
       }
     );
   }
@@ -456,6 +505,10 @@ class FakeDocument extends FakeEventTarget {
     return new FakeElement(this, tagName);
   }
 
+  querySelectorAll(selector) {
+    return selectInputs(this.documentElement, selector);
+  }
+
   get visibilityState() {
     return this._visibilityState;
   }
@@ -501,6 +554,8 @@ class FakePage {
     /** True while focus lives in a child browsing context (see `_moveFocus`). */
     this._windowBlurred = false;
 
+    /** What the script did to the page's DOM, for tests of its cost. */
+    this.domWork = { nodes: 0, attributes: 0, queries: 0, labels: 0 };
     this.document = new FakeDocument(this);
     this.window = new FakeEventTarget();
     // Viewport, controllable per test (`setViewport`). Real defaults.
@@ -577,7 +632,44 @@ class FakePage {
       }
     }
 
+    /** `navigator.userActivation.isActive`; the test plays the browser. */
+    this.userActive = false;
+    /** Live IntersectionObservers, driven by `reportVisibility`. */
+    this._observers = new Set();
+    /** What the next observer is told first; undefined: nothing yet. */
+    this.inSight = undefined;
+
     this.context = vm.createContext({
+      navigator: {
+        userActivation: {
+          get isActive() {
+            return self.userActive;
+          },
+        },
+      },
+      performance: { now: () => performance.now() + self._timeOffsetMs },
+      IntersectionObserver: class {
+        constructor(callback, options) {
+          this.callback = callback;
+          this.options = options;
+        }
+        observe(target) {
+          this.target = target;
+          self._observers.add(this);
+          // The browser always reports once, in the next frame.
+          setTimeout(() => {
+            if (self._observers.has(this) && self.inSight !== undefined) this.report(self.inSight);
+          }, 0);
+        }
+        report(isVisible, intersectionRatio = isVisible ? 1 : 0) {
+          // Without `trackVisibility` the browser never vouches for anything.
+          const vouched = this.options.trackVisibility === true && isVisible;
+          this.callback([{ target: this.target, isVisible: vouched, intersectionRatio }]);
+        }
+        disconnect() {
+          self._observers.delete(this);
+        }
+      },
       URL,
       crypto,
       Buffer,
@@ -610,6 +702,9 @@ class FakePage {
       location: {
         get href() {
           return self.url;
+        },
+        get origin() {
+          return new URL(self.url).origin;
         },
       },
     });
@@ -972,6 +1067,12 @@ class FakePage {
     return event;
   }
 
+  /** What the browser would report about every observed element. */
+  reportVisibility(isVisible, intersectionRatio) {
+    this.inSight = isVisible;
+    for (const observer of this._observers) observer.report(isVisible, intersectionRatio);
+  }
+
   /** Resize the viewport and fire `resize` at the window, then settle. */
   async setViewport(width, height) {
     this.window.innerWidth = width;
@@ -1037,7 +1138,7 @@ class FakePage {
   allElements() {
     const found = new Set();
     const walk = (node) => {
-      for (const child of node.childNodes ?? []) {
+      for (const child of node._children ?? node.childNodes ?? []) {
         if (child instanceof FakeElement && !found.has(child)) {
           found.add(child);
           if (child._shadow) walk(child._shadow);
@@ -1115,7 +1216,7 @@ class FakePage {
   captureLightDomState() {
     const chunks = [this.document.title];
     const walk = (node) => {
-      for (const child of node.childNodes ?? []) {
+      for (const child of node._children ?? node.childNodes ?? []) {
         if (child instanceof FakeElement) {
           chunks.push(child.tagName, child.id, child._text);
           for (const [name, value] of child._attributes) chunks.push(name, value);

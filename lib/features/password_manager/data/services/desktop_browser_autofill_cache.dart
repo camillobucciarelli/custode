@@ -63,6 +63,14 @@ const desktopBrowserPasskeyAssertCapability = 'passkeyAssertV1';
 /// where a new passkey should go and write it to the vault.
 const desktopBrowserPasskeyCreateCapability = 'passkeyCreateV1';
 
+/// Advertised only when the running app can judge a submitted login and write
+/// it to the open vault. Without it the extension captures nothing.
+const desktopBrowserSaveCredentialCapability = 'saveCredentialV1';
+
+/// Bounds of a submitted login, checked by the host and by the app.
+const maxSavedUsernameLength = 512;
+const maxSavedPasswordLength = 1024;
+
 /// Marks a `/status` request the app sends to its own bridge. Every other
 /// authorized request comes from the native host, so from a browser.
 const desktopBrowserAppProbeHeader = 'x-custode-app-probe';

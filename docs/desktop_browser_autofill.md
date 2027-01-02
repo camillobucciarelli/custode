@@ -11,7 +11,9 @@ Current scope:
 - Native messaging host templates and scripts: `desktop/native_host/`
 - Dart native host entry point: `tool/native_host.dart`
 - Protocol: `hello`, `status`, `queryCredentials`, `searchCredentials`,
-  `createPendingAssociation`, `revealForFill`
+  `createPendingAssociation`, `revealForFill`, and `saveCapture`, `saveOffer`,
+  `saveAnswer` while the app advertises `saveCredentialV1` (see "Saving an
+  account" in `desktop/browser_extension/README.md`)
 
 `queryCredentials`/`searchCredentials` return metadata only. `revealForFill`
 returns a username/password only for an exact strong match and only after the

@@ -204,7 +204,8 @@
     "B2": "explicit Generate UI: capability-gated row, one-shot generate token, app-owned pending (B010-B013) \u2014 this PR",
     "A6": "AT activation (A040): direct press on shadow rows + generic light-DOM fallback listbox \u2014 this PR",
     "A7": "post-QA polish: badge paint against a closed tab (spec 007) and the iframe\u2192iframe hint re-anchor (M7) \u2014 this PR",
-    "A8": "MV3 orphaned content-script instance: the extension is reloaded, updated or disabled while a page stays open, Chrome removes the API bridge under the already-injected script, and every `chrome.runtime.*` access from it throws \u2014 this PR"
+    "A8": "MV3 orphaned content-script instance: the extension is reloaded, updated or disabled while a page stays open, Chrome removes the API bridge under the already-injected script, and every `chrome.runtime.*` access from it throws \u2014 this PR",
+    "S1": "\"Save this account?\": capture of a submitted login and the banner (not spec 009, which excluded it)"
   },
   "suites": {
     "node-extension": {
@@ -233,6 +234,19 @@
         "test/features/password_manager/data/services/desktop_browser_autofill_cache_test.dart",
         "test/tool/native_host_test.dart"
       ]
+    },
+    "flutter-save-account": {
+      "parser": "flutter-json",
+      "timeoutMs": 600000,
+      "command": [
+        "fvm",
+        "flutter",
+        "test",
+        "--reporter",
+        "json",
+        "test/features/password_manager/data/services/desktop_browser_save_service_test.dart",
+        "test/features/password_manager/presentation/coordinators/desktop_browser_save_flow_test.dart"
+      ]
     }
   },
   "mutations": [
@@ -253,7 +267,7 @@
     },
     {
       "id": "A0-M2",
-      "expectedKills": 264,
+      "expectedKills": 309,
       "slice": "A0",
       "suite": "node-extension",
       "file": "desktop/browser_extension/overlay_security.js",
@@ -284,7 +298,7 @@
     },
     {
       "id": "A0-M4",
-      "expectedKills": 12,
+      "expectedKills": 13,
       "slice": "A0",
       "suite": "node-extension",
       "file": "desktop/browser_extension/overlay_security.js",
@@ -315,7 +329,7 @@
     },
     {
       "id": "A0-M6",
-      "expectedKills": 6,
+      "expectedKills": 7,
       "slice": "A0",
       "suite": "node-extension",
       "file": "desktop/browser_extension/overlay_security.js",
@@ -490,7 +504,7 @@
     },
     {
       "id": "A2-M2",
-      "expectedKills": 33,
+      "expectedKills": 34,
       "slice": "A2",
       "suite": "node-extension",
       "file": "desktop/browser_extension/overlay_lifecycle.js",
@@ -661,7 +675,7 @@
     },
     {
       "id": "A2-M9",
-      "expectedKills": 83,
+      "expectedKills": 98,
       "slice": "A2",
       "suite": "node-extension",
       "file": "desktop/browser_extension/overlay_lifecycle.js",
@@ -807,7 +821,7 @@
     },
     {
       "id": "A3-M1",
-      "expectedKills": 69,
+      "expectedKills": 87,
       "slice": "A3",
       "suite": "node-extension",
       "file": "desktop/browser_extension/overlay_routes.js",
@@ -1038,7 +1052,7 @@
     },
     {
       "id": "A3-M11",
-      "expectedKills": 11,
+      "expectedKills": 14,
       "slice": "A3",
       "suite": "node-extension",
       "file": "desktop/browser_extension/overlay_routes.js",
@@ -1098,7 +1112,7 @@
     },
     {
       "id": "A3-M15",
-      "expectedKills": 3,
+      "expectedKills": 4,
       "slice": "A3",
       "suite": "node-extension",
       "file": "desktop/browser_extension/content_overlay.js",
@@ -1183,7 +1197,7 @@
     },
     {
       "id": "A2-M16",
-      "expectedKills": 94,
+      "expectedKills": 95,
       "slice": "A2",
       "suite": "node-extension",
       "file": "desktop/browser_extension/overlay_lifecycle.js",
@@ -2477,6 +2491,655 @@
         {
           "find": "      // A036 \u2014 the rows this IDREF pointed at are gone. Leaving\n      // `aria-activedescendant` behind hands AT a dangling reference to\n      // `kv-option-0`, which no longer exists.\n      session.listEl.removeAttribute(\"aria-activedescendant\");\n",
           "replace": ""
+        }
+      ]
+    },
+    {
+      "id": "S1-M1",
+      "expectedKills": 1,
+      "slice": "S1",
+      "suite": "node-extension",
+      "file": "desktop/browser_extension/content_overlay.js",
+      "title": "a scripted click submits a login",
+      "property": "only a trusted click captures",
+      "edits": [
+        {
+          "find": "  const onSubmitClick = (event) => {\n    if (event.isTrusted !== true) return;\n",
+          "replace": "  const onSubmitClick = (event) => {\n"
+        }
+      ]
+    },
+    {
+      "id": "S1-M2",
+      "expectedKills": 1,
+      "slice": "S1",
+      "suite": "node-extension",
+      "file": "desktop/browser_extension/content_overlay.js",
+      "title": "requestSubmit() from a script captures",
+      "property": "a submit event counts only right after a user gesture",
+      "edits": [
+        {
+          "find": " || navigator.userActivation?.isActive !== true) return;",
+          "replace": ") return;"
+        }
+      ]
+    },
+    {
+      "id": "S1-M3",
+      "expectedKills": 1,
+      "slice": "S1",
+      "suite": "node-extension",
+      "file": "desktop/browser_extension/content_overlay.js",
+      "title": "a scripted click answers the banner",
+      "property": "only a trusted click answers",
+      "edits": [
+        {
+          "find": "event.isTrusted !== true || proposal !== own) return;",
+          "replace": "proposal !== own) return;"
+        }
+      ]
+    },
+    {
+      "id": "S1-M4",
+      "expectedKills": 2,
+      "slice": "S1",
+      "suite": "node-extension",
+      "file": "desktop/browser_extension/content_overlay.js",
+      "title": "a covered banner takes clicks",
+      "property": "the banner answers only in plain sight",
+      "edits": [
+        {
+          "find": "return last.isVisible === true && last.intersectionRatio >= 0.99;",
+          "replace": "return true;"
+        }
+      ]
+    },
+    {
+      "id": "S1-M5",
+      "expectedKills": 1,
+      "slice": "S1",
+      "suite": "node-extension",
+      "file": "desktop/browser_extension/content_overlay.js",
+      "title": "a banner moved under the pointer takes the click",
+      "property": "moving it restarts the wait",
+      "edits": [
+        {
+          "find": "if (top !== own.seen.top || left !== own.seen.left) {",
+          "replace": "if (false) {"
+        }
+      ]
+    },
+    {
+      "id": "S1-M6",
+      "expectedKills": 5,
+      "slice": "S1",
+      "suite": "node-extension",
+      "file": "desktop/browser_extension/content_overlay.js",
+      "title": "proposes over a failed login",
+      "property": "nothing is proposed while the login form stands",
+      "edits": [
+        {
+          "find": " && !looksUnfinished(own.offer)",
+          "replace": ""
+        }
+      ]
+    },
+    {
+      "id": "S1-M7",
+      "expectedKills": 1,
+      "slice": "S1",
+      "suite": "node-extension",
+      "file": "desktop/browser_extension/content_overlay.js",
+      "title": "captures on plain http",
+      "property": "https only",
+      "edits": [
+        {
+          "find": "instanceMode === \"supported\" && origin.startsWith(\"https://\")",
+          "replace": "instanceMode === \"supported\""
+        }
+      ]
+    },
+    {
+      "id": "S1-M8",
+      "expectedKills": 2,
+      "slice": "S1",
+      "suite": "node-extension",
+      "file": "desktop/browser_extension/overlay_routes.js",
+      "title": "any tab or frame answers an offer",
+      "property": "an offer belongs to the top frame of its tab",
+      "edits": [
+        {
+          "find": "frameId !== 0 || offer === undefined || offer.id !== message.offerId",
+          "replace": "offer === undefined"
+        }
+      ]
+    },
+    {
+      "id": "S1-M9",
+      "expectedKills": 1,
+      "slice": "S1",
+      "suite": "node-extension",
+      "file": "desktop/browser_extension/overlay_routes.js",
+      "title": "a frame receives the offer",
+      "property": "only the top document shows it",
+      "edits": [
+        {
+          "find": "...(frameId === 0 ? await this._offerFor(tabId, origin) : {}),",
+          "replace": "...(await this._offerFor(tabId, origin)),"
+        }
+      ]
+    },
+    {
+      "id": "S1-M10",
+      "expectedKills": 3,
+      "slice": "S1",
+      "suite": "node-extension",
+      "file": "desktop/browser_extension/overlay_routes.js",
+      "title": "the password is sent without the capability",
+      "property": "no capability, no password",
+      "edits": [
+        {
+          "find": "if (!(await this._canSave())) return;",
+          "replace": ""
+        }
+      ]
+    },
+    {
+      "id": "S1-M11",
+      "expectedKills": 1,
+      "slice": "S1",
+      "suite": "node-extension",
+      "file": "desktop/browser_extension/overlay_routes.js",
+      "title": "the worker keeps the password",
+      "property": "the worker holds an id and an origin only",
+      "edits": [
+        {
+          "find": "isNew: message.isNew, frameId }",
+          "replace": "isNew: message.isNew, frameId, submitted: message.submitted }"
+        }
+      ]
+    },
+    {
+      "id": "S1-M12",
+      "expectedKills": 1,
+      "slice": "S1",
+      "suite": "node-extension",
+      "file": "desktop/browser_extension/overlay_routes.js",
+      "title": "a first-step name crosses origins",
+      "property": "a remembered name serves its own origin",
+      "edits": [
+        {
+          "find": "return held.origin === origin ? held.account : \"\";",
+          "replace": "return held.account;"
+        }
+      ]
+    },
+    {
+      "id": "S1-M13",
+      "expectedKills": 1,
+      "slice": "S1",
+      "suite": "flutter-save-account",
+      "file": "lib/features/password_manager/data/services/desktop_browser_save_service.dart",
+      "title": "guesses between several entries",
+      "property": "several matches propose nothing",
+      "edits": [
+        {
+          "find": "    if (same.length > 1) return null;\n",
+          "replace": ""
+        }
+      ]
+    },
+    {
+      "id": "S1-M14",
+      "expectedKills": 1,
+      "slice": "S1",
+      "suite": "flutter-save-account",
+      "file": "lib/features/password_manager/data/services/desktop_browser_save_service.dart",
+      "title": "writes something other than what was shown",
+      "property": "save and update never swap under the banner",
+      "edits": [
+        {
+          "find": "decision == null || decision.kind != kind",
+          "replace": "decision == null"
+        }
+      ]
+    },
+    {
+      "id": "S1-M15",
+      "expectedKills": 2,
+      "slice": "S1",
+      "suite": "flutter-save-account",
+      "file": "lib/features/password_manager/data/services/desktop_browser_save_service.dart",
+      "title": "an id works for another origin",
+      "property": "a proposal is bound to its origin",
+      "edits": [
+        {
+          "find": "save == null || save.origin != origin",
+          "replace": "save == null"
+        }
+      ]
+    },
+    {
+      "id": "S1-M16",
+      "expectedKills": 4,
+      "slice": "S1",
+      "suite": "flutter-save-account",
+      "file": "lib/features/password_manager/data/services/desktop_browser_save_service.dart",
+      "title": "a lock keeps the passwords",
+      "property": "unbinding forgets everything",
+      "edits": [
+        {
+          "find": "    _pending.keys.toList().forEach(_drop);\n",
+          "replace": ""
+        }
+      ]
+    },
+    {
+      "id": "S1-M17",
+      "expectedKills": 1,
+      "slice": "S1",
+      "suite": "flutter-save-account",
+      "file": "lib/features/password_manager/data/services/desktop_browser_autofill_reveal_bridge_service.dart",
+      "title": "another site shows the question",
+      "property": "only a page of the same site may ask",
+      "edits": [
+        {
+          "find": "page == null || !_isSameSite(page, origin)",
+          "replace": "page == null"
+        }
+      ]
+    },
+    {
+      "id": "S1-M18",
+      "expectedKills": 1,
+      "slice": "S1",
+      "suite": "node-extension",
+      "file": "desktop/browser_extension/overlay_routes.js",
+      "title": "the worker saves without the user's yes",
+      "property": "no login leaves the worker before consent",
+      "edits": [
+        {
+          "find": "    if (!(await this._lifecycle.savingAllowed())) return overlayError(type, \"disabled\");\n",
+          "replace": ""
+        }
+      ]
+    },
+    {
+      "id": "S1-M19",
+      "expectedKills": 1,
+      "slice": "S1",
+      "suite": "node-extension",
+      "file": "desktop/browser_extension/content_overlay.js",
+      "title": "the page script listens without the user's yes",
+      "property": "no capture before consent",
+      "edits": [
+        {
+          "find": "if (agreed !== true || savingAbort",
+          "replace": "if (savingAbort"
+        }
+      ]
+    },
+    {
+      "id": "S1-M20",
+      "expectedKills": 2,
+      "slice": "S1",
+      "suite": "node-extension",
+      "file": "desktop/browser_extension/popup.js",
+      "title": "the question comes back every time",
+      "property": "asked once: showing it stores the no",
+      "edits": [
+        {
+          "find": "  if (choice === undefined) await choose(false);\n",
+          "replace": ""
+        }
+      ]
+    },
+    {
+      "id": "S1-M21",
+      "expectedKills": 1,
+      "slice": "S1",
+      "suite": "node-extension",
+      "file": "desktop/browser_extension/content_overlay.js",
+      "title": "a large grid is scanned",
+      "property": "a press costs the same however many inputs there are",
+      "edits": [
+        {
+          "find": "      if (inputs.length > MAX_LOGIN_INPUTS) return null;\n",
+          "replace": ""
+        }
+      ]
+    },
+    {
+      "id": "S1-M22",
+      "expectedKills": 1,
+      "slice": "S1",
+      "suite": "node-extension",
+      "file": "desktop/browser_extension/content_overlay.js",
+      "title": "Forgot password? counts as a submit",
+      "property": "giving up on a login captures nothing",
+      "edits": [
+        {
+          "find": "    if (event.submitter && givesUp(event.submitter)) return;\n",
+          "replace": ""
+        },
+        {
+          "find": " || givesUp(control)) return null;",
+          "replace": ") return null;"
+        }
+      ]
+    },
+    {
+      "id": "S1-M23",
+      "expectedKills": 1,
+      "slice": "S1",
+      "suite": "node-extension",
+      "file": "desktop/browser_extension/content_overlay.js",
+      "title": "proposes over the first step of a login",
+      "property": "a login sent back to its first step failed",
+      "edits": [
+        {
+          "find": " ||\n      (!offer.isNew && asksForUsername())",
+          "replace": ""
+        }
+      ]
+    },
+    {
+      "id": "S1-M24",
+      "expectedKills": 3,
+      "slice": "S1",
+      "suite": "node-extension",
+      "file": "desktop/browser_extension/content_overlay.js",
+      "title": "a refusal waits for the banner to be in sight",
+      "property": "Not now and Never work at once",
+      "edits": [
+        {
+          "find": "          if (!needsSight) {",
+          "replace": "          if (false) {"
+        }
+      ]
+    },
+    {
+      "id": "S1-M25",
+      "expectedKills": 1,
+      "slice": "S1",
+      "suite": "flutter-save-account",
+      "file": "lib/features/password_manager/data/services/desktop_browser_save_service.dart",
+      "title": "a locked app takes logins in",
+      "property": "nothing is captured while the lock is up",
+      "edits": [
+        {
+          "find": "vault == null || isLocked || ",
+          "replace": "vault == null || "
+        }
+      ]
+    },
+    {
+      "id": "S1-M26",
+      "expectedKills": 2,
+      "slice": "S1",
+      "suite": "flutter-save-account",
+      "file": "lib/features/password_manager/data/services/desktop_browser_save_service.dart",
+      "title": "an accept on its way survives a lock",
+      "property": "the lock is checked again right before the write",
+      "edits": [
+        {
+          "find": "isOpen() && _decide(save, now) == decision",
+          "replace": "_decide(save, now) == decision"
+        }
+      ]
+    },
+    {
+      "id": "S1-M27",
+      "expectedKills": 2,
+      "slice": "S1",
+      "suite": "flutter-save-account",
+      "file": "lib/features/password_manager/data/services/desktop_browser_save_service.dart",
+      "title": "an accept overwrites what a sync brought in",
+      "property": "the file is compared again right before the write",
+      "edits": [
+        {
+          "find": "isOpen() && _decide(save, now) == decision",
+          "replace": "isOpen()"
+        }
+      ]
+    },
+    {
+      "id": "S1-M28",
+      "expectedKills": 1,
+      "slice": "S1",
+      "suite": "node-extension",
+      "file": "desktop/browser_extension/content_overlay.js",
+      "title": "an old report of the banner in sight is enough",
+      "property": "a save asks the browser again after the press",
+      "edits": [
+        {
+          "find": "proposal === own && isInSight(entries) && isArmed()",
+          "replace": "proposal === own && isArmed()"
+        }
+      ]
+    },
+    {
+      "id": "S1-M29",
+      "expectedKills": 1,
+      "slice": "S1",
+      "suite": "node-extension",
+      "file": "desktop/browser_extension/background.js",
+      "title": "turning the overlay off leaves the login waiting in the app",
+      "property": "every way of turning it off drops what waits at once",
+      "edits": [
+        {
+          "find": "config !== undefined && config.newValue?.enabled !== true",
+          "replace": "false"
+        }
+      ]
+    },
+    {
+      "id": "S1-M30",
+      "expectedKills": 1,
+      "slice": "S1",
+      "suite": "node-extension",
+      "file": "desktop/browser_extension/background.js",
+      "title": "content scripts may write the choice about saving",
+      "property": "a page's process cannot accept for the user",
+      "edits": [
+        {
+          "find": "accessLevel: \"TRUSTED_CONTEXTS\"",
+          "replace": "accessLevel: \"TRUSTED_AND_UNTRUSTED_CONTEXTS\""
+        }
+      ]
+    },
+    {
+      "id": "S1-M31",
+      "expectedKills": 1,
+      "slice": "S1",
+      "suite": "node-extension",
+      "file": "desktop/browser_extension/overlay_routes.js",
+      "title": "one slow hello loses the login",
+      "property": "a single timeout does not lose an offer",
+      "edits": [
+        {
+          "find": "tries < 2 &&",
+          "replace": "tries < 1 &&"
+        }
+      ]
+    },
+    {
+      "id": "S1-M32",
+      "expectedKills": 1,
+      "slice": "S1",
+      "suite": "node-extension",
+      "file": "desktop/browser_extension/overlay_routes.js",
+      "title": "a capability once seen is never taken back",
+      "property": "a locked vault gets no password",
+      "edits": [
+        {
+          "find": "this._saveSeen = listed.includes(securityModule.SAVE_CAPABILITY);",
+          "replace": "this._saveSeen ||= listed.includes(securityModule.SAVE_CAPABILITY);"
+        }
+      ]
+    },
+    {
+      "id": "S1-M33",
+      "expectedKills": 1,
+      "slice": "S1",
+      "suite": "flutter-save-account",
+      "file": "lib/features/password_manager/data/services/vault_kdbx_service.dart",
+      "title": "an open editor puts the old password back",
+      "property": "an editor that left the password alone keeps the newer one",
+      "edits": [
+        {
+          "find": "if (!isNewer || isTyped) {",
+          "replace": "if (true) {"
+        }
+      ]
+    },
+    {
+      "id": "S1-M34",
+      "expectedKills": 3,
+      "slice": "S1",
+      "suite": "flutter-save-account",
+      "file": "lib/features/password_manager/data/services/vault_kdbx_service.dart",
+      "title": "the editor replaces a newer password in silence",
+      "property": "replacing a newer password is said",
+      "edits": [
+        {
+          "find": "return replacesNewer;",
+          "replace": "return false;"
+        }
+      ]
+    },
+    {
+      "id": "S1-M35",
+      "expectedKills": 2,
+      "slice": "S1",
+      "suite": "flutter-save-account",
+      "file": "lib/features/password_manager/data/services/desktop_browser_save_service.dart",
+      "title": "an update replaces what the editor saved meanwhile",
+      "property": "the password in place is the one the login was compared with",
+      "edits": [
+        {
+          "find": "if (save.replaced != null && save.replaced != entry?.password) return null;",
+          "replace": ""
+        }
+      ]
+    },
+    {
+      "id": "S1-M36",
+      "expectedKills": 3,
+      "slice": "S1",
+      "suite": "flutter-save-account",
+      "file": "lib/features/password_manager/data/services/vault_kdbx_service.dart",
+      "title": "a newer password the history drops is lost in silence",
+      "property": "the user decides before a password is lost for good",
+      "edits": [
+        {
+          "find": "if (replacesNewer && !_historyHolds(entry, current)) {",
+          "replace": "if (false) {"
+        }
+      ]
+    },
+    {
+      "id": "S1-M37",
+      "expectedKills": 2,
+      "slice": "S1",
+      "suite": "flutter-save-account",
+      "file": "lib/features/password_manager/data/services/desktop_browser_save_service.dart",
+      "title": "a password with a placeholder is saved",
+      "property": "other KeePass apps never get another password than the saved one",
+      "edits": [
+        {
+          "find": "if (hasFieldPlaceholder(save.password)) {",
+          "replace": "if (false) {"
+        }
+      ]
+    },
+    {
+      "id": "S1-M38",
+      "expectedKills": 3,
+      "slice": "S1",
+      "suite": "flutter-save-account",
+      "file": "lib/features/password_manager/data/services/desktop_browser_save_service.dart",
+      "title": "a page puts a placeholder in the user name",
+      "property": "a user name cannot make another KeePass app paste a secret",
+      "edits": [
+        {
+          "find": "final storedName = siteFieldText(save.username);",
+          "replace": "final storedName = save.username;"
+        }
+      ]
+    },
+    {
+      "id": "S1-M39",
+      "expectedKills": 2,
+      "slice": "S1",
+      "suite": "flutter-save-account",
+      "file": "lib/features/password_manager/data/services/desktop_browser_save_service.dart",
+      "title": "the stored form of a name is as good as the name itself",
+      "property": "another account of the site is never overwritten",
+      "edits": [
+        {
+          "find": "var same = named(save.username);",
+          "replace": "var same = named(storedName);"
+        }
+      ]
+    },
+    {
+      "id": "S1-M40",
+      "expectedKills": 1,
+      "slice": "S1",
+      "suite": "node-extension",
+      "file": "desktop/browser_extension/overlay_routes.js",
+      "title": "a frame that refused the login is not asked",
+      "property": "a failed login in a frame never replaces a good password",
+      "edits": [
+        {
+          "find": "return answers.flat().some(({ result }) => result !== false);",
+          "replace": "return false;"
+        }
+      ]
+    },
+    {
+      "id": "S1-M41",
+      "expectedKills": 1,
+      "slice": "S1",
+      "suite": "node-extension",
+      "file": "desktop/browser_extension/content_overlay.js",
+      "title": "the top page does not wait for the frame",
+      "property": "a failed login in a frame never replaces a good password",
+      "edits": [
+        {
+          "find": "own.offer.waiting !== true && ",
+          "replace": ""
+        }
+      ]
+    },
+    {
+      "id": "S1-M42",
+      "expectedKills": 2,
+      "slice": "S1",
+      "suite": "flutter-save-account",
+      "file": "lib/features/password_manager/data/services/vault_kdbx_service.dart",
+      "title": "an update looks only at its own entry",
+      "property": "an account that became ambiguous is never overwritten",
+      "edits": [
+        {
+          "find": "if (onlyIf != null && !onlyIf(_allEntriesOf(file))) return false;",
+          "replace": ""
+        }
+      ]
+    },
+    {
+      "id": "S1-M43",
+      "expectedKills": 1,
+      "slice": "S1",
+      "suite": "node-extension",
+      "file": "desktop/browser_extension/overlay_routes.js",
+      "title": "frames of every site are asked about the login",
+      "property": "a frame of another site cannot hold the question back",
+      "edits": [
+        {
+          "find": "return frames.filter(({ result }) => sites.has(result));",
+          "replace": "return frames;"
         }
       ]
     }

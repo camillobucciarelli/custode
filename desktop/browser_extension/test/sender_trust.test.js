@@ -39,10 +39,14 @@ test("every message type belongs to exactly one route", () => {
 
   assert.deepEqual(extensionTypes.sort(), ["getSiteState", "setSiteState"]);
   assert.deepEqual(contentTypes.sort(), [
+    "answerOffer",
     "bootstrap",
     "fill",
     "generate",
+    "rememberAccount",
     "requestMatches",
+    "requestOffer",
+    "submitLogin",
   ]);
 
   for (const type of extensionTypes) {

@@ -53,6 +53,9 @@ void registerPasswordManagerPresentationDependencies(GetIt sl) {
         // passkey capability at all.
         passkeyCoordinator: sl(),
         passkeyApprovals: sl(),
+        saveService: sl(),
+        vaultKdbxService: sl(),
+        sessionSecretHolder: sl(),
         refreshNativeHost: BrowserSetupService(cacheStore: sl())
             .refreshInstalledNativeHost,
         // spec 014 FR-8: the same source `VaultBloc` reads, so a browser-side
@@ -63,6 +66,7 @@ void registerPasswordManagerPresentationDependencies(GetIt sl) {
         // up while this one is being constructed would be a cycle.
         currentKeyFilePath: () =>
             sl<VaultSessionCoordinator>().getSelectedKeyFilePath(),
+        settingsChange: () => sl<VaultSessionCoordinator>().settingsChange,
       ),
     ]),
   );

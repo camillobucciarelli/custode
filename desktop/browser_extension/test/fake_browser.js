@@ -67,8 +67,14 @@ class FakeBrowser {
 
     const self = this;
 
+    /** As Chrome starts out: content scripts may read and write it. */
+    this.localAccess = "TRUSTED_AND_UNTRUSTED_CONTEXTS";
+
     this.storage = {
       local: {
+        async setAccessLevel({ accessLevel }) {
+          self.localAccess = accessLevel;
+        },
         async get(key) {
           if (self.failNextGet !== null) {
             const message = self.failNextGet;

@@ -16,6 +16,7 @@ import '../../../domain/models/vault_health_report.dart';
 import '../../coordinators/android_autofill_save_coordinator.dart';
 import '../../coordinators/pending_passkey_adoption_coordinator.dart'
     show PasskeyClashRequest, PendingPasskeyFailure, PendingPasskeyOtherVault;
+import 'vault_event.dart' show UpdateVaultEntry;
 import '../../../data/services/vault_csv_import_service.dart'
     show CsvImportOutcome;
 
@@ -55,6 +56,7 @@ class VaultState extends Equatable {
     this.lastSyncAt,
     this.lastSyncedLocalChecksum,
     this.pendingSyncConflict,
+    this.pendingOverwrite,
     this.remoteFiles = const [],
     this.isLoadingRemoteFiles = false,
     this.remoteFilesError,
@@ -159,6 +161,10 @@ class VaultState extends Equatable {
   /// destination can show it instead of a hard-coded null.
   final String? lastSyncedLocalChecksum;
   final SyncConflict? pendingSyncConflict;
+
+  /// An edit that waits for the user: it would replace a newer password, its
+  /// `openedPassword`, for good.
+  final UpdateVaultEntry? pendingOverwrite;
   final List<RemoteFile> remoteFiles;
   final bool isLoadingRemoteFiles;
   final String? remoteFilesError;
@@ -280,6 +286,7 @@ class VaultState extends Equatable {
     DateTime? lastSyncAt,
     String? lastSyncedLocalChecksum,
     SyncConflict? pendingSyncConflict,
+    UpdateVaultEntry? pendingOverwrite,
     List<RemoteFile>? remoteFiles,
     bool? isLoadingRemoteFiles,
     String? remoteFilesError,
@@ -315,6 +322,7 @@ class VaultState extends Equatable {
     bool clearSyncError = false,
     bool clearRemoteFilesError = false,
     bool clearSyncConflict = false,
+    bool clearPendingOverwrite = false,
     bool clearSyncReloadPending = false,
     bool clearCsvImportOutcome = false,
     bool clearMergeReview = false,
@@ -360,6 +368,9 @@ class VaultState extends Equatable {
       pendingSyncConflict: clearSyncConflict
           ? null
           : pendingSyncConflict ?? this.pendingSyncConflict,
+      pendingOverwrite: clearPendingOverwrite
+          ? null
+          : pendingOverwrite ?? this.pendingOverwrite,
       remoteFiles: remoteFiles ?? this.remoteFiles,
       isLoadingRemoteFiles: isLoadingRemoteFiles ?? this.isLoadingRemoteFiles,
       remoteFilesError: clearRemoteFilesError
@@ -488,6 +499,7 @@ class VaultState extends Equatable {
     lastSyncAt,
     lastSyncedLocalChecksum,
     pendingSyncConflict,
+    pendingOverwrite,
     remoteFiles,
     isLoadingRemoteFiles,
     remoteFilesError,

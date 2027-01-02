@@ -13,7 +13,9 @@ import '../../../../../core/theme/app_text_styles.dart';
 import '../../../../../core/theme/custode_colors.dart';
 import '../../../../../core/widgets/kv_icon.dart';
 import '../../../../../core/widgets/kv_pill_button.dart';
+import '../../../../../injection_container.dart' as di;
 import '../../data/services/browser_setup_service.dart';
+import '../../data/services/desktop_browser_save_service.dart';
 import '../widgets/styled_info_container.dart';
 
 /// A step-by-step wizard that guides the user through connecting the
@@ -21,9 +23,18 @@ import '../widgets/styled_info_container.dart';
 ///
 /// Should only be shown on desktop platforms.
 class BrowserSetupScreen extends StatefulWidget {
-  const BrowserSetupScreen({super.key, this.service, this.openUrl});
+  const BrowserSetupScreen({
+    super.key,
+    this.service,
+    this.saveService,
+    this.openUrl,
+  });
 
   final BrowserSetupService? service;
+
+  /// Holds the sites answered with "Never for this site"; defaults to the
+  /// registered one.
+  final DesktopBrowserSaveService? saveService;
 
   /// Test seam for the external-URL launches; defaults to [launchUrl].
   @visibleForTesting
@@ -41,6 +52,7 @@ class BrowserSetupScreen extends StatefulWidget {
 
 class _BrowserSetupScreenState extends State<BrowserSetupScreen> {
   late final BrowserSetupService _service;
+  late final DesktopBrowserSaveService? _saveService;
 
   static const _refreshInterval = Duration(seconds: 2);
 
@@ -98,6 +110,11 @@ class _BrowserSetupScreenState extends State<BrowserSetupScreen> {
   void initState() {
     super.initState();
     _service = widget.service ?? BrowserSetupService();
+    _saveService =
+        widget.saveService ??
+        (di.sl.isRegistered<DesktopBrowserSaveService>()
+            ? di.sl<DesktopBrowserSaveService>()
+            : null);
     unawaited(_refresh());
     _refreshTimer = Timer.periodic(_refreshInterval, (_) => _refresh());
   }
@@ -435,6 +452,9 @@ class _BrowserSetupScreenState extends State<BrowserSetupScreen> {
                             ),
                           ),
 
+                          if (_saveService case final saves?)
+                            _NeverSavedSites(service: saves),
+
                           // Error message
                           if (_errorMessage != null) ...[
                             const SizedBox(height: 16),
@@ -497,6 +517,57 @@ class _BrowserSetupScreenState extends State<BrowserSetupScreen> {
 // ---------------------------------------------------------------------------
 
 enum _StepStatus { pending, disabled, loading, done, error }
+
+/// Where "Never for this site" is undone. Absent while there is nothing to
+/// undo.
+class _NeverSavedSites extends StatelessWidget {
+  const _NeverSavedSites({required this.service});
+
+  final DesktopBrowserSaveService service;
+
+  Future<void> _allowAgain(BuildContext context, String site) async {
+    final messenger = ScaffoldMessenger.of(context);
+    if (await service.allowAgain(site)) return;
+    messenger.showSnackBar(
+      const SnackBar(content: Text('The change could not be stored.')),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final textTheme = Theme.of(context).textTheme;
+    return ValueListenableBuilder<List<String>>(
+      valueListenable: service.neverSites,
+      builder: (context, sites, _) => sites.isEmpty
+          ? const SizedBox.shrink()
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const SizedBox(height: 16),
+                Text(
+                  'Sites never offered for saving',
+                  style: textTheme.titleSmall,
+                ),
+                for (final site in sites)
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          site.replaceFirst('https://', ''),
+                          style: textTheme.bodySmall,
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: () => _allowAgain(context, site),
+                        child: const Text('Ask again'),
+                      ),
+                    ],
+                  ),
+              ],
+            ),
+    );
+  }
+}
 
 /// Warning card for a stale per-user Native Messaging manifest that
 /// shadows the production (system-level) registration.

@@ -91,3 +91,13 @@ class VaultEntry extends Equatable {
         'lastPasswordChangedAt: $lastPasswordChangedAt)';
   }
 }
+
+/// What is written for an edit moved onto the entry as it is now.
+typedef RebasedEntryFields = ({
+  String title,
+  String username,
+  String url,
+  String notes,
+  List<VaultCustomField> customFields,
+  List<String> removedAttachmentKeys,
+});

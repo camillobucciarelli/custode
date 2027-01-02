@@ -28,6 +28,11 @@ const _statusBridgeTimeout = Duration(seconds: 1);
 /// than a hang.
 const _passkeyAssertBridgeTimeout = Duration(seconds: 90);
 
+/// Saving encrypts and verifies the vault, which takes seconds on a slow
+/// machine or with a strong key derivation. Taking a login in and asking for
+/// its offer are quick, but a busy computer may not lose them either.
+const _saveBridgeTimeout = Duration(seconds: 30);
+
 const supportedNativeMessageTypes = <String>[
   'hello',
   'status',
@@ -61,6 +66,11 @@ const supportedNativeMessageTypes = <String>[
   // Withdraws the prompt of one of the two above. A host that predates it
   // answers `unsupported_type`, and the prompt runs to its own deadline.
   'passkeyCancel',
+  // "Save this account?". A host that predates them answers
+  // `unsupported_type`, and the extension asks `hello` before it sends one.
+  'saveCapture',
+  'saveOffer',
+  'saveAnswer',
 ];
 
 // 023 / T501 note: `challenge` and `allowCredentials` are deliberately NOT in
@@ -396,6 +406,12 @@ Future<Map<String, Object?>> handleNativeHostRequest(
       payload: payload,
       store: effectiveStore,
     ),
+    'saveCapture' || 'saveOffer' || 'saveAnswer' => await _saveResponse(
+      id: id,
+      type: type,
+      payload: payload,
+      store: effectiveStore,
+    ),
     _ => nativeHostErrorResponse(
       id: id,
       type: type,
@@ -469,6 +485,11 @@ Future<List<String>> _advertisedCapabilities(
           desktopBrowserPasskeyCreateCapability,
         ))
       desktopBrowserPasskeyCreateCapability,
+    if (descriptor != null &&
+        descriptor.appCapabilities.contains(
+          desktopBrowserSaveCredentialCapability,
+        ))
+      desktopBrowserSaveCredentialCapability,
   ];
 }
 
@@ -1016,6 +1037,83 @@ Future<Map<String, Object?>> _passkeyCancelResponse({
           code: errorCode,
           message: _publicRevealErrorMessage(errorCode),
         );
+}
+
+/// Carries one step of "save this account?" to the app, which decides.
+///
+/// The password comes in as `submittedPassword` and goes to the app and
+/// nowhere else: [_sensitiveRequestKeys] keeps refusing `password`, and no
+/// answer carries one back. Only the fields listed here pass either way.
+Future<Map<String, Object?>> _saveResponse({
+  required String? id,
+  required String type,
+  required Map<String, Object?> payload,
+  required DesktopBrowserAutofillCacheStore store,
+}) async {
+  Map<String, Object?> refuse(String code) => nativeHostErrorResponse(
+    id: id,
+    type: type,
+    code: code,
+    message: _publicRevealErrorMessage(code),
+  );
+
+  final origin = browserExactOriginOrNull(payload['origin']);
+  final proposalId = _safeOptionalString(payload['proposalId'], maxLength: 64);
+  final username = payload['username'];
+  final password = payload['submittedPassword'];
+  final answer = payload['answer'];
+  final isCapture = type == 'saveCapture';
+  if (origin == null ||
+      !origin.startsWith('https://') ||
+      (isCapture
+          ? username is! String ||
+                username.length > maxSavedUsernameLength ||
+                password is! String ||
+                password.isEmpty ||
+                password.length > maxSavedPasswordLength
+          : proposalId == null) ||
+      (type == 'saveAnswer' && answer is! String)) {
+    return refuse('invalid_request');
+  }
+
+  final descriptor = await store.readBridgeDescriptor();
+  if (descriptor == null) return refuse('app_bridge_unavailable');
+  if (!descriptor.appCapabilities.contains(
+    desktopBrowserSaveCredentialCapability,
+  )) {
+    return refuse('unsupported_capability');
+  }
+
+  final call = await _postToAppBridge(
+    descriptor: descriptor,
+    path: switch (type) {
+      'saveCapture' => '/save-capture',
+      'saveOffer' => '/save-offer',
+      _ => '/save-answer',
+    },
+    body: {
+      'databaseId': descriptor.databaseId,
+      'origin': origin,
+      'proposalId': ?proposalId,
+      if (isCapture) ...{
+        'username': username,
+        'submittedPassword': password,
+        'isNewPassword': payload['isNewPassword'] == true,
+      },
+      if (type == 'saveOffer') 'pageOrigin': payload['pageOrigin'],
+      if (type == 'saveAnswer') 'answer': answer,
+    },
+    timeout: _saveBridgeTimeout,
+  );
+  if (call.errorCode case final code?) return refuse(code);
+  return _successResponse(
+    id: id,
+    type: type,
+    data: {
+      for (final key in const ['proposalId', 'kind', 'username', 'result'])
+        if (call.data?[key] case final String value) key: value,
+    },
+  );
 }
 
 /// 023 / US3 — forward a passkey registration to the app.

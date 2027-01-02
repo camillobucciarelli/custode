@@ -5,7 +5,10 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:password_manager/core/theme/app_theme.dart';
 import 'package:password_manager/features/password_manager/data/services/browser_setup_service.dart';
+import 'package:password_manager/features/password_manager/data/services/desktop_browser_autofill_cache.dart';
+import 'package:password_manager/features/password_manager/data/services/desktop_browser_save_service.dart';
 import 'package:password_manager/features/password_manager/presentation/screens/browser_setup_screen.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   group('BrowserSetupScreen', () {
@@ -21,6 +24,38 @@ void main() {
       );
       await tester.pumpAndSettle();
     }
+
+    testWidgets('a site answered with never can be asked about again', (
+      tester,
+    ) async {
+      SharedPreferences.setMockInitialValues({
+        DesktopBrowserSaveService.neverSitesKey: ['https://example.com'],
+      });
+      final saves = DesktopBrowserSaveService(
+        mapper: const DesktopBrowserAutofillMetadataMapper(),
+        sharedPreferences: await SharedPreferences.getInstance(),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.lightTheme,
+          home: BrowserSetupScreen(
+            service: _FakeBrowserSetupService(
+              installResult: Future.value(NativeHostInstallResult.success),
+            ),
+            saveService: saves,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('example.com'), findsOneWidget);
+
+      await tester.ensureVisible(find.text('Ask again'));
+      await tester.tap(find.text('Ask again'));
+      await tester.pumpAndSettle();
+
+      expect(saves.neverSites.value, isEmpty);
+      expect(find.text('Sites never offered for saving'), findsNothing);
+    });
 
     testWidgets('one button connects every browser', (tester) async {
       final installResult = Completer<NativeHostInstallResult>();

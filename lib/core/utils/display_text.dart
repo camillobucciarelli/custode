@@ -42,3 +42,30 @@ final _notXml = RegExp(
   r'[\u0000-\u0008\u000B\u000C\u000E-\u001F\uD800-\uDFFF\uFFFE\uFFFF]',
   unicode: true,
 );
+
+/// Whether another KeePass app would replace part of [value] when the field is
+/// copied or typed.
+///
+/// For a password, which cannot be rewritten like [siteFieldText] does: a brace
+/// alone is fine, and so is a name no app knows. The names are those KeePass and
+/// KeePassXC document, in any case, as KeePass reads them.
+bool hasFieldPlaceholder(String value) => _placeholder.hasMatch(value);
+
+final _placeholder = RegExp(
+  r'\{(?:'
+  r'TITLE|USERNAME|PASSWORD|PASSWORD_ENC|NOTES|UUID|TOTP|HMACOTP|TIMEOTP'
+  r'|URL(?::(?:RMVSCM|WITHOUTSCHEME|SCM|SCHEME|HOST|PORT|PATH|QUERY'
+  r'|FRAGMENT|USERINFO|USERNAME|PASSWORD))?'
+  r'|DT_(?:UTC_)?(?:SIMPLE|YEAR|MONTH|DAY|HOUR|MINUTE|SECOND)'
+  r'|DB_(?:PATH|DIR|NAME|BASENAME|EXT)'
+  r'|GROUP(?:_SEL)?(?:_PATH|_NOTES)?'
+  r'|APPDIR|ENV_DIRSEP|ENV_PROGRAMFILES_X86'
+  r'|EDGE|FIREFOX|GOOGLECHROME|INTERNETEXPLORER|OPERA|SAFARI'
+  r'|PICKFIELD|CLIPBOARD|(?:PICKCHARS|NEWPASSWORD)(?::[^}]*)?'
+  r'|REF:[TUPANI]@[TUPANIO]:[^}]+'
+  r'|(?:S|C|CMD|CLIPBOARD-SET|T-CONV|T-REPLACE-RX):[^}]+'
+  r')\}'
+  // KeePassXC takes the backslashes out of a field that is one escaped group.
+  r'|^\\\{[^]*\\\}$',
+  caseSensitive: false,
+);

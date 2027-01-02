@@ -86,12 +86,12 @@
    * itself is also probed: it always exists in a live isolated world, so this
    * only costs a `typeof` and removes the last way in.
    *
-   * ALL 14 `chrome.*` call sites in this file are behind this probe — the six
-   * `sendMessage`/`lastError` pairs (matches, fill, generate), the bootstrap
-   * pair, the revalidation pair, three `onMessage` (un)registrations, and the
+   * ALL 16 `chrome.*` call sites in this file are behind this probe — the six
+   * `sendMessage`/`lastError` pairs (matches, fill, generate), the one pair of
+   * the save banner (askWorker), the bootstrap pair, the revalidation pair, three `onMessage` (un)registrations, and the
    * best-effort `removeListener` in goInert, which additionally tests
    * callability because the probe and "the API still works" are not the same
-   * question in the `id`-undefined shape. Add a 15th and it needs a guard too;
+   * question in the `id`-undefined shape. Add a 17th and it needs a guard too;
    * the count is stated so that omission is visible in review.
    */
   const extensionContextLost = () =>
@@ -278,13 +278,25 @@
   const isOneTimeCode = (el) =>
     autocompleteTokens(el).includes("one-time-code") || ONE_TIME_CODE.test(fieldText(el));
 
-  const isWritablePasswordInput = (el) =>
-    isWritableInput(el) && el.type === "password" && !isOneTimeCode(el);
+  /** Inputs that were password fields here: "show password" makes them text. */
+  const revealedPasswords = new WeakSet();
+
+  const isWritablePasswordInput = (el) => {
+    // The type first: a focus asks this of every input around the field, and
+    // the text about one is a search of the whole page for its labels.
+    if (el?.type !== "password" && !(el?.type === "text" && revealedPasswords.has(el))) {
+      return false;
+    }
+    if (!isWritableInput(el) || isOneTimeCode(el)) return false;
+    revealedPasswords.add(el);
+    return true;
+  };
 
   /** A text-like field that could take a username, by shape alone. */
   const isTextCandidate = (el) =>
     isWritableInput(el) &&
     ["text", "email", "tel"].includes(el.type) &&
+    !revealedPasswords.has(el) &&
     !isOneTimeCode(el) &&
     !NOT_A_LOGIN.test(fieldText(el)) &&
     el.getAttribute("role") !== "searchbox" &&
@@ -2073,6 +2085,546 @@
 
   const onPageHide = () => {
     teardownSession();
+    closeOffer();
+  };
+
+  // =========================================================================
+  // "Save this account?" — reading a login the user submits, and the banner.
+  //
+  // The password goes to the worker once, when the user submits it, and is not
+  // kept here. Everything the banner shows comes back from the app.
+  // =========================================================================
+
+  /** As long as the app keeps a submitted login. */
+  const OFFER_LIFETIME_MS = 5 * 60 * 1000;
+  const OFFER_TICK_MS = 1000;
+  const OFFER_CHECK_MS = 5000;
+  /** How long the banner must have been in plain sight before it takes a click. */
+  const ARM_MS = 500;
+
+  const SAVE_TEXT = Object.freeze({
+    save: "Save this account in Custode?",
+    update: "Update this password in Custode?",
+    working: "Saving…",
+    saved: "Saved in Custode.",
+    // Not that the old one is kept: that depends on the vault's history limits.
+    updated: "Password updated in Custode.",
+    gone: "This request expired. Nothing was saved.",
+    changed: "This account changed in Custode in the meantime. Nothing was saved.",
+    refused: "Not saved: other KeePass apps would change this password. See Custode.",
+    failed: "Custode could not write to the vault. Nothing was saved.",
+    locked: "Custode is closed or locked. Nothing was saved.",
+    timeout: "Custode did not answer in time. Check the account in the app.",
+    error: "Something went wrong. Check the account in Custode.",
+  });
+
+  const SAVE_CSS = [
+    // `!important` inside `:host` beats anything the page sets on the element.
+    ":host{all:initial!important;position:fixed!important;inset:16px 16px auto auto!important;",
+    "margin:0!important;padding:0!important;border:0!important;background:none!important;",
+    "width:340px!important;max-width:calc(100vw - 32px)!important;height:auto!important;",
+    "z-index:2147483647!important;display:block!important;overflow:visible!important;}",
+    ".kv-save{box-sizing:border-box;width:100%;font:400 13.5px/1.45 system-ui,sans-serif;",
+    "background:#f9f4ed;color:#201e1d;border:1px solid rgba(32,30,29,0.16);border-radius:16px;",
+    "padding:14px;}",
+    ".kv-save h2{margin:0 0 6px;font-size:15px;font-weight:600;line-height:1.25;}",
+    "[data-text]::before{content:attr(data-text);}",
+    ".kv-save p{margin:0;overflow-wrap:anywhere;}",
+    ".kv-save #kv-save-account{color:#665f53;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}",
+    ".kv-save .kv-actions{display:flex;gap:8px;margin-top:12px;}",
+    ".kv-save button{font:inherit;font-size:12.5px;font-weight:600;padding:6px 10px;cursor:pointer;",
+    "border:0;border-radius:999px;background:none;color:#643312;white-space:nowrap;}",
+    ".kv-save #kv-save-accept{background:#ffc6a5;color:#402310;min-width:84px;}",
+    ".kv-save button:focus-visible{outline:2px solid #643312;outline-offset:1px;}",
+    "@media (prefers-color-scheme: dark){.kv-save{background:#2e2b25;color:#f9f4ed;",
+    "border-color:rgba(249,244,237,0.22);}",
+    ".kv-save #kv-save-account{color:rgba(249,244,237,0.62);}",
+    ".kv-save button{color:#ffc6a5;}.kv-save button:focus-visible{outline-color:#ffc6a5;}}",
+    "@media (forced-colors: active){.kv-save{background:Canvas;color:CanvasText;border-color:CanvasText;}",
+    ".kv-save button,.kv-save #kv-save-accept{background:ButtonFace;color:ButtonText;",
+    "border:1px solid ButtonText;}}",
+  ].join("");
+
+  /** More inputs than this around a button are a grid or a list, not a login. */
+  const MAX_LOGIN_INPUTS = 100;
+  /** What a press of these buttons leaves half-typed is not a login. */
+  const NOT_A_SUBMIT =
+    /forgot|dimenticat|vergessen|oubli|olvid|esquec|cancel|annulla|abbrechen|annuler/;
+  /** Payments and device codes: a PIN, or anything next to a card. */
+  const NOT_AN_ACCOUNT =
+    /(?<![a-z])pin(?![a-z])|security.?num|(name|nome|titolare|number|numero).{0,12}(card|carta)(?![a-z])|card.?(holder|owner)|(?<![a-z])cc-/;
+
+  /** The user name from the first step of a two-step login, in this page. */
+  let earlierAccount = "";
+  /** The password field of the last login submitted here. */
+  let submittedEl = null;
+  let lastSubmitAt = 0;
+  /** `{offer, until, timerId, abort, host, observer, seen, answered}`, or null. */
+  let proposal = null;
+  let answeredId = null;
+  /** Owns the capture listeners: none exist unless the user agreed to saving. */
+  let savingAbort = null;
+
+  const canOfferSave = () =>
+    instanceMode === "supported" && origin.startsWith("https://");
+
+  const askWorker = (type, fields, onAnswer) => {
+    if (extensionContextLost()) {
+      goInert();
+      return;
+    }
+    chrome.runtime.sendMessage(
+      {
+        channel: security.CHANNEL,
+        version: security.MESSAGE_VERSION,
+        type,
+        origin,
+        ...fields,
+      },
+      (response) => {
+        if (extensionContextLost()) {
+          goInert();
+          return;
+        }
+        onAnswer(chrome.runtime.lastError ? undefined : response);
+      }
+    );
+  };
+
+  /** Says "user name" by itself. Only then is the markup around it read. */
+  const mayBeLoneUsername = (el) =>
+    isTextCandidate(el) &&
+    (EXPLICIT_USERNAME.test(el.getAttribute("name") ?? "") ||
+      EXPLICIT_USERNAME.test(el.id ?? "") ||
+      usernameScore(el) > 0);
+
+  /**
+   * What is submitted together with `el`, itself a field or a button:
+   * `inputs`, and `nameEl` when that is only the name of a two-step login.
+   *
+   * It runs on every press of every button. The inputs are listed once, by the
+   * browser, and a page with nothing typed into a login costs no more than
+   * that.
+   */
+  const submittedFields = (el) => {
+    const isFilled = (input) => input.value !== "";
+    /** The first step asks for one thing. */
+    const lone = (inputs) => {
+      const names = inputs.filter((input) => isFilled(input) && mayBeLoneUsername(input));
+      return names.length === 1 ? names[0] : null;
+    };
+    const form = el.tagName === "FORM" ? el : el.form;
+    if (form) {
+      const inputs = Array.from(form.elements ?? []).filter((node) => node.tagName === "INPUT");
+      if (inputs.length > MAX_LOGIN_INPUTS || !inputs.some(isFilled)) return null;
+      if (inputs.some(isWritablePasswordInput)) return { inputs, nameEl: null };
+      const nameEl = lone(inputs);
+      return nameEl !== null && isLoneUsernameInput(nameEl) ? { inputs, nameEl } : null;
+    }
+    const levels = [];
+    for (let node = el.parentNode; node && levels.length < 5; node = node.parentNode) {
+      levels.push(node);
+      if (node.tagName === "BODY") break;
+    }
+    if (levels.length === 0) return null;
+    const all = Array.from(levels[levels.length - 1].querySelectorAll("input")).filter(
+      (input) => !input.form
+    );
+    if (!all.some(isFilled)) return null;
+    let seen = 0;
+    for (const level of levels) {
+      const inputs = all.filter((input) => level.contains(input));
+      if (inputs.length > MAX_LOGIN_INPUTS) return null;
+      if (inputs.length === seen) continue;
+      seen = inputs.length;
+      if (inputs.some(isWritablePasswordInput)) return { inputs, nameEl: null };
+      const nameEl = lone(inputs);
+      if (nameEl !== null) {
+        return isLoneUsernameInput(nameEl) ? { inputs, nameEl } : null;
+      }
+    }
+    return null;
+  };
+
+  /** What the user is submitting, or null: `{el, submitted, isNew}`. */
+  const submittedPassword = (inputs) => {
+    const group = inputs.filter(isWritablePasswordInput);
+    if (!group.some((field) => field.value !== "")) return null;
+    if (inputs.some((input) => NOT_AN_ACCOUNT.test(fieldText(input)))) return null;
+    const fresh = newPasswordFields(group[group.length - 1]);
+    if (fresh.length > 0 && fresh.every((field) => field.value !== "")) {
+      // A confirmation that differs will be refused by the site.
+      return fresh.every((field) => field.value === fresh[0].value)
+        ? { el: fresh[0], submitted: fresh[0].value, isNew: true }
+        : null;
+    }
+    const filled = group.filter((field) => field.value !== "");
+    return filled.length === 1
+      ? { el: filled[0], submitted: filled[0].value, isNew: false }
+      : null;
+  };
+
+  const submittedAccount = (passwordEl, inputs) => {
+    const typed = companionUsername(passwordEl)?.value.trim();
+    if (typed) return typed;
+    // The second step of a login often repeats the name in a hidden field.
+    const stated = inputs.find(
+      (input) => autocompleteTokens(input).includes("username") && input.value.trim() !== ""
+    );
+    return stated ? stated.value.trim() : earlierAccount;
+  };
+
+  const captureFrom = (el) => {
+    const fields = submittedFields(el);
+    if (fields === null) return;
+    const { inputs, nameEl } = fields;
+    if (nameEl !== null) {
+      const name = nameEl.value.trim();
+      if (name === "" || name.length > security.LIMITS.TEXT || name === earlierAccount) return;
+      earlierAccount = name;
+      askWorker("rememberAccount", { account: name }, () => {});
+      return;
+    }
+    const found = submittedPassword(inputs);
+    if (found === null) return;
+    const { submitted, isNew } = found;
+    const account = submittedAccount(found.el, inputs);
+    if (
+      submitted.length > security.LIMITS.SUBMITTED ||
+      account.length > security.LIMITS.TEXT
+    ) {
+      return;
+    }
+    // One submit is a key press, a click and a submit event.
+    if (submittedEl === found.el && Date.now() - lastSubmitAt < 1000) return;
+    lastSubmitAt = Date.now();
+    submittedEl = found.el;
+    closeOffer();
+    askWorker("submitLogin", { account, submitted, isNew }, () => {});
+  };
+
+  const givesUp = (control) =>
+    NOT_A_SUBMIT.test(
+      `${attributesText(control, ["id", "name", "aria-label", "value"])} ${control.textContent}`.toLowerCase()
+    );
+
+  /** The button a click landed on, if it is one that submits a login. */
+  const submitControl = (event) => {
+    const path = event.composedPath?.() ?? [event.target];
+    const control = path.find(
+      (node) =>
+        node.tagName === "BUTTON" ||
+        (node.tagName === "INPUT" && ["submit", "image", "button"].includes(node.type)) ||
+        node.getAttribute?.("role") === "button"
+    );
+    if (control === undefined || givesUp(control)) return null;
+    const form = control.form ?? null;
+    if (form === null) return control;
+    const submits = (node) =>
+      (node.tagName === "BUTTON" &&
+        !["button", "reset"].includes((node.getAttribute("type") ?? "").toLowerCase())) ||
+      (node.tagName === "INPUT" && ["submit", "image"].includes(node.type));
+    // Next to a real submit button, the others reveal, generate or go back.
+    return submits(control) || !Array.from(form.elements ?? []).some(submits)
+      ? control
+      : null;
+  };
+
+  const onSubmitClick = (event) => {
+    if (event.isTrusted !== true) return;
+    const control = submitControl(event);
+    if (control !== null) captureFrom(control);
+  };
+
+  const onSubmitKey = (event) => {
+    if (event.isTrusted !== true || event.key !== "Enter") return;
+    // Enter on a suggestion fills, it does not submit.
+    if (event.isComposing === true || (session?.selectedIndex ?? -1) >= 0) return;
+    const target = eventTarget(event);
+    if (target?.tagName === "INPUT") captureFrom(target);
+  };
+
+  /**
+   * For buttons that do not look like one. A script's `requestSubmit()` is
+   * trusted too, so the event counts only right after the user did something.
+   */
+  const onSubmit = (event) => {
+    if (event.isTrusted !== true || navigator.userActivation?.isActive !== true) return;
+    if (event.submitter && givesUp(event.submitter)) return;
+    captureFrom(eventTarget(event));
+  };
+
+  const closeOffer = () => {
+    if (proposal === null) return;
+    clearInterval(proposal.timerId);
+    proposal.abort.abort();
+    proposal.observer?.disconnect();
+    proposal.host?.remove();
+    proposal = null;
+  };
+
+  const requestOffer = () =>
+    askWorker("requestOffer", {}, (response) => {
+      if (savingAbort === null) return;
+      const offer = response?.ok === true ? response.offer : undefined;
+      if (
+        !["save", "update"].includes(offer?.kind) ||
+        [offer.id, offer.host, offer.account].some((text) => typeof text !== "string")
+      ) {
+        // Expired, or the app locked or closed: take the question back.
+        if (proposal !== null && !proposal.answered) closeOffer();
+      } else if (
+        // Asked for just before the user answered it.
+        offer.id !== answeredId &&
+        !["id", "kind", "account"].every((key) => proposal?.offer[key] === offer[key])
+      ) {
+        closeOffer();
+        proposal = {
+          offer,
+          until: Date.now() + OFFER_LIFETIME_MS,
+          timerId: setInterval(offerTick, OFFER_TICK_MS),
+          checkedAt: Date.now(),
+          abort: new AbortController(),
+          host: null,
+          observer: null,
+          seen: null,
+          answered: false,
+        };
+      }
+      if (proposal !== null && proposal.offer.id === offer?.id) proposal.offer.waiting = offer.waiting;
+      if (earlierAccount === "" && typeof response?.rememberedAccount === "string") {
+        earlierAccount = response.rememberedAccount;
+      }
+    });
+
+  /**
+   * Still laid out, but put away by the page: hidden, or moved off the left or
+   * top edge, where no scrolling reaches it. The frames it is in count too, as
+   * far as they are of this origin; of another one nothing can be known.
+   */
+  const isPutAway = (el, view = window) => {
+    if (el.checkVisibility?.({ checkVisibilityCSS: true }) === false) return true;
+    let { right, bottom } = el.getBoundingClientRect();
+    for (let node = el.parentElement; node; node = node.parentElement) {
+      right += Math.abs(node.scrollLeft);
+      bottom += node.scrollTop;
+    }
+    if (right <= 0 || bottom <= 0) return true;
+    const frame = view.frameElement;
+    return frame != null && isPutAway(frame, view.parent);
+  };
+
+  /** The first step of a login is on screen. */
+  const asksForUsername = () => {
+    const inputs = Array.from(document.querySelectorAll("input"));
+    return (
+      inputs.length <= MAX_LOGIN_INPUTS &&
+      inputs
+        .filter(mayBeLoneUsername)
+        .slice(0, 3)
+        .some((el) => isLoneUsernameInput(el) && !isPutAway(el))
+    );
+  };
+
+  /**
+   * The same kind of form still standing there means that it was refused, or
+   * not answered yet; for a login, its first step too. Only a change of
+   * password often leaves its form after success: there the page's own error
+   * mark counts, or that what was typed is still in it.
+   */
+  const looksUnfinished = (offer) => {
+    const fields = Array.from(document.querySelectorAll('input[type="password"]'));
+    if (submittedEl?.isConnected) fields.push(submittedEl);
+    const shown = fields.filter((field) => isVisible(field) && !isPutAway(field));
+    if (shown.some((field) => field.getAttribute("aria-invalid") === "true")) return true;
+    if (offer.isNew && offer.kind === "update") {
+      return shown.includes(submittedEl) && submittedEl.value !== "";
+    }
+    return (
+      shown.some((field) => (newPasswordFields(field).length > 0) === offer.isNew) ||
+      (!offer.isNew && asksForUsername())
+    );
+  };
+
+  const offerTick = () => {
+    const own = proposal;
+    if (Date.now() >= own.until) {
+      closeOffer();
+      return;
+    }
+    if (own.answered || document.visibilityState === "hidden") return;
+    // The app cannot call: a lock there is noticed by asking.
+    if (Date.now() - own.checkedAt >= OFFER_CHECK_MS) {
+      own.checkedAt = Date.now();
+      requestOffer();
+    }
+    // `waiting`: the login was sent from a frame that still shows its form.
+    if (own.host === null && own.offer.waiting !== true && !looksUnfinished(own.offer)) {
+      showOffer();
+    }
+  };
+
+  const showOffer = () => {
+    const { offer, abort } = proposal;
+    const own = proposal;
+    const signal = abort.signal;
+    // Drawn by the style sheet: `window.find()` tells the page about text, even
+    // in a closed root, but not about generated content.
+    const say = (el, text) => el.setAttribute("data-text", text);
+    const make = (tag, id, text) => {
+      const el = document.createElement(tag);
+      if (id) el.id = id;
+      if (text) say(el, text);
+      return el;
+    };
+    const host = make("div");
+    host.setAttribute("lang", "en");
+    const shadow = host.attachShadow({ mode: "closed" });
+    const box = make("section");
+    box.setAttribute("class", "kv-save");
+    box.setAttribute("role", "dialog");
+    box.setAttribute("aria-labelledby", "kv-save-title");
+    const title = make("h2", "kv-save-title", SAVE_TEXT[offer.kind]);
+    title.setAttribute("role", "status");
+    const site = make("p", "kv-save-site", offer.host);
+    const account = make("p", "kv-save-account", offer.account || "No user name");
+    const actions = make("div");
+    actions.setAttribute("class", "kv-actions");
+
+    const isInSight = (entries) => {
+      const last = entries[entries.length - 1];
+      return last.isVisible === true && last.intersectionRatio >= 0.99;
+    };
+    // `isVisible` is the browser's own word that nothing covers, fades or
+    // moves the box. Without it a save never works.
+    const watch = (onReport) => {
+      const observer = new IntersectionObserver(onReport, {
+        threshold: [0, 0.99, 1],
+        trackVisibility: true,
+        delay: 100,
+      });
+      observer.observe(box);
+      return observer;
+    };
+    /**
+     * In sight, uncovered and in one place for ARM_MS: the user saw what it
+     * says. A page that slides it under the pointer starts the wait again.
+     */
+    const isArmed = () => {
+      if (own.seen === null) return false;
+      const { top, left } = box.getBoundingClientRect();
+      if (top !== own.seen.top || left !== own.seen.left) {
+        own.seen = { top, left, since: performance.now() };
+        return false;
+      }
+      return performance.now() - own.seen.since >= ARM_MS;
+    };
+    /** `needsSight` is for what writes. A refusal works at once, in any state. */
+    const button = (id, text, onPress, needsSight = false) => {
+      const el = make("button", id, text);
+      el.setAttribute("type", "button");
+      el.addEventListener(
+        "click",
+        (event) => {
+          event.stopPropagation();
+          if (event.isTrusted !== true || proposal !== own) return;
+          if (!needsSight) {
+            onPress();
+          } else if (isArmed()) {
+            // A busy page delays the reports, so the last one may be old. A
+            // new observer always reports once, on how things are now.
+            const check = watch((entries) => {
+              check.disconnect();
+              if (proposal === own && isInSight(entries) && isArmed()) onPress();
+            });
+          }
+        },
+        { signal }
+      );
+      return el;
+    };
+    const finish = (text, closes) => {
+      say(title, text);
+      clearChildren(actions);
+      actions.appendChild(button("kv-save-close", "Close", closeOffer));
+      if (closes) own.until = Date.now() + 3000;
+    };
+    const answer = (value) => {
+      if (own.answered) return;
+      own.answered = true;
+      answeredId = offer.id;
+      if (value === "dismiss") {
+        closeOffer();
+        askWorker("answerOffer", { offerId: offer.id, answer: value }, () => {});
+        return;
+      }
+      say(title, SAVE_TEXT.working);
+      clearChildren(actions);
+      askWorker("answerOffer", { offerId: offer.id, answer: value }, (response) => {
+        if (proposal !== own) return;
+        const result = response?.ok === true ? response.result : response?.error?.code;
+        if (result === "dismissed") {
+          closeOffer();
+          return;
+        }
+        finish(
+          Object.hasOwn(SAVE_TEXT, result) ? SAVE_TEXT[result] : SAVE_TEXT.error,
+          result === "saved" || result === "updated"
+        );
+      });
+    };
+    actions.appendChild(
+      button(
+        "kv-save-accept",
+        offer.kind === "save" ? "Save" : "Update",
+        () => answer(offer.kind),
+        true
+      )
+    );
+    const refusals = [
+      button("kv-save-later", "Not now", () => answer("dismiss")),
+      button("kv-save-never", "Never for this site", () => answer("never")),
+    ];
+    for (const el of refusals) actions.appendChild(el);
+    // Something of the page lies over the banner and takes the press. Seen
+    // through or not, a press where a refusal is drawn puts the banner away.
+    // Only that: "never" is for who surely pressed it.
+    window.addEventListener(
+      "click",
+      (event) => {
+        if (event.isTrusted !== true || event.target === host || own.answered) return;
+        const { clientX: x, clientY: y } = event;
+        const isHit = refusals.some((el) => {
+          const { left, right, top, bottom } = el.getBoundingClientRect();
+          return x > left && x < right && y > top && y < bottom;
+        });
+        if (isHit) answer("dismiss");
+      },
+      { capture: true, signal }
+    );
+
+    for (const el of [title, site, account, actions]) box.appendChild(el);
+    const style = make("style");
+    style.textContent = SAVE_CSS;
+    shadow.appendChild(style);
+    shadow.appendChild(box);
+    (document.body ?? document.documentElement).appendChild(host);
+    own.host = host;
+    // The top layer: no z-index of the page gets above it by accident.
+    host.setAttribute("popover", "manual");
+    try {
+      host.showPopover();
+    } catch (_) {
+      // Still fixed, and still useless to click while anything covers it.
+    }
+    own.observer = watch((entries) => {
+      if (!isInSight(entries)) {
+        own.seen = null;
+      } else if (own.seen === null) {
+        const { top, left } = box.getBoundingClientRect();
+        own.seen = { top, left, since: performance.now() };
+      }
+    });
   };
 
   const activate = () => {
@@ -2102,8 +2654,28 @@
     checkFocusedField();
   };
 
+  /** `agreed` is the worker's word that the user turned saving on. */
+  const startSaving = (agreed) => {
+    if (agreed !== true || savingAbort !== null || !canOfferSave()) return;
+    savingAbort = new AbortController();
+    const options = { capture: true, signal: savingAbort.signal };
+    window.addEventListener("click", onSubmitClick, options);
+    window.addEventListener("keydown", onSubmitKey, options);
+    window.addEventListener("submit", onSubmit, options);
+    requestOffer();
+  };
+
+  const stopSaving = () => {
+    savingAbort?.abort();
+    savingAbort = null;
+    earlierAccount = "";
+    submittedEl = null;
+    closeOffer();
+  };
+
   const deactivate = ({ keepHost = false } = {}) => {
     teardownSession({ keepHost });
+    stopSaving();
     clearHintPoll();
     if (instanceAbort !== null) {
       instanceAbort.abort();
@@ -2203,6 +2775,8 @@
 
   globalThis[PREVIOUS] = {
     alive: () => ownRuntime?.id != null,
+    /** For the worker, when a login was sent from this frame. */
+    looksUnfinished,
     retire: () => {
       inert = true;
       deactivate();
@@ -2271,6 +2845,7 @@
 
     // Approved. Listeners are attached only here, never before.
     activate();
+    startSaving(response.saving);
 
     const onMessage = (message) => {
       // An orphan cannot legitimately be delivered anything, but the handler
@@ -2280,12 +2855,17 @@
         goInert();
         return;
       }
+      if (message?.channel === security.CHANNEL && message.type === "offerReady") {
+        if (savingAbort !== null) requestOffer();
+        return;
+      }
       if (message?.channel !== security.CHANNEL || message.type !== "teardown") return;
 
       // A033: any teardown broadcast — disable, permission removal, stale
       // revision — drops the live session immediately, before revalidation.
       // Rendering must never outlive the revision that authorized it.
       teardownSession();
+      stopSaving();
 
       // The broadcast deliberately does NOT name the disabled origin. It is
       // delivered to every injected document, so naming it would tell a
@@ -2318,7 +2898,9 @@
           deactivate();
           chrome.runtime.onMessage.removeListener(onMessage);
           clearGuard();
+          return;
         }
+        startSaving(revalidation.saving);
       });
     };
     workerListener = onMessage;

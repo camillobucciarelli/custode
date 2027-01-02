@@ -56,6 +56,10 @@ class NavigationFixtureVaultKdbxService implements VaultKdbxService {
   /// Every mutating call the BLoC made, in order.
   final List<RecordedVaultCall> calls = <RecordedVaultCall>[];
 
+  /// What the editor said the password was when it opened.
+  String? lastOpenedPassword;
+  String? lastEntryPassword;
+
   /// When set, the next `updateEntry` throws it after recording the call, the
   /// way the real service does for an unreadable attachment source.
   Object? updateFailure;
@@ -144,10 +148,11 @@ class NavigationFixtureVaultKdbxService implements VaultKdbxService {
   }) async => const [];
 
   @override
-  Future<void> updateEntry({
+  Future<bool> updateEntry({
     required String databasePath,
     required String password,
     String? keyFilePath,
+    String? openedPassword,
     required String entryId,
     required String title,
     required String username,
@@ -157,7 +162,14 @@ class NavigationFixtureVaultKdbxService implements VaultKdbxService {
     List<VaultCustomField> customFields = const [],
     List<String> addedAttachmentPaths = const [],
     List<String> removedAttachmentKeys = const [],
+    RebasedEntryFields Function(VaultEntry now)? rebase,
   }) async {
+    lastOpenedPassword = openedPassword;
+    lastEntryPassword = entryPassword;
+    if (rebase != null) {
+      (:title, :username, :url, :notes, :customFields, :removedAttachmentKeys) =
+          rebase(entries.firstWhere((entry) => entry.id == entryId));
+    }
     calls.add(
       RecordedVaultCall('update', entryId, {
         'title': title,
@@ -193,6 +205,7 @@ class NavigationFixtureVaultKdbxService implements VaultKdbxService {
           if (!removedAttachmentKeys.contains(attachment.key)) attachment,
       ],
     );
+    return false;
   }
 
   @override

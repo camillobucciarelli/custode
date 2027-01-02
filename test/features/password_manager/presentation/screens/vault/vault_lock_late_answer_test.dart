@@ -11,6 +11,9 @@ import 'package:material_ui/material_ui.dart';
 import 'package:password_manager/core/widgets/app_cover.dart';
 import 'package:password_manager/core/utils/mobile_file_storage.dart';
 import 'package:password_manager/features/password_manager/data/datasources/biometric_data_source.dart';
+import 'package:password_manager/features/password_manager/data/services/desktop_browser_autofill_cache.dart';
+import 'package:password_manager/features/password_manager/data/services/desktop_browser_save_service.dart';
+import 'package:password_manager/features/password_manager/data/services/desktop_passkey_approval_service.dart';
 import 'package:password_manager/features/password_manager/domain/models/database_sync_mapping.dart';
 import 'package:password_manager/features/password_manager/domain/repositories/database_file_repository.dart';
 import 'package:password_manager/features/password_manager/domain/repositories/database_sync_repository.dart';
@@ -25,6 +28,7 @@ import 'package:password_manager/features/password_manager/presentation/screens/
 import 'package:password_manager/features/password_manager/presentation/screens/vault_screen.dart';
 import 'package:password_manager/features/password_manager/presentation/widgets/internal_key_file_manager_sheet.dart';
 import 'package:password_manager/injection_container.dart' as di;
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'vault_navigation_fixture.dart';
 import 'vault_shell_test_utils.dart';
@@ -60,6 +64,7 @@ void main() {
     WidgetTester tester, {
     int? timeout = 60,
     DatabaseSyncRepository? sync,
+    DesktopPasskeyApprovalService? approvals,
   }) async {
     tester.view.physicalSize = const Size(500, 900);
     tester.view.devicePixelRatio = 1;
@@ -73,6 +78,7 @@ void main() {
       vaultSessionCoordinator: session = _Session(timeout),
       vaultKdbxService: NavigationFixtureVaultKdbxService(),
       databaseSyncRepository: sync,
+      passkeyApprovalService: approvals,
     );
     di.sl.registerSingleton<DatabaseFileRepository>(copies = _Copies());
     await tester.pumpWidget(
@@ -262,6 +268,67 @@ void main() {
 
     expect(find.byType(VaultScreen), findsNothing);
     expect(unlockPath(tester), '/tmp/renamed.kdbx');
+  }, variant: macOS);
+
+  testWidgets('a full lock with a rename pending forgets the login waiting in '
+      'the browser, and takes none in', (tester) async {
+    final approvals = DesktopPasskeyApprovalService();
+    await pumpShell(tester, approvals: approvals);
+    final saves = DesktopBrowserSaveService(
+      mapper: const DesktopBrowserAutofillMetadataMapper(),
+      sharedPreferences: await SharedPreferences.getInstance(),
+      locked: approvals.lockedListenable,
+      lockCheck: () => approvals.lockedNow,
+    );
+    var writes = 0;
+    saves.bind(
+      databasePath: '/tmp/vault_shell_test.kdbx',
+      vault: (
+        entries: const [],
+        loadEntries: () async => const [],
+        write:
+            ({
+              required entryId,
+              required origin,
+              required username,
+              required password,
+              required isAgreed,
+              required isOpen,
+            }) async {
+              writes++;
+              return true;
+            },
+      ),
+    );
+    addTearDown(saves.unbind);
+    String? capture() => saves.capture(
+      origin: 'https://example.com',
+      username: 'alice',
+      password: 'typed',
+      isNewPassword: false,
+    );
+    final id = capture()!;
+    await rename(tester);
+    fullLock(tester);
+    await tester.pump();
+
+    expect(approvals.locked, isTrue);
+    expect(saves.pendingCount, 0);
+    expect(capture(), isNull);
+    await renamed(tester);
+
+    // The shell is gone and no new one is there yet.
+    expect(unlockPath(tester), '/tmp/renamed.kdbx');
+    expect(capture(), isNull);
+    expect(
+      await saves.accept(
+        id,
+        origin: 'https://example.com',
+        kind: BrowserSaveKind.save,
+      ),
+      BrowserSaveResult.gone,
+    );
+    expect(writes, 0);
   }, variant: macOS);
 
   Finder underCover(WidgetTester tester) => find.text('Gmail').hitTestable();

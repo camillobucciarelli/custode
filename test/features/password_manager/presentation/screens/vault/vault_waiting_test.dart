@@ -417,6 +417,27 @@ void main() {
       expect(kdbx.entry!.title, 'Renamed');
     });
 
+    for (final keeps in [true, false, null]) {
+      testWidgets('the update says what happens to the old password, kept: '
+          '$keeps', (tester) async {
+        await pump(
+          tester,
+          kdbx: OneRecordKdbx(_matching)..keepsHistory = keeps,
+          capture: FakeCaptureClient()..token = 'one',
+        );
+        expect(find.text('Update this password?'), findsOneWidget);
+        expect(
+          find.textContaining('The previous one is kept in the'),
+          keeps ?? false ? findsOneWidget : findsNothing,
+        );
+        expect(
+          find.textContaining('will be replaced for good'),
+          keeps ?? false ? findsNothing : findsOneWidget,
+        );
+        await tap(tester, 'Update');
+      });
+    }
+
     testWidgets('an update whose record is gone says so and waits as a new '
         'login', (tester) async {
       final kdbx = OneRecordKdbx(_matching);
@@ -497,6 +518,21 @@ void main() {
 
       expect(find.text('Nothing is waiting'), findsOneWidget);
       expect(capture.resolved, isEmpty);
+    });
+
+    testWidgets('a password with a placeholder is not saved, and the reason '
+        'does not show it', (tester) async {
+      final kdbx = WaitingKdbx();
+      final capture = FakeCaptureClient()
+        ..token = 'one'
+        ..password = 'x{REF:P@T:Bank}';
+      await pump(tester, kdbx: kdbx, capture: capture);
+      await tap(tester, 'Save');
+
+      expect(find.textContaining('Not saved. This password'), findsOneWidget);
+      expect(find.textContaining('Bank'), findsNothing);
+      expect(kdbx.created, isEmpty);
+      expect(find.text('1 item waiting'), findsNothing);
     });
 
     testWidgets('a prompt answered past the limit says it was discarded', (

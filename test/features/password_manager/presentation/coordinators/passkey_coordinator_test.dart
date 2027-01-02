@@ -51,6 +51,7 @@ class _FakeVaultKdbxService implements VaultKdbxService {
     required String entryId,
     required VaultPasskey passkey,
     bool replaceExisting = false,
+    bool Function()? isOpen,
   }) async {
     onCreate?.call();
     if (createError != null) throw createError!;
@@ -84,6 +85,7 @@ class _FakeVaultKdbxService implements VaultKdbxService {
     required String username,
     required String url,
     required VaultPasskey passkey,
+    bool Function()? isOpen,
   }) async {
     onCreate?.call();
     if (createError != null) throw createError!;

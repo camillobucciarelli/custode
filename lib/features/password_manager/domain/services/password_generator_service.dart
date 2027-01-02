@@ -1,5 +1,7 @@
 import 'dart:math' as math;
 
+import '../../../../core/utils/display_text.dart';
+
 class PasswordGeneratorOptions {
   const PasswordGeneratorOptions({
     required this.length,
@@ -43,7 +45,15 @@ class PasswordGeneratorService {
 
   final math.Random _random;
 
+  /// Never one that other KeePass apps would change when they type it.
   String generate(PasswordGeneratorOptions options) {
+    while (true) {
+      final password = _generate(options);
+      if (!hasFieldPlaceholder(password)) return password;
+    }
+  }
+
+  String _generate(PasswordGeneratorOptions options) {
     final enabledSets = <String>[];
     if (options.includeLowercase) enabledSets.add(_lowercase);
     if (options.includeUppercase) enabledSets.add(_uppercase);

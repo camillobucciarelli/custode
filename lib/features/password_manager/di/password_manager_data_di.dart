@@ -31,6 +31,7 @@ import '../data/services/legacy_database_registry_migration.dart';
 import '../data/services/desktop_browser_autofill_cache.dart';
 import '../data/services/desktop_browser_autofill_reveal_bridge_service.dart';
 import '../data/services/desktop_browser_pending_generation_service.dart';
+import '../data/services/desktop_browser_save_service.dart';
 import '../data/services/desktop_passkey_approval_service.dart';
 import '../data/services/drive_auth_service.dart';
 import '../data/services/dropbox_api_service.dart';
@@ -62,14 +63,15 @@ import '../domain/services/apple_autofill_v2_payload_mapper.dart';
 import '../domain/services/vault_autofill_matcher.dart';
 
 /// [keepVaultsOpenWhile] is "a session is unlocked": decrypted vaults stay in
-/// memory only while it holds. The composition root supplies it, since the
-/// session lives in presentation.
+/// memory only while it holds. [endedSessions] counts the sessions that ended.
+/// The composition root supplies both, since the session lives in presentation.
 ///
 /// Without [dropboxAppKey] the build has no Dropbox: nothing of it is
 /// registered and its provider id is unsupported. [isMobile] is for tests.
 void registerPasswordManagerDataDependencies(
   GetIt sl, {
   required bool Function() keepVaultsOpenWhile,
+  required int Function() endedSessions,
   String dropboxAppKey = const String.fromEnvironment('DROPBOX_APP_KEY'),
   bool? isMobile,
 }) {
@@ -156,6 +158,15 @@ void registerPasswordManagerDataDependencies(
   sl.registerLazySingleton(() => const DesktopBrowserAutofillMetadataMapper());
   sl.registerLazySingleton(() => DesktopBrowserAutofillCacheStore());
   sl.registerLazySingleton(() => DesktopBrowserPendingGenerationService());
+  sl.registerLazySingleton(
+    () => DesktopBrowserSaveService(
+      mapper: sl(),
+      sharedPreferences: sl(),
+      locked: sl<DesktopPasskeyApprovalService>().lockedListenable,
+      lockCheck: () => sl<DesktopPasskeyApprovalService>().lockedNow,
+      endedSessions: endedSessions,
+    ),
+  );
   // spec 023 T502: the bridge has no UI, so its confirmation is delegated
   // here and answered by the vault shell.
   sl.registerLazySingleton(() => DesktopPasskeyApprovalService());
@@ -166,6 +177,7 @@ void registerPasswordManagerDataDependencies(
       settingsRepository: sl(),
       passwordGenerator: sl(),
       pendingGeneration: sl(),
+      saveService: sl(),
       // spec 023: the passkey hooks are bound per vault session by
       // `DesktopBrowserAutofillCoordinator`, which is the only place that
       // knows which database is open. Binding them here would let a write land

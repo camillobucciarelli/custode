@@ -1,12 +1,16 @@
 import 'dart:typed_data';
 
 import 'package:equatable/equatable.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:password_manager/core/utils/redacted_value.dart';
 
+import '../../../domain/models/vault_attachment.dart';
 import '../../../domain/models/vault_custom_field.dart';
+import '../../../domain/models/vault_entry.dart';
 import '../../../domain/models/sync_conflict.dart';
 import '../../../domain/models/sync_merge_models.dart';
 import '../../../domain/services/sync_merge_policy.dart' show MergeShortcut;
+import '../../../domain/services/url_field_keys.dart';
 import '../../coordinators/pending_passkey_adoption_coordinator.dart'
     show PasskeyClashDecision;
 import '../../../domain/models/remote_file.dart';
@@ -77,6 +81,8 @@ class SetVaultFolderExpanded extends VaultEvent {
   List<Object?> get props => [groupId, expanded];
 }
 
+/// A browser wrote a login or a passkey into the open vault: it is loaded
+/// again and, like any other edit, synced.
 class RefreshVault extends VaultEvent {
   const RefreshVault();
 }
@@ -161,17 +167,24 @@ class UpdateVaultEntry extends VaultEvent {
     required this.title,
     required this.username,
     required this.password,
+    this.openedPassword,
     required this.url,
     required this.notes,
     this.customFields = const [],
     this.attachmentPaths = const [],
     this.removedAttachmentKeys = const [],
+    this.answersOverwrite = false,
+    this.base,
+    this.removedFiles = const [],
   });
 
   final String entryId;
   final String title;
   final String username;
   final String password;
+
+  /// The password the record had when the editor opened.
+  final String? openedPassword;
   final String url;
   final String notes;
   final List<VaultCustomField> customFields;
@@ -183,12 +196,156 @@ class UpdateVaultEntry extends VaultEvent {
   /// save.
   final List<String> removedAttachmentKeys;
 
+  /// The user's answer to [VaultState.pendingOverwrite], not an edit of its
+  /// own. Any other edit of the record leaves that question open.
+  final bool answersOverwrite;
+
+  /// For [VaultState.pendingOverwrite]: the record when the question came up.
+  final VaultEntry? base;
+
+  /// With [base]: the files of [removedAttachmentKeys] as they were then.
+  final List<VaultAttachment> removedFiles;
+
+  /// The same edit with another password, for a record that now has [opened].
+  UpdateVaultEntry withPassword(
+    String password, {
+    required String opened,
+    bool answersOverwrite = false,
+    VaultEntry? base,
+    List<VaultAttachment>? removedFiles,
+  }) => UpdateVaultEntry(
+    entryId: entryId,
+    title: title,
+    username: username,
+    password: password,
+    openedPassword: opened,
+    url: url,
+    notes: notes,
+    customFields: customFields,
+    attachmentPaths: attachmentPaths,
+    removedAttachmentKeys: removedAttachmentKeys,
+    answersOverwrite: answersOverwrite,
+    base: base ?? this.base,
+    removedFiles: removedFiles ?? this.removedFiles,
+  );
+
+  /// This edit for the record as it is [now]: what changed since [base] stays,
+  /// whoever changed it. `dropped` names what this edit had for those fields.
+  ({RebasedEntryFields fields, List<String> dropped}) rebasedOn(
+    VaultEntry now,
+  ) {
+    final dropped = <String>{};
+    T pick<T>(String name, T mine, T current, T? before) {
+      if (current == before) return mine;
+      if (mine != before && mine != current) dropped.add(name);
+      return current;
+    }
+
+    // A file replaced under the same key is not the one this edit removed.
+    final removable = [
+      for (final key in removedAttachmentKeys)
+        if (!now.attachments.any(
+          (file) => file.key == key && !removedFiles.contains(file),
+        ))
+          key,
+    ];
+    if (removable.length < removedAttachmentKeys.length) {
+      dropped.add('removed attachments');
+    }
+    final fields = (
+      title: pick('title', title, now.title, base?.title),
+      username: pick('username', username, now.username, base?.username),
+      url: pick('website', url, now.url, base?.url),
+      notes: pick('notes', notes, now.notes, base?.notes),
+      customFields: _rebasedCustomFields(now, pick, dropped),
+      removedAttachmentKeys: removable,
+    );
+    return (fields: fields, dropped: dropped.toList());
+  }
+
+  /// The fields one by one, since the editor may reorder them. The websites as
+  /// one list, since it renumbers their keys: only the values say which is
+  /// which.
+  List<VaultCustomField> _rebasedCustomFields(
+    VaultEntry now,
+    VaultCustomField? Function(
+      String name,
+      VaultCustomField? mine,
+      VaultCustomField? current,
+      VaultCustomField? before,
+    )
+    pick,
+    Set<String> dropped,
+  ) {
+    // KDBX keys ignore case.
+    Map<String, VaultCustomField> byKey(List<VaultCustomField> fields) => {
+      for (final field in fields)
+        if (!_isWebsite(field)) field.key.trim().toLowerCase(): field,
+    };
+    final mine = byKey(customFields);
+    final current = byKey(now.customFields);
+    final before = base == null ? null : byKey(base!.customFields);
+    final merged = [
+      for (final key in {...current.keys, ...mine.keys})
+        if (before == null && current[key] == null)
+          // Nothing of the record is lost by adding it.
+          mine[key]!
+        else
+          ?pick('custom fields', mine[key], current[key], before?[key]),
+    ];
+
+    final websites = _rebasedWebsites(now, dropped);
+    final taken = {
+      for (final field in [...merged, ...websites])
+        field.key.trim().toLowerCase(),
+    };
+    final others = {for (final field in merged) field.key.trim().toLowerCase()};
+    var number = 0;
+    for (final website in websites) {
+      var key = website.key;
+      // Its name went to another field in the meantime, such as a secret one.
+      if (others.contains(key.trim().toLowerCase())) {
+        do {
+          key = '$kp2aUrlKeyPrefix${++number}';
+        } while (!taken.add(key.toLowerCase()));
+      }
+      merged.add(VaultCustomField(key: key, value: website.value));
+    }
+    return merged;
+  }
+
+  /// As in the editor: a protected one is a custom field like any other.
+  static bool _isWebsite(VaultCustomField field) =>
+      isUrlFieldKey(field.key) && !field.isProtected;
+
+  List<VaultCustomField> _rebasedWebsites(VaultEntry now, Set<String> dropped) {
+    bool same(List<VaultCustomField> a, List<VaultCustomField> b) {
+      List<String> values(List<VaultCustomField> fields) => [
+        for (final field in fields)
+          if (field.value.trim() case final value when value.isNotEmpty) value,
+      ]..sort();
+      return listEquals(values(a), values(b));
+    }
+
+    final mine = customFields.where(_isWebsite).toList();
+    final current = now.customFields.where(_isWebsite).toList();
+    final before = base?.customFields.where(_isWebsite).toList() ?? const [];
+    if (same(mine, before) || same(mine, current)) return current;
+    if (same(current, before)) return mine;
+    dropped.add('websites');
+    return current;
+  }
+
   @override
   List<Object?> get props => [
+    answersOverwrite,
+    base,
+    removedFiles,
     entryId,
     title,
     username,
     RedactedValue(password),
+    RedactedValue(openedPassword),
     url,
     RedactedValue(notes, redaction: '<redacted notes>'),
     customFields,

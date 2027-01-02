@@ -1,9 +1,50 @@
+import 'dart:math' as math;
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:password_manager/features/password_manager/domain/services/password_generator_service.dart';
+
+/// Draws [first], then from a seeded source.
+class _Scripted implements math.Random {
+  _Scripted(this.first);
+  final List<int> first;
+  final _rest = math.Random(7);
+
+  @override
+  int nextInt(int max) =>
+      first.isEmpty ? _rest.nextInt(max) : first.removeAt(0);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
 
 void main() {
   group('PasswordGeneratorService', () {
     final service = PasswordGeneratorService();
+
+    test('a password that reads as a KeePass placeholder is drawn again', () {
+      const upper = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+      const both = '$upper!@#\$%^&*()-_=+[]{};:,.<>?';
+      // "C{" from the two sets, ":X}" from both, and a shuffle that only swaps
+      // the first two: "{C:X}".
+      final random = _Scripted([
+        2,
+        both.indexOf('{') - upper.length,
+        for (final char in [':', 'X', '}']) both.indexOf(char),
+        ...[4, 3, 2, 0],
+      ]);
+      final password = PasswordGeneratorService(random: random).generate(
+        const PasswordGeneratorOptions(
+          length: 5,
+          includeLowercase: false,
+          includeUppercase: true,
+          includeDigits: false,
+          includeSymbols: true,
+        ),
+      );
+      expect(random.first, isEmpty);
+      expect(password, isNot('{C:X}'));
+      expect(password, hasLength(5));
+    });
 
     test('generates password of requested length', () {
       final pw = service.generate(
