@@ -81,7 +81,14 @@ class VaultSessionCoordinator {
     this.appleAutofillV2Coordinator = const NoopAppleAutofillV2Coordinator(),
     this.syncMergeCoordinator,
     this.onDatabaseClosed,
+    this.settingsWait = settingsChangeWait,
   });
+
+  /// How long a full lock waits for a settings change still running, so that a
+  /// re-key cannot end under a session unlocked meanwhile. Bounded: a change
+  /// that never ends must not keep the unlock screen away.
+  static const settingsChangeWait = Duration(seconds: 30);
+  final Duration settingsWait;
 
   /// What else must not outlive the open database; a lock keeps it.
   final Future<void> Function()? onDatabaseClosed;
@@ -181,8 +188,15 @@ class VaultSessionCoordinator {
   Future<void> lockVault({required String currentDatabasePath}) async {
     await _invalidateSyncMerge(currentDatabasePath);
     sessionSecretHolder.clear();
-    await appleAutofillV2Coordinator.clearCredentials();
+    try {
+      await appleAutofillV2Coordinator.clearCredentials();
+    } finally {
+      await _settling?.timeout(settingsWait, onTimeout: () {});
+    }
   }
+
+  /// Completes when no settings change is running any more.
+  Future<void>? _settling;
 
   /// spec-011 FR-2: on `AppLifecycleState.detached` only the in-memory
   /// session secret is dropped. The keystore holds at most the per-database
@@ -232,6 +246,16 @@ class VaultSessionCoordinator {
   }
 
   Future<DatabaseSettingsUpdateResult> updateDatabaseSettings(
+    DatabaseSettingsUpdateRequest request,
+  ) {
+    final change = _updateDatabaseSettings(request);
+    final ignored = change.then<void>((_) {}, onError: (_) {});
+    final before = _settling;
+    _settling = before == null ? ignored : before.then((_) => ignored);
+    return change;
+  }
+
+  Future<DatabaseSettingsUpdateResult> _updateDatabaseSettings(
     DatabaseSettingsUpdateRequest request,
   ) async {
     // A lock or close can land at any await below. The data is still written;

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -63,6 +64,7 @@ void main() {
         databaseSyncRepository: syncRepository,
         vaultKdbxService: vaultKdbxService,
         appleAutofillV2Coordinator: appleAutofillV2Coordinator,
+        settingsWait: const Duration(milliseconds: 500),
       );
     });
 
@@ -209,6 +211,49 @@ void main() {
           expect(registryRepository.records.single.canonicalPath, databasePath);
         });
       }
+
+      for (final clearFails in [false, true]) {
+        test('a lock waits for the change, with the secret already gone '
+            '(autofill clear fails: $clearFails)', () async {
+          if (clearFails) {
+            appleAutofillV2Coordinator.clearError = Exception('no');
+          }
+          final writing = Completer<void>();
+          final release = Completer<void>();
+          securityRepository.onNextSave = () {
+            writing.complete();
+            return release.future;
+          };
+          final changing = update(changePassword: true);
+          await writing.future;
+
+          var locked = false;
+          final locking = lock()
+              .catchError((_) {})
+              .whenComplete(() => locked = true);
+          await pumpEventQueue();
+
+          expect(sessionSecretHolder.hasSecret, isFalse);
+          expect(locked, isFalse);
+          release.complete();
+          await changing;
+          await locking;
+        });
+      }
+
+      test('a change that never ends does not keep the lock waiting', () async {
+        final writing = Completer<void>();
+        securityRepository.onNextSave = () {
+          writing.complete();
+          return Completer<void>().future;
+        };
+        unawaited(update(changePassword: true));
+        await writing.future;
+
+        await lock().timeout(const Duration(seconds: 5));
+
+        expect(sessionSecretHolder.hasSecret, isFalse);
+      });
 
       test('a rename still lands', () async {
         during(lock);

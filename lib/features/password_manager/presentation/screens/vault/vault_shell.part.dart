@@ -129,6 +129,8 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
   // A rename under way: a full lock must send the user to the renamed file.
   // Null if it failed.
   Future<String?>? _renaming;
+  // A full lock under way: covered until the unlock screen replaces the shell.
+  bool _fullLock = false;
   bool get _isLocked => _session.isLocked;
   set _isLocked(bool value) => _session.isLocked = value;
   // spec-006 T4: when the lock overlay engaged, so it can render "locked
@@ -526,7 +528,15 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
     if (!_beginLeavingVault()) return;
     // The app's messenger, not this route's: its SnackBar outlives the shell.
     final messenger = ScaffoldMessenger.of(context);
-    final renaming = _renaming;
+    // Before any await: a busy handler keeps the vault's state alive, and the
+    // wait below can be long.
+    _fullLock = true;
+    _syncCover();
+    // Timed from now, beside the coordinator's own wait rather than after it.
+    final renaming = _renaming?.timeout(
+      VaultSessionCoordinator.settingsChangeWait,
+      onTimeout: () => null,
+    );
     var path = databasePath;
     var failed = false;
     try {
@@ -589,8 +599,10 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
   /// Puts up or takes down what covers the app, from [_isLocked] and
   /// [_isBackground].
   void _syncCover() {
-    _passkeyApprovals?.locked = _isLocked;
-    if (_isLocked) {
+    _passkeyApprovals?.locked = _isLocked || _fullLock;
+    if (_fullLock) {
+      _cover.show(this, const PrivacyOverlay(), blocks: true);
+    } else if (_isLocked) {
       _cover.show(this, _lockCover(), blocks: true);
     } else if (_isBackground) {
       _cover.show(this, const PrivacyOverlay(), blocks: false);

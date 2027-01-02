@@ -8,9 +8,12 @@ import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:password_manager/core/widgets/app_cover.dart';
 import 'package:password_manager/core/utils/mobile_file_storage.dart';
 import 'package:password_manager/features/password_manager/data/datasources/biometric_data_source.dart';
+import 'package:password_manager/features/password_manager/domain/models/database_sync_mapping.dart';
 import 'package:password_manager/features/password_manager/domain/repositories/database_file_repository.dart';
+import 'package:password_manager/features/password_manager/domain/repositories/database_sync_repository.dart';
 import 'package:password_manager/features/password_manager/domain/repositories/menu_bar_port.dart';
 import 'package:password_manager/features/password_manager/presentation/bloc/database_selection/database_selection_bloc.dart';
 import 'package:password_manager/features/password_manager/presentation/bloc/database_unlock/database_unlock_bloc.dart';
@@ -53,7 +56,11 @@ void main() {
     await resetVaultShellTestDi();
   });
 
-  Future<void> pumpShell(WidgetTester tester, {int? timeout = 60}) async {
+  Future<void> pumpShell(
+    WidgetTester tester, {
+    int? timeout = 60,
+    DatabaseSyncRepository? sync,
+  }) async {
     tester.view.physicalSize = const Size(500, 900);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -65,6 +72,7 @@ void main() {
     final shell = await pumpableVaultShell(
       vaultSessionCoordinator: session = _Session(timeout),
       vaultKdbxService: NavigationFixtureVaultKdbxService(),
+      databaseSyncRepository: sync,
     );
     di.sl.registerSingleton<DatabaseFileRepository>(copies = _Copies());
     await tester.pumpWidget(
@@ -196,12 +204,7 @@ void main() {
   }
 
   Future<void> renamed(WidgetTester tester) async {
-    session.renaming.complete(
-      const DatabaseSettingsUpdateResult(
-        databasePath: '/tmp/renamed.kdbx',
-        passwordChanged: false,
-      ),
-    );
+    session.renaming.complete(_renamedResult);
     await tester.pumpAndSettle();
   }
 
@@ -259,6 +262,80 @@ void main() {
 
     expect(find.byType(VaultScreen), findsNothing);
     expect(unlockPath(tester), '/tmp/renamed.kdbx');
+  }, variant: macOS);
+
+  Finder underCover(WidgetTester tester) => find.text('Gmail').hitTestable();
+
+  // A handler that does not end keeps the bloc's decrypted state, so only the
+  // cover hides it.
+  for (final withRename in [true, false]) {
+    testWidgets('a full lock covers the vault at once, with a busy handler '
+        '(rename pending: $withRename)', (tester) async {
+      final sync = _HangingSync();
+      await pumpShell(tester, sync: sync);
+      expect(underCover(tester), findsWidgets);
+      final bloc = tester.element(find.text('Gmail').first).read<VaultBloc>();
+      if (withRename) {
+        await rename(tester);
+        await tester.tap(find.text('Vault').last);
+        await tester.pumpAndSettle();
+      }
+      final row = tester.getCenter(find.text('Gmail').first);
+      bloc.add(const ToggleCurrentDatabaseAutoSync(true));
+      await tester.pump();
+      session.lockGate = Completer<void>();
+      fullLock(tester);
+      // One frame takes the menu bar's call, the next one draws.
+      await tester.pump();
+      await tester.pump();
+
+      expect(
+        AppCover.of(tester.element(find.byType(VaultScreen))).blocks,
+        true,
+      );
+      expect(underCover(tester), findsNothing);
+      await tester.tapAt(row);
+      await tester.pump(const Duration(seconds: 1));
+      expect(underCover(tester), findsNothing);
+      // Coming and going does not take the cover down.
+      for (final state in [
+        AppLifecycleState.inactive,
+        AppLifecycleState.hidden,
+        AppLifecycleState.inactive,
+        AppLifecycleState.resumed,
+      ]) {
+        tester.binding.handleAppLifecycleStateChanged(state);
+        await tester.pump();
+      }
+      expect(find.byType(PrivacyOverlay), findsOneWidget);
+
+      session.lockGate!.complete();
+      if (withRename) session.renaming.complete(_renamedResult);
+      await tester.pumpAndSettle();
+
+      expect(find.byType(DatabaseUnlockScreen).hitTestable(), findsOneWidget);
+      expect(find.byType(PrivacyOverlay), findsNothing);
+      sync.gate.complete();
+      await tester.pumpAndSettle();
+    }, variant: macOS);
+  }
+
+  testWidgets('a rename that never ends does not keep the unlock screen away', (
+    tester,
+  ) async {
+    await pumpShell(tester);
+    await rename(tester);
+    fullLock(tester);
+    await tester.pump();
+    await tester.pump(
+      VaultSessionCoordinator.settingsChangeWait - const Duration(seconds: 1),
+    );
+    expect(find.byType(DatabaseUnlockScreen), findsNothing);
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+
+    expect(unlockPath(tester), '/tmp/vault_shell_test.kdbx');
+    expect(find.byType(PrivacyOverlay), findsNothing);
   }, variant: macOS);
 
   testWidgets('a lock that could not clear autofill still waits for the '
@@ -336,6 +413,30 @@ void main() {
   }, variant: macOS);
 }
 
+const _renamedResult = DatabaseSettingsUpdateResult(
+  databasePath: '/tmp/renamed.kdbx',
+  passwordChanged: false,
+);
+
+class _HangingSync implements DatabaseSyncRepository {
+  final gate = Completer<void>();
+
+  @override
+  Set<String> get availableProviderIds => const {'google_drive'};
+
+  @override
+  Future<bool> isConnected({required String providerId}) async => false;
+
+  @override
+  Future<DatabaseSyncMapping?> getMapping(String path) async => null;
+
+  @override
+  Future<void> setAutoSync(String path, bool enabled) => gate.future;
+
+  @override
+  dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);
+}
+
 class _Picker extends FilePickerPlatform {
   // Made when asked: one made in setUp would answer outside the fake clock.
   late Completer<String?> saved;
@@ -394,6 +495,7 @@ class _Session implements VaultSessionCoordinator {
 
   final locked = <String>[];
   bool failLock = false;
+  Completer<void>? lockGate;
   late Completer<DatabaseSettingsUpdateResult> renaming;
 
   @override
@@ -404,6 +506,7 @@ class _Session implements VaultSessionCoordinator {
   @override
   Future<void> lockVault({required String currentDatabasePath}) async {
     locked.add(currentDatabasePath);
+    await lockGate?.future;
     if (failLock) throw Exception('autofill');
   }
 
