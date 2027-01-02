@@ -8,11 +8,10 @@ part of '../vault_screen.dart';
 /// of read-only look at one record, and it owns no vault operation the shell
 /// router would have to cancel.
 ///
-/// The dialog is a route, so it renders above `_LockOverlay`, which is a
-/// widget in the shell's body — and outside the shell's pointer `Listener`,
-/// so taps in it never reached the inactivity timer. Both are bridged here
-/// from `VaultShellSessionScope`: the history is under exactly the session
-/// rules of the current password, with no second lock (FR-003).
+/// The dialog is a route, outside the shell's pointer `Listener`, so taps in
+/// it never reached the inactivity timer. That is bridged here from
+/// `VaultShellSessionScope`: the history is under exactly the session rules of
+/// the current password, with no second lock (FR-003).
 Future<void> _showEntryHistoryDialog(BuildContext context, String entryId) {
   // Both captured before the dialog's own context exists: the dialog is
   // hosted by the root navigator, below neither the `BlocProvider.value`
@@ -45,8 +44,7 @@ class _EntryHistoryDialog extends StatefulWidget {
 
   final String entryId;
 
-  /// The shell's lock state. When it turns true this dialog closes itself:
-  /// the overlay that hides the vault behind it cannot cover a route.
+  /// The shell's lock state.
   final ValueListenable<bool> locked;
 
   @override
@@ -70,18 +68,6 @@ class _EntryHistoryDialogState extends State<_EntryHistoryDialog> {
   /// revision of that second at once.
   int? _revealedIndex;
   bool _isCheckingBiometrics = false;
-
-  /// This dialog's own route and its navigator, captured while the context is
-  /// live — neither teardown nor the lock path may have to look them up.
-  ModalRoute<Object?>? _route;
-  NavigatorState? _navigator;
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    _route = ModalRoute.of(context);
-    _navigator = Navigator.maybeOf(context);
-  }
 
   @override
   void initState() {
@@ -112,21 +98,10 @@ class _EntryHistoryDialogState extends State<_EntryHistoryDialog> {
     if (mounted) setState(() {});
   }
 
-  /// The vault locked while this route was on top of the overlay: the
-  /// revisions go with it, revealed or not.
-  ///
-  /// Aimed at *this* route rather than `pop()`, which removes whatever is on
-  /// top: with biometric protection on, the reveal gate sheet sits above this
-  /// dialog, so the pop ate the sheet and left the history live over a locked
-  /// vault — and the notifier, already true, never fired again.
+  /// The dialog outlives the lock; a revealed revision does not, so the
+  /// reveal gate is asked again after the unlock.
   void _onLockChanged() {
-    if (!widget.locked.value || !mounted) return;
-    _revealController.hide();
-    final route = _route;
-    final navigator = _navigator;
-    if (route == null || navigator == null || !route.isActive) return;
-    navigator.popUntil((candidate) => candidate == route);
-    navigator.pop();
+    if (widget.locked.value) _revealController.hide();
   }
 
   bool _isRevealed(int index) =>

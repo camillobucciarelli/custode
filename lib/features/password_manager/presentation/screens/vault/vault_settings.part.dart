@@ -340,9 +340,8 @@ class _VaultSettingsDestinationState extends State<_VaultSettingsDestination>
     if (_busy) return;
     final messenger = ScaffoldMessenger.of(context);
     final currentName = context.read<VaultBloc>().state.databaseLabel;
-    final controller = TextEditingController(
-      text: path.basenameWithoutExtension(currentName),
-    );
+    // No controller: disposing one here breaks the dialog still animating out.
+    var typed = path.basenameWithoutExtension(currentName);
     final formKey = GlobalKey<FormState>();
     final newName = await showDialog<String>(
       context: context,
@@ -351,7 +350,8 @@ class _VaultSettingsDestinationState extends State<_VaultSettingsDestination>
         content: Form(
           key: formKey,
           child: TextFormField(
-            controller: controller,
+            initialValue: typed,
+            onChanged: (value) => typed = value,
             autofocus: true,
             decoration: const InputDecoration(
               labelText: 'Database file name',
@@ -369,7 +369,7 @@ class _VaultSettingsDestinationState extends State<_VaultSettingsDestination>
             },
             onFieldSubmitted: (_) {
               if (formKey.currentState?.validate() ?? false) {
-                Navigator.of(dialogContext).pop(controller.text);
+                Navigator.of(dialogContext).pop(typed);
               }
             },
           ),
@@ -382,7 +382,7 @@ class _VaultSettingsDestinationState extends State<_VaultSettingsDestination>
           FilledButton(
             onPressed: () {
               if (formKey.currentState?.validate() ?? false) {
-                Navigator.of(dialogContext).pop(controller.text);
+                Navigator.of(dialogContext).pop(typed);
               }
             },
             child: const Text('Rename'),
@@ -390,30 +390,27 @@ class _VaultSettingsDestinationState extends State<_VaultSettingsDestination>
         ],
       ),
     );
-    controller.dispose();
     if (newName == null || !mounted) return;
     final normalized = _normalizeDatabaseFileName(newName);
     if (normalized == currentName) return;
 
     setState(() => _busy = true);
     try {
-      final result = await di
-          .sl<VaultSessionCoordinator>()
-          .updateDatabaseSettings(
-            DatabaseSettingsUpdateRequest(
-              currentDatabasePath: databasePath,
-              fileName: normalized,
-              keyFilePath: _keyFilePath,
-              biometricProtectionEnabled: _biometricEnabled,
-              changePassword: false,
-              inactivityLockTimeoutSeconds: _inactivityTimeoutSeconds,
-            ),
-          );
-      if (!mounted) return;
-      await AppNavigation.pushFadeReplacement(
-        // ignore: use_build_context_synchronously — guarded by mounted above.
-        this.context,
-        VaultScreen(databasePath: result.databasePath),
+      // The shell navigates: only it knows whether a lock landed meanwhile.
+      await VaultShellSessionScope.of(this.context).followRename(
+        di
+            .sl<VaultSessionCoordinator>()
+            .updateDatabaseSettings(
+              DatabaseSettingsUpdateRequest(
+                currentDatabasePath: databasePath,
+                fileName: normalized,
+                keyFilePath: _keyFilePath,
+                biometricProtectionEnabled: _biometricEnabled,
+                changePassword: false,
+                inactivityLockTimeoutSeconds: _inactivityTimeoutSeconds,
+              ),
+            )
+            .then((result) => result.databasePath),
       );
     } catch (_) {
       messenger.showSnackBar(

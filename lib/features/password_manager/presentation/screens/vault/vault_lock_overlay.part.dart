@@ -67,6 +67,7 @@ class _LockOverlay extends StatefulWidget {
     required this.databaseLabel,
     required this.lockedAt,
     required this.onUnlocked,
+    required this.isLeaving,
     required this.onCloseDatabase,
   });
 
@@ -77,20 +78,27 @@ class _LockOverlay extends StatefulWidget {
   final String databaseLabel;
   final DateTime lockedAt;
   final VoidCallback onUnlocked;
+
+  /// True once a full lock or a close has started: the screen that replaces
+  /// the shell asks for itself, and this one is only fading out.
+  final bool Function() isLeaving;
   final Future<void> Function() onCloseDatabase;
 
   @override
   State<_LockOverlay> createState() => _LockOverlayState();
 }
 
-class _LockOverlayState extends State<_LockOverlay> {
+class _LockOverlayState extends State<_LockOverlay>
+    with WidgetsBindingObserver {
   bool _biometricAvailable = false;
   bool _showPasswordFallback = false;
   bool _isAuthenticating = false;
+  bool _promptOnFocus = false;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) => _initBiometric());
   }
 
@@ -99,14 +107,37 @@ class _LockOverlayState extends State<_LockOverlay> {
     if (!mounted) return;
     setState(() => _biometricAvailable = available);
     if (available) {
-      await _triggerBiometric();
+      // On desktop a lock can engage while the user is in another app, where
+      // a prompt would take over and a reflex touch would reopen the vault.
+      final lifecycle = WidgetsBinding.instance.lifecycleState;
+      if (_VaultViewState._isDesktop &&
+          lifecycle != null &&
+          lifecycle != AppLifecycleState.resumed) {
+        _promptOnFocus = true;
+      } else {
+        await _triggerBiometric();
+      }
     } else {
       setState(() => _showPasswordFallback = true);
     }
   }
 
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && _promptOnFocus) {
+      _triggerBiometric();
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
   Future<void> _triggerBiometric() async {
-    if (_isAuthenticating || !mounted) return;
+    if (_isAuthenticating || !mounted || widget.isLeaving()) return;
+    _promptOnFocus = false;
     setState(() => _isAuthenticating = true);
     final ok = await di.sl<BiometricDataSource>().authenticate(
       reason: 'Unlock vault',

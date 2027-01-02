@@ -231,37 +231,27 @@ class _WaitingRow extends StatelessWidget {
 
 final _waitingOpenIn = Expando<bool>();
 
-/// Opens the Waiting screen. Whatever it stacked closes when the vault locks.
+/// Opens the Waiting screen.
 Future<void> _openWaiting(BuildContext context) async {
   final router = VaultShellRouterScope.of(context);
   final session = VaultShellSessionScope.of(context);
   final bloc = context.read<VaultBloc>();
   if (_waitingOpenIn[session] == true) return;
   _waitingOpenIn[session] = true;
-  VaultOperationId? id;
-  void closeOnLock() {
-    if (session.isLocked && id != null) router.cancel(id!);
-  }
-
   try {
     // One detail at a time, and an open editor asks before it is dropped.
     if (!await router.cancelForDestinationChange() || !context.mounted) return;
-    session.locked.addListener(closeOnLock);
     final focus = _WaitingFocus();
     await router.open<VaultDone>(
       context: context,
       surface: WaitingSurface<VaultDone>(
-        builder: (surfaceContext) {
-          id = VaultOperationScope.of(surfaceContext).operationId;
-          return BlocProvider.value(
-            value: bloc,
-            child: _WaitingPage(focus: focus),
-          );
-        },
+        builder: (_) => BlocProvider.value(
+          value: bloc,
+          child: _WaitingPage(focus: focus),
+        ),
       ),
     );
   } finally {
-    session.locked.removeListener(closeOnLock);
     _waitingOpenIn[session] = null;
   }
 }
@@ -860,7 +850,6 @@ Future<void> _replacePasskey(
   PasskeyClashRequest clash,
 ) async {
   final bloc = context.read<VaultBloc>();
-  final session = VaultShellSessionScope.maybeOf(context);
   final candidates = [
     for (final id in clash.candidateEntryIds)
       for (final entry in bloc.state.allEntries)
@@ -871,38 +860,35 @@ Future<void> _replacePasskey(
   final entryId = await showDialog<String>(
     context: context,
     useRootNavigator: true,
-    builder: (dialogContext) => KvClosableDialog(
-      closeWhen: session?.locked,
-      child: AlertDialog(
-        scrollable: true,
-        title: Text('Replace the passkey for $site?'),
-        content: Text(
-          'A new passkey for $account on $site is waiting, but this '
-          'vault already holds a passkey for that account.\n\n'
-          'Replace removes the old passkey, and it cannot be recovered: '
-          'remove it at $site as well.\n\n'
-          'A dated backup of the vault is saved first.',
-        ),
-        actions: [
-          TextButton(
-            autofocus: true,
-            onPressed: () => Navigator.of(dialogContext).pop(),
-            child: const Text('Cancel'),
-          ),
-          for (final entry in candidates)
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(entry.id),
-              child: Text(
-                candidates.length == 1
-                    ? 'Replace old passkey'
-                    : 'Replace the one on “${displayText(entry.title)}”',
-              ),
-            ),
-        ],
+    builder: (dialogContext) => AlertDialog(
+      scrollable: true,
+      title: Text('Replace the passkey for $site?'),
+      content: Text(
+        'A new passkey for $account on $site is waiting, but this '
+        'vault already holds a passkey for that account.\n\n'
+        'Replace removes the old passkey, and it cannot be recovered: '
+        'remove it at $site as well.\n\n'
+        'A dated backup of the vault is saved first.',
       ),
+      actions: [
+        TextButton(
+          autofocus: true,
+          onPressed: () => Navigator.of(dialogContext).pop(),
+          child: const Text('Cancel'),
+        ),
+        for (final entry in candidates)
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(entry.id),
+            child: Text(
+              candidates.length == 1
+                  ? 'Replace old passkey'
+                  : 'Replace the one on “${displayText(entry.title)}”',
+            ),
+          ),
+      ],
     ),
   );
-  if (entryId == null || (session?.isLocked ?? false) || bloc.isClosed) return;
+  if (entryId == null || bloc.isClosed) return;
   bloc.add(
     ResolvePasskeyClash(
       recordId: clash.recordId,
@@ -918,35 +904,31 @@ Future<void> _discardPasskey(
   PendingPasskeyOtherVault passkey,
 ) async {
   final bloc = context.read<VaultBloc>();
-  final session = VaultShellSessionScope.maybeOf(context);
   final discard = await showDialog<bool>(
     context: context,
     useRootNavigator: true,
-    builder: (dialogContext) => KvClosableDialog(
-      closeWhen: session?.locked,
-      child: AlertDialog(
-        scrollable: true,
-        title: const Text('Discard this passkey?'),
-        content: Text(
-          '${displayText(passkey.rpId)} already uses this passkey. If you discard it, you '
-          'may be locked out of that account. Make sure you can sign in '
-          "another way first. This can't be undone.",
-        ),
-        actions: [
-          TextButton(
-            autofocus: true,
-            onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: const Text('Discard passkey'),
-          ),
-        ],
+    builder: (dialogContext) => AlertDialog(
+      scrollable: true,
+      title: const Text('Discard this passkey?'),
+      content: Text(
+        '${displayText(passkey.rpId)} already uses this passkey. If you discard it, you '
+        'may be locked out of that account. Make sure you can sign in '
+        "another way first. This can't be undone.",
       ),
+      actions: [
+        TextButton(
+          autofocus: true,
+          onPressed: () => Navigator.of(dialogContext).pop(false),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(dialogContext).pop(true),
+          child: const Text('Discard passkey'),
+        ),
+      ],
     ),
   );
-  if (discard != true || (session?.isLocked ?? false) || bloc.isClosed) return;
+  if (discard != true || bloc.isClosed) return;
   bloc.add(DiscardPendingPasskey(passkey.recordId));
 }
 
@@ -970,7 +952,6 @@ Future<void> _reviewGeneratedPassword(
     initialTitle: (host == null || host.isEmpty) ? snapshot.origin : host,
     initialUrl: snapshot.origin,
     initialPendingHint: true,
-    closeWhen: VaultShellSessionScope.maybeOf(context)?.locked,
   );
   if (payload == null || bloc.isClosed) return;
   // A password the user typed in the editor wins; the record is consumed
@@ -1016,17 +997,14 @@ String _codeId(OtpAuthPayload code) => 'code-${identityHashCode(code)}';
 Future<void> _reviewOneTimeCode(
   BuildContext context,
   OtpAuthPayload code,
-  VaultShellRouter router, [
-  // For a caller above the scope: the shell itself.
-  ValueListenable<bool>? locked,
-]) async {
+  VaultShellRouter router,
+) async {
   final bloc = context.read<VaultBloc>();
   final coordinator = di.sl<OtpAuthDeepLinkCoordinator>();
   final payload = await _showEntryDialog(
     context,
     initialOtpAuth: code,
     router: router,
-    closeWhen: locked ?? VaultShellSessionScope.maybeOf(context)?.locked,
   );
   if (payload == null || bloc.isClosed) return;
   bloc.add(

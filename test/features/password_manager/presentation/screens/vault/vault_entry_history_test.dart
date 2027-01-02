@@ -601,9 +601,8 @@ void main() {
     }
   });
 
-  // F1/N1: the dialog is a route, so it renders above `_LockOverlay` — which
-  // is a widget inside the shell's body. Left as it was, the history stayed
-  // visible and revealable on a locked vault.
+  // F1/N1: the dialog is a route, and the lock has to cover it. Left as it
+  // was, the history stayed visible and revealable on a locked vault.
   //
   // Run at both widths on purpose. Below `VaultLayoutWidths.detailPane` (704)
   // the entry detail is itself a route pushed on the shared Navigator, so the
@@ -614,7 +613,7 @@ void main() {
     final label = '${size.width.toInt()}dp';
 
     testWidgets(
-      'the vault locking closes the history and its reveal ($label)',
+      'the vault locking covers the history and hides its reveal ($label)',
       (tester) async {
         final service = await pumpVault(
           tester,
@@ -632,19 +631,13 @@ void main() {
         await tester.pump(const Duration(seconds: 3));
         await tester.pumpAndSettle();
 
-        // The history went with the lock, revealed or not.
-        expect(find.byType(AlertDialog), findsNothing);
-        expect(find.byTooltip('Show this version’s password'), findsNothing);
+        // The history is still there, out of reach, and nothing revealed.
+        expect(find.byType(AlertDialog).hitTestable(), findsNothing);
         for (final rendered in tester.widgetList<Text>(find.byType(Text))) {
           expect(rendered.data ?? '', isNot(contains('Fixture-Old')));
         }
-        // `skipOffstage: false`: under the pane threshold the overlay is a
-        // widget in the shell's body and the pushed detail route covers it —
-        // a separate, pre-existing defect, out of this change's scope. That
-        // the lock engaged at all is still assertable, and has to be: it is
-        // what makes the closing mean something.
         expect(
-          find.textContaining('is still open in memory', skipOffstage: false),
+          find.textContaining('is still open in memory').hitTestable(),
           findsOneWidget,
         );
       },
@@ -690,11 +683,8 @@ void main() {
     });
   }
 
-  // N2: `pop()` removes the top route, which is not necessarily this dialog.
-  // With the reveal gate open above it the pop ate the gate and left the
-  // history alive over a locked vault — and the notifier, already true, never
-  // fired a second time.
-  testWidgets('the vault locking closes the history from under an open gate', (
+  // The reveal gate is a second route above the history: both are covered.
+  testWidgets('the vault locking covers the history and an open gate', (
     tester,
   ) async {
     final service = await pumpVault(
@@ -715,8 +705,8 @@ void main() {
     await tester.pump(const Duration(seconds: 3));
     await tester.pumpAndSettle();
 
-    expect(find.byType(AlertDialog), findsNothing);
-    expect(find.text('Confirm it’s you'), findsNothing);
+    expect(find.byType(AlertDialog).hitTestable(), findsNothing);
+    expect(find.text('Confirm it’s you').hitTestable(), findsNothing);
     for (final rendered in tester.widgetList<Text>(find.byType(Text))) {
       expect(rendered.data ?? '', isNot(contains('Fixture-Old')));
     }

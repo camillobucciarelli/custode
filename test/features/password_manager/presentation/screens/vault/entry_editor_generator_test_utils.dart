@@ -1,3 +1,5 @@
+import 'package:password_manager/core/widgets/app_cover.dart';
+
 // spec-004: shared widget/golden test harness for entry detail, editor and
 // generator. Same fake-DI pattern as vault_shell_test_utils.dart
 // (spec-002), extended with a caller-supplied VaultSnapshot and mutable
@@ -205,13 +207,16 @@ Future<Widget> pumpableEntryScreen({
         ),
       ),
     ],
-    child: MaterialApp(
-      debugShowCheckedModeBanner: false,
-      locale: const Locale('en', 'US'),
-      theme: AppTheme.lightTheme,
-      darkTheme: AppTheme.darkTheme,
-      themeMode: themeMode,
-      home: const VaultScreen(databasePath: kEntryTestDatabasePath),
+    child: AppCover(
+      child: MaterialApp(
+        builder: AppCover.builder,
+        debugShowCheckedModeBanner: false,
+        locale: const Locale('en', 'US'),
+        theme: AppTheme.lightTheme,
+        darkTheme: AppTheme.darkTheme,
+        themeMode: themeMode,
+        home: const VaultScreen(databasePath: kEntryTestDatabasePath),
+      ),
     ),
   );
 }

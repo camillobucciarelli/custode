@@ -14,7 +14,8 @@
 <div><dt>Use master password</dt><dd>Appears when biometrics are not available or do not succeed. It takes you to the unlock screen, where you enter the master password.</dd></div>
 <div><dt>Close the database instead</dt><dd>Closes the vault and goes back to the list of vaults, after asking you to confirm. The credentials saved for that vault on this device are removed.</dd></div>
 </dl>
-<p>The same time applies when Custode is in the background: if you come back after longer than that, you find it locked. With <span class="chip">Never</span>, a vault left in the background still locks after 15 minutes. While the app is in the background its content is covered by the Custode logo.</p>
+<p>The same time applies when Custode is in the background: if you come back after longer than that, you find it locked. With <span class="chip">Never</span>, you still find it locked if you come back after 15 minutes. On Windows and Linux that lock is applied only when you come back, so until then the browser extension can still fill. While the app is in the background its content is covered by the Custode logo.</p>
+<p>On a computer the time also runs while you work in another app or the window is minimized: when it passes, the vault locks even if you have not come back, and the browser extension cannot fill until you unlock it. Each password you fill from the browser starts the time again. On a Mac, a window you have hidden, minimized or closed still locks the vault completely after that time, or after 15 minutes with <span class="chip">Never</span>, whatever you fill.</p>
 
 <h2>Lock straight away</h2>
 <p>In <span class="chip">Settings</span>, next to the <span class="chip">Database</span> title, the padlock button <span class="chip">Lock vault</span> locks the vault at once and takes you to the unlock screen.</p>
