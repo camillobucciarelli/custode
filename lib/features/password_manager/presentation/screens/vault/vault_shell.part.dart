@@ -708,6 +708,7 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
       edit.withPassword(
         decision == ConfirmDecision.confirm ? edit.password : newer,
         opened: newer,
+        answersOverwrite: true,
       ),
     );
   }

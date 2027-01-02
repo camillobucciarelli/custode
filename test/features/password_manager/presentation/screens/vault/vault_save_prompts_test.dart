@@ -185,6 +185,46 @@ void main() {
     });
   }
 
+  // With the newer password or with the one it had when first opened: neither
+  // edit is the answer.
+  for (final opened in ['Newer-Pass-7q!m', 'opened']) {
+    testWidgets('a later edit of the same record is no answer to a question '
+        'set aside, opened with $opened', (tester) async {
+      final bloc = await pump(tester);
+      bloc.add(_edit);
+      await tester.pumpAndSettle();
+      kdbx.updateFailure = StateError('disk full');
+      await tester.tap(find.text('Replace'));
+      await tester.pumpAndSettle();
+      await tester.tapAt(const Offset(4, 4));
+      await tester.pumpAndSettle();
+
+      kdbx.updateFailure = null;
+      bloc.add(
+        UpdateVaultEntry(
+          entryId: 'entry-gmail',
+          title: 'Just the title',
+          username: 'me',
+          password: opened,
+          openedPassword: opened,
+          url: '',
+          notes: '',
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(kdbx.calls, hasLength(3));
+      expect(bloc.state.pendingOverwrite?.password, 'Typed-Pass-4w!z');
+
+      await lock(tester);
+      await unlock(tester);
+      await tester.tap(find.text('Replace'));
+      await tester.pumpAndSettle();
+      expect(kdbx.lastEntryPassword, 'Typed-Pass-4w!z');
+      expect(bloc.state.pendingOverwrite, isNull);
+      await tester.pumpWidget(const SizedBox());
+    });
+  }
+
   testWidgets('locked before asking: not asked until the unlock', (
     tester,
   ) async {
