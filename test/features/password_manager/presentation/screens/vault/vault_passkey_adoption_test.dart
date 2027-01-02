@@ -248,6 +248,7 @@ void main() {
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
       expect(approvals.locked, isFalse);
+      debugLockOverlayNowOverride = () => DateTime(2001);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       expect(approvals.locked, isTrue, reason: 'away for too long');
