@@ -546,9 +546,20 @@ class VaultSessionCoordinator {
         }
       }
 
-      // The flag is saved before the keystore is touched, so the check after
-      // a password save reads it.
-      return [registry, security, keystore];
+      // Ending up off, cleared before the flag is saved as well as after: a
+      // crash in between must not leave a password behind a flag that is off.
+      // A failure here is left to the clear in [keystore], which reports it.
+      Future<void> clearBeforeFlag() async {
+        try {
+          if (!biometric(await stored())) {
+            await secureDataSource.clearMasterPassword(id);
+          }
+        } catch (_) {}
+      }
+
+      // The flag is saved before a password is, so the check after the save
+      // reads it.
+      return [clearBeforeFlag, registry, security, keystore];
     }
 
     KdbxCredentialChange? credentialChange;
@@ -678,7 +689,9 @@ class VaultSessionCoordinator {
         if (!ended()) sessionSecretHolder.keyFileOverride = null;
         throw CredentialKeptException(passwordMayRemain: passwordMayRemain);
       }
-      if (passwordMayRemain) throw const StoredPasswordMayRemainException();
+      if (passwordMayRemain) {
+        throw const StoredPasswordMayRemainException(changeFailed: true);
+      }
       rethrow;
     }
   }

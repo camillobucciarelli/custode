@@ -684,7 +684,13 @@ void main() {
           late_.updateDatabaseSettings(
             request(password: 'new', current: 'old'),
           ),
-          mayRemain,
+          throwsA(
+            isA<StoredPasswordMayRemainException>().having(
+              (e) => e.message,
+              'message',
+              startsWith('The change failed.'),
+            ),
+          ),
         );
         expect(await opens(path, 'old'), isTrue);
       });
@@ -710,6 +716,37 @@ void main() {
           expect(secureDataSource.passwords, isEmpty);
         },
       );
+
+      // A keystore clear that never returns stands for the app being killed
+      // there: whatever is on disk then is what stays.
+      for (final MapEntry(key: name, value: turnOffBy) in {
+        'a settings change': () => late_.updateDatabaseSettings(request()),
+        'the session': turnOff,
+      }.entries) {
+        test('$name turning biometrics off never saves the flag before the '
+            'password is cleared', () async {
+          enrolled();
+          secureDataSource.passwords['db-1'] = 'old';
+          final frozen = Completer<void>();
+          final release = Completer<void>();
+          secureDataSource.onNextClear = () async {
+            frozen.complete();
+            await release.future;
+          };
+          final turningOff = turnOffBy();
+          await frozen.future;
+
+          expect(
+            !profile().biometricProtectionEnabled &&
+                secureDataSource.passwords.isNotEmpty,
+            isFalse,
+          );
+          release.complete();
+          await turningOff;
+          expect(profile().biometricProtectionEnabled, isFalse);
+          expect(secureDataSource.passwords, isEmpty);
+        });
+      }
 
       test('a stored password that cannot be cleared is reported', () async {
         enrolled();
@@ -810,16 +847,17 @@ void main() {
         for (final fails in [false, true]) {
           final writing = Completer<void>();
           final release = Completer<void>();
+          securityRepository.profiles.clear();
           secureDataSource.onNextClear = () async {
             writing.complete();
             await release.future;
-            if (fails) throw Exception('denied');
           };
           final older = late_
               .updateDatabaseSettings(request(timeout: 60))
               .then((_) {}, onError: (_) {});
           await writing.future;
           await late_.updateDatabaseSettings(request(timeout: 300));
+          securityRepository.failNextSave = fails;
           release.complete();
           await older;
 

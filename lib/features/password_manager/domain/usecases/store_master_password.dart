@@ -3,9 +3,14 @@ import '../repositories/database_security_repository.dart';
 
 /// A master password may still be stored for a database that should have none.
 class StoredPasswordMayRemainException implements Exception {
-  const StoredPasswordMayRemainException();
+  const StoredPasswordMayRemainException({this.changeFailed = false});
 
-  String get message => 'A saved master password may remain on this device.';
+  /// The settings change was rolled back as well.
+  final bool changeFailed;
+
+  String get message =>
+      '${changeFailed ? 'The change failed. ' : ''}'
+      'A saved master password may remain on this device.';
 
   @override
   String toString() => message;

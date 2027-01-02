@@ -1358,11 +1358,20 @@ class DatabaseSessionCoordinator {
               biometricProtectionEnabled: enabled,
               updatedAt: DateTime.now(),
             );
+    if (!enabled) {
+      // Before the flag too, so a crash in between leaves nothing stored
+      // behind it. A failure is left to the clear below.
+      try {
+        await databaseSessionRepository.clearMasterPassword(record.databaseId);
+      } catch (_) {}
+    }
     await databaseSecurityRepository.saveProfile(profile);
     if (!enabled) {
       // spec-011 FR-5: turning biometric protection off deletes the stored
       // credential in the same operation that persists the profile.
-      await databaseSessionRepository.clearMasterPassword(record.databaseId);
+      await clearStoredMasterPassword(
+        () => databaseSessionRepository.clearMasterPassword(record.databaseId),
+      );
       return true;
     }
     // spec 025 FR-U7: the user has just proved the password, so the credential
