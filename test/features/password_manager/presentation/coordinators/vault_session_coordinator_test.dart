@@ -14,6 +14,9 @@ import 'package:password_manager/features/password_manager/domain/entities/datab
 import 'package:password_manager/features/password_manager/domain/models/apple_autofill_v2_models.dart';
 import 'package:password_manager/features/password_manager/domain/models/database_sync_mapping.dart';
 import 'package:password_manager/features/password_manager/domain/models/storage_account_summary.dart';
+import 'package:password_manager/features/password_manager/domain/models/sync_merge_models.dart'
+    show MergeDatabaseId;
+import 'package:password_manager/features/password_manager/presentation/coordinators/sync_merge_coordinator.dart';
 import 'package:password_manager/features/password_manager/domain/models/remote_file.dart';
 import 'package:password_manager/features/password_manager/domain/models/sync_conflict.dart';
 import 'package:password_manager/features/password_manager/domain/models/vault_entry.dart';
@@ -147,6 +150,100 @@ void main() {
         );
 
         expect(sessionSecretHolder.read(), 'new-secret');
+      });
+    });
+
+    group('a cleanup or a change that never ends', () {
+      late String databasePath;
+
+      setUp(() async {
+        final tempDir = await Directory.systemTemp.createTemp('vault_hung_');
+        addTearDown(() => tempDir.delete(recursive: true));
+        databasePath = '${tempDir.path}/vault.kdbx';
+        await File(databasePath).writeAsBytes(const [1, 2, 3], flush: true);
+        registryRepository.records = [_recordForTest('db-1', databasePath)];
+        sessionSecretHolder.set('old-secret');
+      });
+
+      final ends = <String, Future<void> Function(VaultSessionCoordinator)>{
+        'lock': (c) => c.lockVault(currentDatabasePath: databasePath),
+        'close': (c) => c.changeDatabase(currentDatabasePath: databasePath),
+      };
+
+      // A password change held at its last write until [release] completes.
+      Future<Future<void>> changing(Completer<void> release) async {
+        final writing = Completer<void>();
+        securityRepository.onNextSave = () {
+          writing.complete();
+          return release.future;
+        };
+        final change = coordinator.updateDatabaseSettings(
+          DatabaseSettingsUpdateRequest(
+            currentDatabasePath: databasePath,
+            fileName: 'vault.kdbx',
+            keyFilePath: null,
+            biometricProtectionEnabled: false,
+            changePassword: true,
+            inactivityLockTimeoutSeconds: null,
+            currentPassword: 'old-secret',
+            newPassword: 'new-secret',
+          ),
+        );
+        await writing.future;
+        return change;
+      }
+
+      for (final MapEntry(key: name, value: end) in ends.entries) {
+        test(
+          '$name: the secret goes before a sync cleanup that hangs',
+          () async {
+            final hung = VaultSessionCoordinator(
+              databaseFileRepository: FakeDatabaseFileRepository(),
+              databaseRenameTransaction: coordinator.databaseRenameTransaction,
+              sessionSecretHolder: sessionSecretHolder,
+              localDataSource: localDataSource,
+              databaseRegistryRepository: registryRepository,
+              databaseSecurityRepository: securityRepository,
+              secureDataSource: secureDataSource,
+              databaseSyncRepository: syncRepository,
+              vaultKdbxService: vaultKdbxService,
+              syncMergeCoordinator: _HangingMerge(),
+            );
+
+            unawaited(end(hung));
+            await pumpEventQueue();
+
+            expect(sessionSecretHolder.hasSecret, isFalse);
+          },
+        );
+      }
+
+      test(
+        'a close waits for a re-key, with the secret already gone',
+        () async {
+          final release = Completer<void>();
+          final change = await changing(release);
+
+          var closed = false;
+          final closing = ends['close']!(coordinator)
+              .then((_) => closed = true);
+          await pumpEventQueue();
+
+          expect(sessionSecretHolder.hasSecret, isFalse);
+          expect(closed, isFalse);
+          release.complete();
+          await change;
+          await closing;
+        },
+      );
+
+      test('a change given up on does not delay the next lock', () async {
+        unawaited(await changing(Completer<void>()));
+        await ends['lock']!(coordinator);
+
+        // Well under the 500 ms this coordinator waits.
+        await ends['lock']!(coordinator)
+            .timeout(const Duration(milliseconds: 250));
       });
     });
 
@@ -1241,6 +1338,15 @@ class _FakeAppleAutofillV2Coordinator
   }) async {
     return const [];
   }
+}
+
+class _HangingMerge implements SyncMergeCoordinator {
+  @override
+  Future<void> invalidate(MergeDatabaseId databaseId) =>
+      Completer<void>().future;
+
+  @override
+  dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);
 }
 
 class _FakeSyncRepository implements DatabaseSyncRepository {

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -156,8 +157,9 @@ class VaultSessionCoordinator {
   /// Every step runs even if another fails; [DatabaseCloseException] then says
   /// which one did.
   Future<void> changeDatabase({required String currentDatabasePath}) async {
-    await _invalidateSyncMerge(currentDatabasePath);
+    // First: nothing that can hang may keep it.
     sessionSecretHolder.clear();
+    await _invalidateSyncMerge(currentDatabasePath);
     await onDatabaseClosed?.call();
     var autofillCleared = true;
     var deselected = true;
@@ -173,6 +175,7 @@ class VaultSessionCoordinator {
       logWarning('Unable to deselect the closed database.', e, st);
       deselected = false;
     }
+    await _waitForSettingsChanges();
     if (!autofillCleared || !deselected) {
       throw DatabaseCloseException(
         autofillCleared: autofillCleared,
@@ -186,17 +189,29 @@ class VaultSessionCoordinator {
   /// the same database keeps working. Throws [AutofillClearException], last,
   /// when the published credentials may not have been removed.
   Future<void> lockVault({required String currentDatabasePath}) async {
-    await _invalidateSyncMerge(currentDatabasePath);
     sessionSecretHolder.clear();
+    await _invalidateSyncMerge(currentDatabasePath);
     try {
       await appleAutofillV2Coordinator.clearCredentials();
     } finally {
-      await _settling?.timeout(settingsWait, onTimeout: () {});
+      await _waitForSettingsChanges();
     }
   }
 
-  /// Completes when no settings change is running any more.
-  Future<void>? _settling;
+  /// One per settings change still running, and not yet given up on.
+  final _settling = <Future<void>>{};
+
+  Future<void> _waitForSettingsChanges() async {
+    if (_settling.isEmpty) return;
+    final running = [..._settling];
+    await Future.wait(running)
+        .then<void>((_) {})
+        .timeout(
+          settingsWait,
+          // Given up on once: it must not delay every later lock too.
+          onTimeout: () => _settling.removeAll(running),
+        );
+  }
 
   /// spec-011 FR-2: on `AppLifecycleState.detached` only the in-memory
   /// session secret is dropped. The keystore holds at most the per-database
@@ -249,9 +264,9 @@ class VaultSessionCoordinator {
     DatabaseSettingsUpdateRequest request,
   ) {
     final change = _updateDatabaseSettings(request);
-    final ignored = change.then<void>((_) {}, onError: (_) {});
-    final before = _settling;
-    _settling = before == null ? ignored : before.then((_) => ignored);
+    final settled = change.then<void>((_) {}, onError: (_) {});
+    _settling.add(settled);
+    unawaited(settled.whenComplete(() => _settling.remove(settled)));
     return change;
   }
 
