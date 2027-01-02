@@ -285,25 +285,21 @@ class VaultSessionCoordinator {
     return change;
   }
 
-  /// Per database, the last change to queue for its metadata and the one
-  /// writing it now.
+  /// Per database, the last change to queue for its metadata.
   final _metadataQueue = <String, Future<void>>{};
-  final _metadataHolder = <String, Object>{};
 
   /// One change at a time reads and writes a database's metadata. The wait is
-  /// bounded, so a keystore prompt that never answers holds nobody for good:
-  /// [action] learns from `overtaken` that another one went ahead of it.
+  /// bounded, so a keystore prompt that never answers holds nobody for good.
   Future<void> _withMetadata(
     String databaseId,
-    Future<void> Function(bool Function() overtaken) action,
+    Future<void> Function() action,
   ) async {
     final previous = _metadataQueue[databaseId];
     final done = Completer<void>();
     _metadataQueue[databaseId] = done.future;
     try {
       await previous?.timeout(settingsWait, onTimeout: () {});
-      _metadataHolder[databaseId] = done;
-      await action(() => _metadataHolder[databaseId] != done);
+      await action();
     } finally {
       done.complete();
     }
@@ -418,11 +414,15 @@ class VaultSessionCoordinator {
       required String path,
       required bool newKey,
       required bool done,
-      required bool Function() overtaken,
     }) {
       bool latest() => _rekeys[id] == (rekey ?? rekeysBefore);
       Future<DatabaseSecurityProfile> stored() async =>
           await databaseSecurityRepository.getProfile(id) ?? before;
+      // Null once the database has been removed from the list.
+      Future<DatabaseRecord?> listed() async =>
+          (await databaseRegistryRepository.list())
+              .where((item) => item.databaseId == id)
+              .firstOrNull;
       bool biometric(DatabaseSecurityProfile current) => _pick(
         current.biometricProtectionEnabled,
         before: before.biometricProtectionEnabled,
@@ -452,11 +452,12 @@ class VaultSessionCoordinator {
         }
         if (password != null) {
           await secureDataSource.saveMasterPassword(id, password);
-          // Saved late: biometrics may have been turned off meanwhile.
-          if (overtaken() &&
-              (await databaseSecurityRepository.getProfile(id))
+          // The save may have waited on a prompt: biometrics turned off or
+          // the database removed meanwhile leave nothing stored.
+          if ((await databaseSecurityRepository.getProfile(id))
                       ?.biometricProtectionEnabled !=
-                  true) {
+                  true ||
+              await listed() == null) {
             await secureDataSource.clearMasterPassword(id);
           }
         } else if (!done && !ended()) {
@@ -465,11 +466,8 @@ class VaultSessionCoordinator {
       }
 
       Future<void> registry() async {
-        final current =
-            (await databaseRegistryRepository.list())
-                .where((item) => item.databaseId == id)
-                .firstOrNull ??
-            record;
+        final current = await listed();
+        if (current == null) return;
         final now = done ? DateTime.now() : null;
         await databaseRegistryRepository.upsert(
           record.copyWith(
@@ -496,7 +494,13 @@ class VaultSessionCoordinator {
       }
 
       Future<void> security() async {
-        final current = await stored();
+        final saved = await databaseSecurityRepository.getProfile(id);
+        // Removed meanwhile: not to be brought back from the captured copy.
+        if (await listed() == null ||
+            (saved == null && existingProfile != null)) {
+          return;
+        }
+        final current = saved ?? before;
         final keyFile = !latest()
             ? current.keyFilePath
             : _pick(
@@ -534,14 +538,9 @@ class VaultSessionCoordinator {
         }
       }
 
-      // Turning it off, the flag is saved before the password is cleared: a
-      // save that lands late then finds it off.
-      final enabling = done
-          ? request.biometricProtectionEnabled
-          : before.biometricProtectionEnabled;
-      return enabling
-          ? [keystore, registry, security]
-          : [registry, security, keystore];
+      // The flag is saved before the keystore is touched, so the check after
+      // a password save reads it.
+      return [registry, security, keystore];
     }
 
     KdbxCredentialChange? credentialChange;
@@ -566,12 +565,11 @@ class VaultSessionCoordinator {
       if (request.changePassword && !ended()) {
         sessionSecretHolder.set(newPassword!);
       }
-      await _withMetadata(id, (overtaken) async {
+      await _withMetadata(id, () async {
         for (final write in writes(
           path: effectivePath,
           newKey: true,
           done: true,
-          overtaken: overtaken,
         )) {
           await write();
         }
@@ -651,13 +649,8 @@ class VaultSessionCoordinator {
         }
       }
       final at = await File(currentPath).exists() ? currentPath : effectivePath;
-      await _withMetadata(id, (overtaken) async {
-        for (final write in writes(
-          path: at,
-          newKey: newKey,
-          done: newKey,
-          overtaken: overtaken,
-        )) {
+      await _withMetadata(id, () async {
+        for (final write in writes(path: at, newKey: newKey, done: newKey)) {
           try {
             await write();
           } catch (_) {}

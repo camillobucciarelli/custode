@@ -1400,6 +1400,15 @@ class DatabaseSessionCoordinator {
   ) async {
     try {
       await databaseSessionRepository.saveMasterPassword(databaseId, secret);
+      // Every caller has saved the flag by now. The save may have waited on a
+      // prompt: biometrics turned off or the database removed meanwhile leave
+      // nothing stored.
+      final profile = await databaseSecurityRepository.getProfile(databaseId);
+      final records = await databaseRegistryRepository.list();
+      if (profile?.biometricProtectionEnabled != true ||
+          !records.any((record) => record.databaseId == databaseId)) {
+        await databaseSessionRepository.clearMasterPassword(databaseId);
+      }
       return true;
     } catch (e, st) {
       logWarning(

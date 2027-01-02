@@ -5,6 +5,13 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kdbx/kdbx.dart';
+import 'package:password_manager/features/password_manager/presentation/coordinators/database_session_coordinator.dart';
+import 'package:password_manager/features/password_manager/domain/usecases/resolve_database_duplicate_usecase.dart';
+import 'package:password_manager/features/password_manager/domain/usecases/link_database_to_remote_usecase.dart';
+import 'package:password_manager/features/password_manager/domain/usecases/get_active_database_usecase.dart';
+import 'package:password_manager/features/password_manager/domain/usecases/create_database_usecase.dart';
+import 'package:password_manager/features/password_manager/domain/models/recent_database_removal_mode.dart';
+import 'package:password_manager/features/password_manager/data/repositories/database_session_repository_impl.dart';
 import 'package:password_manager/features/password_manager/data/datasources/secure_data_source.dart';
 import 'package:password_manager/features/password_manager/data/services/database_path_mutex.dart';
 import 'package:password_manager/features/password_manager/data/services/database_rename_transaction.dart';
@@ -405,8 +412,8 @@ void main() {
         },
       );
 
-      // [change] hangs in the keystore, [meanwhile] runs, then its profile
-      // write fails.
+      // [change] hangs in the keystore, [meanwhile] runs, then the keystore
+      // refuses it.
       Future<void> failAfter(
         DatabaseSettingsUpdateRequest change,
         Future<void> Function() meanwhile, {
@@ -418,11 +425,11 @@ void main() {
         secureDataSource.onNextSave = () async {
           hung.complete();
           await release.future;
+          throw Exception('denied');
         };
         final result = expectLater(late_.updateDatabaseSettings(change), error);
         await hung.future;
         await meanwhile();
-        securityRepository.failNextSave = true;
         release.complete();
         await result;
       }
@@ -480,6 +487,109 @@ void main() {
           expect(secureDataSource.passwords, isEmpty);
         });
       }
+
+      DatabaseSessionCoordinator session() {
+        final files = FakeDatabaseFileRepository()..existingPaths.add(path);
+        return DatabaseSessionCoordinator(
+          sessionSecretHolder: sessionSecretHolder,
+          databaseFileRepository: files,
+          databaseSessionRepository: DatabaseSessionRepositoryImpl(
+            localDataSource: localDataSource,
+            secureDataSource: secureDataSource,
+          ),
+          databaseRegistryRepository: registryRepository,
+          databaseSecurityRepository: securityRepository,
+          databaseSyncRepository: syncRepository,
+          linkDatabaseToRemote: LinkDatabaseToRemoteUseCase(syncRepository),
+          getActiveDatabaseUseCase: GetActiveDatabaseUseCase(
+            registryRepository,
+          ),
+          resolveDatabaseDuplicateUseCase: ResolveDatabaseDuplicateUseCase(
+            registryRepository,
+            syncRepository,
+          ),
+          unlockDatabaseUseCase: FakeUnlockDatabaseUseCase(),
+          createDatabaseUseCase: CreateDatabaseUseCase(
+            databaseFileRepository: files,
+          ),
+        );
+      }
+
+      Future<void> turnOff() => session().updateBiometricProtection(
+        databasePath: path,
+        enabled: false,
+      );
+      Future<void> remove() => session().removeRecentDatabase(
+        path: path,
+        mode: RecentDatabaseRemovalMode.removeOnly,
+      );
+
+      for (final MapEntry(key: name, value: meanwhile) in {
+        'biometrics turned off': turnOff,
+        'the database removed': remove,
+      }.entries) {
+        Future<void> duringSave(Future<void> Function() save) async {
+          enrolled();
+          final hung = Completer<void>();
+          final release = Completer<void>();
+          secureDataSource.onNextSave = () async {
+            hung.complete();
+            await release.future;
+          };
+          final saving = save();
+          await hung.future;
+          await meanwhile();
+          release.complete();
+          await saving;
+
+          expect(secureDataSource.passwords, isEmpty);
+        }
+
+        test('$name while a settings change stores the password leaves '
+            'nothing stored', () async {
+          await duringSave(
+            () => late_.updateDatabaseSettings(
+              request(password: 'new', current: 'old', biometric: true),
+            ),
+          );
+        });
+
+        test('$name while the session stores the password leaves nothing '
+            'stored', () async {
+          await duringSave(
+            () => session().updateBiometricProtection(
+              databasePath: path,
+              enabled: true,
+            ),
+          );
+        });
+      }
+
+      test('a change that fails after its database was removed does not '
+          'bring it back', () async {
+        enrolled();
+        final hung = Completer<void>();
+        final release = Completer<void>();
+        secureDataSource.onNextSave = () async {
+          hung.complete();
+          await release.future;
+          throw Exception('denied');
+        };
+        final failing = expectLater(
+          late_.updateDatabaseSettings(
+            request(password: 'new', current: 'old', biometric: true),
+          ),
+          throwsException,
+        );
+        await hung.future;
+        await remove();
+        release.complete();
+        await failing;
+
+        expect(registryRepository.records, isEmpty);
+        expect(securityRepository.profiles, isEmpty);
+        expect(secureDataSource.passwords, isEmpty);
+      });
 
       test('a stored password that cannot be cleared is reported', () async {
         enrolled();
