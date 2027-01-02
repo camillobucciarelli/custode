@@ -234,6 +234,7 @@ test("a login in a frame waits while that frame still shows its form", async (t)
     const { frameIds: wanted, allFrames } = injection.target;
     if (allFrames) {
       assert.equal(injection.injectImmediately, true, "a list must not wait for a load");
+      list = injection.func;
       return Object.entries({ 0: ORIGIN, ...frames }).map(([id, result]) => ({
         frameId: Number(id),
         result,
@@ -244,6 +245,7 @@ test("a login in a frame waits while that frame still shows its form", async (t)
     return [{ frameId: wanted[0], result: await run(injection) }];
   };
   const askedFrames = () => asked.splice(0).flatMap(({ target }) => target.frameIds);
+  let list;
   const waiting = async (from = router) => (await from.dispatch(ask(), top())).offer.waiting;
 
   await router.dispatch(submit(), top({ frameId: 3, topUrl: `${ORIGIN}/` }));
@@ -322,6 +324,18 @@ test("a login in a frame waits while that frame still shows its form", async (t)
     throw new Error("Cannot access contents of the page.");
   };
   assert.equal(await waiting(), true);
+
+  // What a frame counts as: its page, or the one a new frame still waits for.
+  const at = (globals) =>
+    vm.runInNewContext(`window = globalThis; (${list})()`, { URL, ...globals });
+  const blank = { location: { origin: "null" }, frameElement: { src: `${ORIGIN}/login` } };
+  assert.equal(at({ ...blank, navigation: { currentEntry: null } }), ORIGIN);
+  assert.equal(at({ ...blank, navigation: { currentEntry: {} } }), "null");
+  assert.equal(at({ location: { origin: ORIGIN }, navigation: { currentEntry: {} } }), ORIGIN);
+  assert.equal(
+    at({ location: { origin: "null" }, frameElement: { src: "" }, navigation: { currentEntry: null } }),
+    "null"
+  );
 
   // A login of the page itself asks no frame.
   run = answers;

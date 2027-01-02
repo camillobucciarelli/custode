@@ -1057,7 +1057,12 @@ class OverlayRouter {
       const listed = await this._scripting.executeScript({
         target: { tabId, allFrames: true },
         injectImmediately: true,
-        func: () => location.origin,
+        // A new frame whose page has not arrived is blank, with no history
+        // entry: what counts is where it is going.
+        func: () => {
+          const next = globalThis.navigation?.currentEntry === null && window.frameElement?.src;
+          return next ? new URL(next).origin : location.origin;
+        },
       });
       const frames = listed.filter(({ frameId }) => frameId !== 0);
       const sites = await this._sameSiteOrigins(
