@@ -655,7 +655,8 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
   }
 
   /// The record's password changed while its editor was open, and the vault's
-  /// history would not keep it. Every other field is saved on either answer.
+  /// history would not keep it. Every other field is saved on either answer,
+  /// unless the record got a later value for it in the meantime.
   ///
   /// Only an answer given in the open vault counts. Closed by the lock it stays
   /// in the state, and [_dismissLock] asks again; closed in any other way it is

@@ -771,6 +771,12 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
   ) async {
     final question = state.pendingOverwrite;
     final isAnswer = event.answersOverwrite;
+    final now = state.allEntries
+        .where((entry) => entry.id == event.entryId)
+        .firstOrNull;
+    final (:edit, :dropped) = isAnswer && now != null
+        ? event.rebasedOn(now)
+        : (edit: event, dropped: const <String>[]);
     _safeEmit(
       emit,
       state.copyWith(
@@ -785,18 +791,18 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
         databasePath: state.databasePath,
         password: _password,
         keyFilePath: _keyFilePath,
-        entryId: event.entryId,
-        title: event.title,
-        username: event.username,
-        entryPassword: event.password,
-        openedPassword: event.openedPassword,
-        url: event.url,
-        notes: event.notes,
-        customFields: event.customFields,
+        entryId: edit.entryId,
+        title: edit.title,
+        username: edit.username,
+        entryPassword: edit.password,
+        openedPassword: edit.openedPassword,
+        url: edit.url,
+        notes: edit.notes,
+        customFields: edit.customFields,
         // The editor stages attachment changes; they land in the same write
         // as the fields, so a save is all or nothing.
-        addedAttachmentPaths: event.attachmentPaths,
-        removedAttachmentKeys: event.removedAttachmentKeys,
+        addedAttachmentPaths: edit.attachmentPaths,
+        removedAttachmentKeys: edit.removedAttachmentKeys,
       );
       written = true;
       await _reload(
@@ -806,13 +812,19 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
       );
       await _loadRecycleBinEntries(emit, isInitialLoad: true);
       _scheduleAutoSync();
-      if (replacedNewer) {
+      if (replacedNewer || dropped.isNotEmpty) {
         _safeEmit(
           emit,
           state.copyWith(
-            infoMessage:
+            infoMessage: [
+              if (replacedNewer)
                 'The password had changed while you were editing. Yours is '
-                'saved, the other one is in the history.',
+                    'saved, the other one is in the history.',
+              if (dropped.isNotEmpty)
+                'This entry was changed again before you answered. The later '
+                    'changes were kept, and these from your first edit were '
+                    'not saved: ${dropped.join(', ')}.',
+            ].join(' '),
           ),
         );
       }
@@ -821,9 +833,15 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
         emit,
         state.copyWith(
           isSaving: false,
+          infoMessage: question == null || isAnswer
+              ? null
+              : 'An earlier edit was still waiting for your answer about its '
+                    'password. This one takes its place, and the earlier one '
+                    'was not saved.',
           pendingOverwrite: event.withPassword(
             event.password,
             opened: e.newerPassword,
+            base: event.base ?? now,
           ),
         ),
       );
