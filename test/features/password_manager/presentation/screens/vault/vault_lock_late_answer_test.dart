@@ -82,7 +82,7 @@ void main() {
       (path, _) => DatabaseUnlockBloc(
         databasePath: path,
         biometricDataSource: di.sl<BiometricDataSource>(),
-        databaseSessionCoordinator: _NoCalls(),
+        databaseSessionCoordinator: _PasswordForm(),
       ),
     );
     await tester.pumpAndSettle();
@@ -338,6 +338,92 @@ void main() {
     expect(find.byType(PrivacyOverlay), findsNothing);
   }, variant: macOS);
 
+  // The shell gives up on the whole cleanup a little after the coordinator
+  // gives up on a change.
+  const leaveLimit = Duration(seconds: 40);
+  const warning = 'may not have been removed';
+
+  testWidgets('a lock cleanup that never returns still reaches the unlock '
+      'screen', (tester) async {
+    await pumpShell(tester);
+    session.lockGate = Completer<void>();
+    fullLock(tester);
+    await tester.pump(leaveLimit - const Duration(seconds: 1));
+    expect(find.byType(DatabaseUnlockScreen), findsNothing);
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+
+    expect(unlockPath(tester), '/tmp/vault_shell_test.kdbx');
+    expect(find.textContaining(warning), findsWidgets);
+    expect(find.byType(PrivacyOverlay), findsNothing);
+  }, variant: macOS);
+
+  testWidgets('a lock says what it is doing', (tester) async {
+    final semantics = tester.ensureSemantics();
+    await pumpShell(tester);
+    session.lockGate = Completer<void>();
+    fullLock(tester);
+    await tester.pump();
+    await tester.pump();
+
+    expect(find.text('Locking the vault…'), findsOneWidget);
+    expect(find.bySemanticsLabel('Locking the vault…'), findsOneWidget);
+    expect(find.bySemanticsLabel(RegExp('backgrounded')), findsNothing);
+    session.lockGate!.complete();
+    await tester.pumpAndSettle();
+    semantics.dispose();
+  }, variant: macOS);
+
+  testWidgets('a close covers the vault, says so, and gives up on a cleanup '
+      'that never returns', (tester) async {
+    await pumpShell(tester);
+    session.closeGate = Completer<void>();
+    await tester.tap(find.text('Settings').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Close database'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Close database'));
+    // The vault beneath spins: it never settles.
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+
+    expect(find.text('Closing the database…'), findsOneWidget);
+    expect(find.text('Rename database').hitTestable(), findsNothing);
+    await tester.pump(leaveLimit - const Duration(seconds: 1));
+    // The selection screen spins too, without its database list.
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump(const Duration(seconds: 1));
+
+    expect(find.byType(VaultScreen), findsNothing);
+    expect(find.byType(PrivacyOverlay), findsNothing);
+    expect(find.textContaining(warning), findsWidgets);
+  }, variant: macOS);
+
+  testWidgets('a rename that lands after the lock gave up moves the unlock '
+      'screen to the new file', (tester) async {
+    await pumpShell(tester);
+    await rename(tester);
+    fullLock(tester);
+    await tester.pump();
+    await tester.pump(VaultSessionCoordinator.settingsChangeWait);
+    await tester.pumpAndSettle();
+    expect(unlockPath(tester), '/tmp/vault_shell_test.kdbx');
+
+    final field = find.byType(TextField).first;
+    await tester.enterText(field, 'half typed');
+    DatabaseUnlockBloc bloc() =>
+        tester.element(field).read<DatabaseUnlockBloc>();
+    final before = bloc();
+
+    await renamed(tester);
+
+    expect(unlockPath(tester), '/tmp/renamed.kdbx');
+    // The same screen, not a new one: nothing asks or is typed again.
+    expect(bloc(), same(before));
+    expect(before.state.databasePath, '/tmp/renamed.kdbx');
+    expect(tester.widget<TextField>(field).controller!.text, 'half typed');
+  }, variant: macOS);
+
   testWidgets('a lock that could not clear autofill still waits for the '
       'rename', (tester) async {
     await pumpShell(tester);
@@ -495,6 +581,11 @@ class _Session implements VaultSessionCoordinator {
 
   final locked = <String>[];
   bool failLock = false;
+  Completer<void>? closeGate;
+
+  @override
+  Future<void> changeDatabase({required String currentDatabasePath}) async =>
+      closeGate?.future;
   Completer<void>? lockGate;
   late Completer<DatabaseSettingsUpdateResult> renaming;
 
@@ -528,6 +619,19 @@ class _Session implements VaultSessionCoordinator {
 
   @override
   dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);
+}
+
+/// Enough for the unlock screen to show its password form.
+class _PasswordForm extends _NoCalls {
+  @override
+  Future<UnlockBootstrapResult> initializeUnlock({
+    required String databasePath,
+    required bool biometricAvailable,
+  }) async => const UnlockBootstrapResult(
+    keyFilePath: null,
+    biometricRequired: false,
+    biometricAvailable: false,
+  );
 }
 
 class _NoCalls implements DatabaseSessionCoordinator {

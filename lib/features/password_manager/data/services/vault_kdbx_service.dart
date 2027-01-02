@@ -30,10 +30,14 @@ class KdbxCredentialChange {
   const KdbxCredentialChange({
     required this.databasePath,
     required this.backupPath,
+    required this.writtenHash,
   });
 
   final String databasePath;
   final String backupPath;
+
+  /// SHA-256 of the file the re-key wrote.
+  final String writtenHash;
 }
 
 /// A decrypted vault and the exact file bytes it was decrypted from (or last
@@ -1334,6 +1338,7 @@ class VaultKdbxService implements PasskeyAdoptionVaultPort {
         return KdbxCredentialChange(
           databasePath: databasePath,
           backupPath: backupFile.path,
+          writtenHash: sha256.convert(bytes).toString(),
         );
       } catch (_) {
         if (await tempFile.exists()) {
@@ -1353,7 +1358,9 @@ class VaultKdbxService implements PasskeyAdoptionVaultPort {
     });
   }
 
-  Future<void> rollbackCredentialChange(KdbxCredentialChange change) {
+  /// Restores the pre-change file. False, with nothing touched, when a file is
+  /// there that is not the one the re-key wrote: something was saved over it.
+  Future<bool> rollbackCredentialChange(KdbxCredentialChange change) {
     return _mutex.withDatabaseLock([change.databasePath], () async {
       final backupFile = File(change.backupPath);
       if (!await backupFile.exists()) {
@@ -1361,6 +1368,11 @@ class VaultKdbxService implements PasskeyAdoptionVaultPort {
       }
 
       final databaseFile = File(change.databasePath);
+      if (await databaseFile.exists() &&
+          sha256.convert(await databaseFile.readAsBytes()).toString() !=
+              change.writtenHash) {
+        return false;
+      }
       final failedFile = File(
         '${change.databasePath}.credentials-rollback-${DateTime.now().microsecondsSinceEpoch}',
       );
@@ -1395,6 +1407,7 @@ class VaultKdbxService implements PasskeyAdoptionVaultPort {
           stackTrace,
         );
       }
+      return true;
     });
   }
 

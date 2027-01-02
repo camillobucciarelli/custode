@@ -435,12 +435,14 @@ class DesktopBrowserAutofillRevealBridgeService {
     _generateWindowStartMs = 0;
     _generateWindowCount = 0;
 
+    // Queued before the wait, so it cannot remove a newer bridge's descriptor.
+    final removed = store.clearBridgeDescriptor()..ignore();
     if (server != null) {
       try {
         await server.close(force: true);
       } catch (_) {}
     }
-    await store.clearBridgeDescriptor();
+    await removed;
   }
 
   Map<String, _DesktopBrowserRevealCredential> _credentialsFromEntries(

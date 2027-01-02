@@ -28,30 +28,53 @@ DateTime Function() debugLockOverlayNowOverride = DateTime.now;
 /// assertion could never hold. See
 /// `test/goldens/lock_privacy_overlay_test.dart`.
 class PrivacyOverlay extends StatelessWidget {
-  const PrivacyOverlay({super.key});
+  const PrivacyOverlay({super.key, this.message});
+
+  /// Set while a lock or a close is under way, which is no snapshot to keep
+  /// quiet: what is going on, shown and announced.
+  final String? message;
 
   @override
   Widget build(BuildContext context) {
-    return Semantics(
-      label: 'Custode is backgrounded',
-      child: ColoredBox(
-        color: AppColors.neutral900,
-        child: Center(
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(24),
-            child: Image.asset(
-              'assets/logo/app_icon_family/custode-source-1024.png',
-              width: 76,
-              height: 76,
-              fit: BoxFit.cover,
-              cacheWidth: (76 * MediaQuery.devicePixelRatioOf(context)).round(),
-              cacheHeight: (76 * MediaQuery.devicePixelRatioOf(context))
-                  .round(),
-            ),
-          ),
-        ),
+    final message = this.message;
+    final logo = ClipRRect(
+      borderRadius: BorderRadius.circular(24),
+      child: Image.asset(
+        'assets/logo/app_icon_family/custode-source-1024.png',
+        width: 76,
+        height: 76,
+        fit: BoxFit.cover,
+        cacheWidth: (76 * MediaQuery.devicePixelRatioOf(context)).round(),
+        cacheHeight: (76 * MediaQuery.devicePixelRatioOf(context)).round(),
       ),
     );
+    final cover = ColoredBox(
+      color: AppColors.neutral900,
+      child: Center(
+        child: message == null
+            ? logo
+            : Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  logo,
+                  const SizedBox(height: 18),
+                  ExcludeSemantics(
+                    child: Text(
+                      message,
+                      textAlign: TextAlign.center,
+                      style: AppTextStyles.rowTitle.copyWith(
+                        color: AppColors.neutral100,
+                        decoration: TextDecoration.none,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+      ),
+    );
+    return message == null
+        ? Semantics(label: 'Custode is backgrounded', child: cover)
+        : Semantics(label: message, liveRegion: true, child: cover);
   }
 }
 

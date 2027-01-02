@@ -104,4 +104,23 @@ void main() {
       matchesGoldenFile('privacy_overlay_390x844.png'),
     );
   });
+
+  testWidgets('leaving_overlay_390x844.png', (tester) async {
+    await setSize(tester, const Size(390, 844));
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme,
+        debugShowCheckedModeBanner: false,
+        home: const PrivacyOverlay(message: 'Locking the vault…'),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+
+    await expectLater(
+      find.byType(MaterialApp),
+      matchesGoldenFile('leaving_overlay_390x844.png'),
+    );
+  });
 }

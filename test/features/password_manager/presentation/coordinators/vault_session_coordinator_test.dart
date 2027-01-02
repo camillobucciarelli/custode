@@ -5,6 +5,14 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kdbx/kdbx.dart';
+import 'package:password_manager/features/password_manager/domain/usecases/store_master_password.dart';
+import 'package:password_manager/features/password_manager/presentation/coordinators/database_session_coordinator.dart';
+import 'package:password_manager/features/password_manager/domain/usecases/resolve_database_duplicate_usecase.dart';
+import 'package:password_manager/features/password_manager/domain/usecases/link_database_to_remote_usecase.dart';
+import 'package:password_manager/features/password_manager/domain/usecases/get_active_database_usecase.dart';
+import 'package:password_manager/features/password_manager/domain/usecases/create_database_usecase.dart';
+import 'package:password_manager/features/password_manager/domain/models/recent_database_removal_mode.dart';
+import 'package:password_manager/features/password_manager/data/repositories/database_session_repository_impl.dart';
 import 'package:password_manager/features/password_manager/data/datasources/secure_data_source.dart';
 import 'package:password_manager/features/password_manager/data/services/database_path_mutex.dart';
 import 'package:password_manager/features/password_manager/data/services/database_rename_transaction.dart';
@@ -14,6 +22,9 @@ import 'package:password_manager/features/password_manager/domain/entities/datab
 import 'package:password_manager/features/password_manager/domain/models/apple_autofill_v2_models.dart';
 import 'package:password_manager/features/password_manager/domain/models/database_sync_mapping.dart';
 import 'package:password_manager/features/password_manager/domain/models/storage_account_summary.dart';
+import 'package:password_manager/features/password_manager/domain/models/sync_merge_models.dart'
+    show MergeDatabaseId;
+import 'package:password_manager/features/password_manager/presentation/coordinators/sync_merge_coordinator.dart';
 import 'package:password_manager/features/password_manager/domain/models/remote_file.dart';
 import 'package:password_manager/features/password_manager/domain/models/sync_conflict.dart';
 import 'package:password_manager/features/password_manager/domain/models/vault_entry.dart';
@@ -148,6 +159,789 @@ void main() {
 
         expect(sessionSecretHolder.read(), 'new-secret');
       });
+    });
+
+    group('a cleanup or a change that never ends', () {
+      late String databasePath;
+
+      setUp(() async {
+        final tempDir = await Directory.systemTemp.createTemp('vault_hung_');
+        addTearDown(() => tempDir.delete(recursive: true));
+        databasePath = '${tempDir.path}/vault.kdbx';
+        await File(databasePath).writeAsBytes(const [1, 2, 3], flush: true);
+        registryRepository.records = [_recordForTest('db-1', databasePath)];
+        sessionSecretHolder.set('old-secret');
+      });
+
+      final ends = <String, Future<void> Function(VaultSessionCoordinator)>{
+        'lock': (c) => c.lockVault(currentDatabasePath: databasePath),
+        'close': (c) => c.changeDatabase(currentDatabasePath: databasePath),
+      };
+
+      // A password change held at its last write until [release] completes.
+      Future<Future<void>> changing(Completer<void> release) async {
+        final writing = Completer<void>();
+        securityRepository.onNextSave = () {
+          writing.complete();
+          return release.future;
+        };
+        final change = coordinator.updateDatabaseSettings(
+          DatabaseSettingsUpdateRequest(
+            currentDatabasePath: databasePath,
+            fileName: 'vault.kdbx',
+            keyFilePath: null,
+            biometricProtectionEnabled: false,
+            changePassword: true,
+            inactivityLockTimeoutSeconds: null,
+            currentPassword: 'old-secret',
+            newPassword: 'new-secret',
+          ),
+        );
+        await writing.future;
+        return change;
+      }
+
+      for (final MapEntry(key: name, value: end) in ends.entries) {
+        test(
+          '$name: the secret goes before a sync cleanup that hangs',
+          () async {
+            final hung = VaultSessionCoordinator(
+              databaseFileRepository: FakeDatabaseFileRepository(),
+              databaseRenameTransaction: coordinator.databaseRenameTransaction,
+              sessionSecretHolder: sessionSecretHolder,
+              localDataSource: localDataSource,
+              databaseRegistryRepository: registryRepository,
+              databaseSecurityRepository: securityRepository,
+              secureDataSource: secureDataSource,
+              databaseSyncRepository: syncRepository,
+              vaultKdbxService: vaultKdbxService,
+              syncMergeCoordinator: _HangingMerge(),
+            );
+
+            unawaited(end(hung));
+            await pumpEventQueue();
+
+            expect(sessionSecretHolder.hasSecret, isFalse);
+          },
+        );
+      }
+
+      test(
+        'a close waits for a re-key, with the secret already gone',
+        () async {
+          final release = Completer<void>();
+          final change = await changing(release);
+
+          var closed = false;
+          final closing = ends['close']!(coordinator)
+              .then((_) => closed = true);
+          await pumpEventQueue();
+
+          expect(sessionSecretHolder.hasSecret, isFalse);
+          expect(closed, isFalse);
+          release.complete();
+          await change;
+          await closing;
+        },
+      );
+
+      // The screen gives up on a stalled cleanup and a new session opens; the
+      // old one then resumes.
+      for (final MapEntry(key: name, value: close) in {
+        'lock': false,
+        'close': true,
+      }.entries) {
+        for (final other in ['/tmp/vault.kdbx', '/tmp/other.kdbx']) {
+          test('$name: a stalled cleanup that resumes leaves the session '
+              'opened on $other alone', () async {
+            final merge = _GatedMerge();
+            final captures = <String>['old'];
+            final stalled = VaultSessionCoordinator(
+              databaseFileRepository: FakeDatabaseFileRepository(),
+              databaseRenameTransaction: coordinator.databaseRenameTransaction,
+              sessionSecretHolder: sessionSecretHolder,
+              localDataSource: localDataSource,
+              databaseRegistryRepository: registryRepository,
+              databaseSecurityRepository: securityRepository,
+              secureDataSource: secureDataSource,
+              databaseSyncRepository: syncRepository,
+              vaultKdbxService: vaultKdbxService,
+              appleAutofillV2Coordinator: appleAutofillV2Coordinator,
+              syncMergeCoordinator: merge,
+              onDatabaseClosed: () async => captures.clear(),
+            );
+            await appleAutofillV2Coordinator.publishVault(
+              databasePath: databasePath,
+              entries: const [],
+            );
+
+            final ending = close
+                ? stalled.changeDatabase(currentDatabasePath: databasePath)
+                : stalled.lockVault(currentDatabasePath: databasePath);
+            await pumpEventQueue();
+
+            // Nothing new is open: the whole cleanup has already run.
+            expect(sessionSecretHolder.hasSecret, isFalse);
+            expect(appleAutofillV2Coordinator.published, isNull);
+            if (close) expect(captures, isEmpty);
+
+            sessionSecretHolder.set('new-secret');
+            await registryRepository.setActive('db-new');
+            await appleAutofillV2Coordinator.publishVault(
+              databasePath: other,
+              entries: const [],
+            );
+            captures.add('new');
+            merge.release.complete();
+            await ending;
+
+            expect(appleAutofillV2Coordinator.published, other);
+            expect(captures, contains('new'));
+            expect(registryRepository.activeId, 'db-new');
+            expect(sessionSecretHolder.read(), 'new-secret');
+          });
+        }
+      }
+
+      test('a change given up on does not delay the next lock', () async {
+        unawaited(await changing(Completer<void>()));
+        await ends['lock']!(coordinator);
+
+        // Well under the 500 ms this coordinator waits.
+        await ends['lock']!(coordinator)
+            .timeout(const Duration(milliseconds: 250));
+      });
+    });
+
+    group('a change that fails after the lock gave up', () {
+      late String path;
+      late VaultKdbxService real;
+      late VaultSessionCoordinator late_;
+      late DatabasePathMutex mutex;
+
+      setUp(() async {
+        final dir = await Directory.systemTemp.createTemp('vault_late_');
+        addTearDown(() => dir.delete(recursive: true));
+        path = '${dir.path}/vault.kdbx';
+        final file = KdbxFormat().create(
+          Credentials(ProtectedValue.fromString('old')),
+          'v',
+        );
+        await File(path).writeAsBytes(await file.save(), flush: true);
+        registryRepository.records = [_recordForTest('db-1', path)];
+        sessionSecretHolder.set('old');
+        mutex = DatabasePathMutex();
+        real = VaultKdbxService(mutex: mutex);
+        late_ = VaultSessionCoordinator(
+          databaseFileRepository: FakeDatabaseFileRepository(),
+          databaseRenameTransaction: DatabaseRenameTransaction(
+            mutex: mutex,
+            syncRepository: syncRepository,
+          ),
+          sessionSecretHolder: sessionSecretHolder,
+          localDataSource: localDataSource,
+          databaseRegistryRepository: registryRepository,
+          databaseSecurityRepository: securityRepository,
+          secureDataSource: secureDataSource,
+          databaseSyncRepository: syncRepository,
+          vaultKdbxService: real,
+          appleAutofillV2Coordinator: appleAutofillV2Coordinator,
+          settingsWait: const Duration(milliseconds: 200),
+        );
+      });
+
+      DatabaseSettingsUpdateRequest request({
+        String? password,
+        String? current,
+        int? timeout,
+        String fileName = 'vault.kdbx',
+        String? keyFile,
+        bool biometric = false,
+      }) => DatabaseSettingsUpdateRequest(
+        currentDatabasePath: path,
+        fileName: fileName,
+        keyFilePath: keyFile,
+        biometricProtectionEnabled: biometric,
+        changePassword: password != null,
+        inactivityLockTimeoutSeconds: timeout,
+        currentPassword: current,
+        newPassword: password,
+      );
+
+      // Re-keys, hangs on the profile, is locked out, then fails once [then]
+      // has run.
+      Future<void> failLate(Future<void> Function() then) async {
+        final writing = Completer<void>();
+        final release = Completer<void>();
+        securityRepository.onNextSave = () async {
+          writing.complete();
+          await release.future;
+          throw Exception('denied');
+        };
+        final change = expectLater(
+          late_.updateDatabaseSettings(
+            request(password: 'new', current: 'old'),
+          ),
+          throwsException,
+        );
+        await writing.future;
+        await late_.lockVault(currentDatabasePath: path);
+        await then();
+        release.complete();
+        await change;
+      }
+
+      DatabaseRecord record() => registryRepository.records.single;
+      DatabaseSecurityProfile profile() => securityRepository.profiles['db-1']!;
+
+      Future<bool> opens(String at, String password, [String? keyFile]) async {
+        try {
+          await VaultKdbxService().loadVault(
+            databasePath: at,
+            password: password,
+            keyFilePath: keyFile,
+          );
+          return true;
+        } catch (_) {
+          return false;
+        }
+      }
+
+      // Biometric unlock was already on before the two changes.
+      void enrolled() =>
+          securityRepository.profiles['db-1'] = const DatabaseSecurityProfile(
+            databaseId: 'db-1',
+            biometricProtectionEnabled: true,
+          );
+
+      // [change] waits for the file while an auto-lock change is saved.
+      Future<void> saveWhileWaiting(
+        DatabaseSettingsUpdateRequest change, {
+        String? keyFile,
+      }) async {
+        enrolled();
+        final release = Completer<void>();
+        final held = mutex.withDatabaseLock([path], () => release.future);
+        final waiting = late_.updateDatabaseSettings(change);
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        await late_.updateDatabaseSettings(
+          request(timeout: 300, biometric: true),
+        );
+        release.complete();
+        await held;
+        await waiting;
+      }
+
+      test('a rename waiting for the file keeps the path it wrote', () async {
+        await saveWhileWaiting(
+          request(fileName: 'renamed.kdbx', biometric: true),
+        );
+
+        expect(record().canonicalPath, endsWith('renamed.kdbx'));
+        expect(record().displayName, 'renamed.kdbx');
+        expect(File(record().canonicalPath).existsSync(), isTrue);
+        expect(profile().inactivityLockTimeoutSeconds, 300);
+      });
+
+      test(
+        'a password change waiting for the file keeps its password',
+        () async {
+          await saveWhileWaiting(
+            request(password: 'new', current: 'old', biometric: true),
+          );
+
+          expect(await opens(path, 'new'), isTrue);
+          expect(secureDataSource.passwords['db-1'], 'new');
+          expect(sessionSecretHolder.read(), 'new');
+          expect(profile().inactivityLockTimeoutSeconds, 300);
+        },
+      );
+
+      test(
+        'a key file change waiting for the file keeps its key file',
+        () async {
+          final keyFile = '${File(path).parent.path}/a.key';
+          await File(keyFile).writeAsBytes(List.filled(32, 7));
+
+          await saveWhileWaiting(request(keyFile: keyFile, biometric: true));
+
+          expect(await opens(path, 'old', keyFile), isTrue);
+          expect(profile().keyFilePath, keyFile);
+          expect(profile().inactivityLockTimeoutSeconds, 300);
+        },
+      );
+
+      // [change] hangs in the keystore, [meanwhile] runs, then the keystore
+      // refuses it.
+      Future<void> failAfter(
+        DatabaseSettingsUpdateRequest change,
+        Future<void> Function() meanwhile, {
+        Matcher error = throwsException,
+      }) async {
+        enrolled();
+        final hung = Completer<void>();
+        final release = Completer<void>();
+        secureDataSource.onNextSave = () async {
+          hung.complete();
+          await release.future;
+          throw Exception('denied');
+        };
+        final result = expectLater(late_.updateDatabaseSettings(change), error);
+        await hung.future;
+        await meanwhile();
+        release.complete();
+        await result;
+      }
+
+      Future<void> saveTimeout() async {
+        secureDataSource.onNextSave = null;
+        await late_.updateDatabaseSettings(
+          request(timeout: 300, biometric: true),
+        );
+      }
+
+      test(
+        'a superseded password change that fails puts the password back',
+        () async {
+          await failAfter(
+            request(password: 'new', current: 'old', biometric: true),
+            saveTimeout,
+          );
+
+          expect(await opens(path, 'old'), isTrue);
+          expect(secureDataSource.passwords['db-1'], 'old');
+          expect(sessionSecretHolder.read(), 'old');
+          expect(profile().inactivityLockTimeoutSeconds, 300);
+        },
+      );
+
+      for (final afterTheWait in [false, true]) {
+        test('biometrics turned off while an older password change is about '
+            'to store it leave nothing stored (after the wait: '
+            '$afterTheWait)', () async {
+          enrolled();
+          final hung = Completer<void>();
+          final release = Completer<void>();
+          secureDataSource.onNextSave = () async {
+            hung.complete();
+            await release.future;
+          };
+          final older = late_.updateDatabaseSettings(
+            request(password: 'new', current: 'old', biometric: true),
+          );
+          await hung.future;
+          final off = late_.updateDatabaseSettings(request());
+          // The newer one gives up on the older after `settingsWait`.
+          if (afterTheWait) {
+            await off;
+          } else {
+            // Time to get as far as it can while the older one still hangs.
+            await Future<void>.delayed(const Duration(milliseconds: 50));
+          }
+          release.complete();
+          await older;
+          await off;
+
+          expect(profile().biometricProtectionEnabled, isFalse);
+          expect(secureDataSource.passwords, isEmpty);
+        });
+      }
+
+      DatabaseSessionCoordinator session() {
+        final files = FakeDatabaseFileRepository()..existingPaths.add(path);
+        return DatabaseSessionCoordinator(
+          sessionSecretHolder: sessionSecretHolder,
+          databaseFileRepository: files,
+          databaseSessionRepository: DatabaseSessionRepositoryImpl(
+            localDataSource: localDataSource,
+            secureDataSource: secureDataSource,
+          ),
+          databaseRegistryRepository: registryRepository,
+          databaseSecurityRepository: securityRepository,
+          databaseSyncRepository: syncRepository,
+          linkDatabaseToRemote: LinkDatabaseToRemoteUseCase(syncRepository),
+          getActiveDatabaseUseCase: GetActiveDatabaseUseCase(
+            registryRepository,
+          ),
+          resolveDatabaseDuplicateUseCase: ResolveDatabaseDuplicateUseCase(
+            registryRepository,
+            syncRepository,
+          ),
+          unlockDatabaseUseCase: FakeUnlockDatabaseUseCase(),
+          createDatabaseUseCase: CreateDatabaseUseCase(
+            databaseFileRepository: files,
+          ),
+        );
+      }
+
+      Future<void> turnOff() => session().updateBiometricProtection(
+        databasePath: path,
+        enabled: false,
+      );
+      Future<void> remove() => session().removeRecentDatabase(
+        path: path,
+        mode: RecentDatabaseRemovalMode.removeOnly,
+      );
+
+      for (final MapEntry(key: name, value: meanwhile) in {
+        'biometrics turned off': turnOff,
+        'the database removed': remove,
+      }.entries) {
+        Future<void> duringSave(Future<void> Function() save) async {
+          enrolled();
+          final hung = Completer<void>();
+          final release = Completer<void>();
+          secureDataSource.onNextSave = () async {
+            hung.complete();
+            await release.future;
+          };
+          final saving = save();
+          await hung.future;
+          await meanwhile();
+          release.complete();
+          await saving;
+
+          expect(secureDataSource.passwords, isEmpty);
+        }
+
+        test('$name while a settings change stores the password leaves '
+            'nothing stored', () async {
+          await duringSave(
+            () => late_.updateDatabaseSettings(
+              request(password: 'new', current: 'old', biometric: true),
+            ),
+          );
+        });
+
+        test('$name while the session stores the password leaves nothing '
+            'stored', () async {
+          await duringSave(
+            () => session().updateBiometricProtection(
+              databasePath: path,
+              enabled: true,
+            ),
+          );
+        });
+      }
+
+      test('a change that fails after its database was removed does not '
+          'bring it back', () async {
+        enrolled();
+        final hung = Completer<void>();
+        final release = Completer<void>();
+        secureDataSource.onNextSave = () async {
+          hung.complete();
+          await release.future;
+          throw Exception('denied');
+        };
+        final failing = expectLater(
+          late_.updateDatabaseSettings(
+            request(password: 'new', current: 'old', biometric: true),
+          ),
+          throwsException,
+        );
+        await hung.future;
+        await remove();
+        release.complete();
+        await failing;
+
+        expect(registryRepository.records, isEmpty);
+        expect(securityRepository.profiles, isEmpty);
+        expect(secureDataSource.passwords, isEmpty);
+      });
+
+      // The database is removed while the settings change writes its profile.
+      test(
+        'a database removed before the save gets no password stored',
+        () async {
+          enrolled();
+          securityRepository.onNextSave = remove;
+
+          await late_.updateDatabaseSettings(
+            request(password: 'new', current: 'old', biometric: true),
+          );
+
+          expect(secureDataSource.saves, 0);
+          expect(secureDataSource.passwords, isEmpty);
+        },
+      );
+
+      test('a check that fails after a settings change stored the password '
+          'leaves nothing stored', () async {
+        enrolled();
+        secureDataSource.onNextSave = () async =>
+            registryRepository.failNextList = true;
+
+        await late_.updateDatabaseSettings(
+          request(password: 'new', current: 'old', biometric: true),
+        );
+
+        expect(secureDataSource.passwords, isEmpty);
+        expect(await opens(path, 'new'), isTrue);
+      });
+
+      test('a check that fails after the session stored the password leaves '
+          'nothing stored', () async {
+        enrolled();
+        secureDataSource.onNextSave = () async =>
+            registryRepository.failNextList = true;
+
+        await session().updateBiometricProtection(
+          databasePath: path,
+          enabled: true,
+        );
+
+        expect(secureDataSource.passwords, isEmpty);
+      });
+
+      // Biometrics go off during the save and the keystore refuses to clear.
+      Future<void> offAndStuck() async {
+        secureDataSource.onNextSave = () async {
+          securityRepository.profiles['db-1'] = const DatabaseSecurityProfile(
+            databaseId: 'db-1',
+          );
+          secureDataSource.clearFails = true;
+        };
+      }
+
+      final mayRemain = throwsA(isA<StoredPasswordMayRemainException>());
+
+      test('a settings change reports a password it could not clear', () async {
+        enrolled();
+        await offAndStuck();
+
+        final result = await late_.updateDatabaseSettings(
+          request(password: 'new', current: 'old', biometric: true),
+        );
+
+        expect(result.passwordMayRemain, isTrue);
+        expect(await opens(path, 'new'), isTrue);
+      });
+
+      test('the session reports a password it could not clear', () async {
+        enrolled();
+        await offAndStuck();
+
+        await expectLater(
+          session().updateBiometricProtection(
+            databasePath: path,
+            enabled: true,
+          ),
+          mayRemain,
+        );
+      });
+
+      test('a rollback reports a password it could not clear', () async {
+        securityRepository.profiles['db-1'] = const DatabaseSecurityProfile(
+          databaseId: 'db-1',
+        );
+        securityRepository.failNextSave = true;
+        secureDataSource.clearFails = true;
+
+        await expectLater(
+          late_.updateDatabaseSettings(
+            request(password: 'new', current: 'old'),
+          ),
+          throwsA(
+            isA<StoredPasswordMayRemainException>().having(
+              (e) => e.message,
+              'message',
+              startsWith('The change failed.'),
+            ),
+          ),
+        );
+        expect(await opens(path, 'old'), isTrue);
+      });
+
+      test(
+        'unlock clears what a failed save left once biometrics are off',
+        () async {
+          enrolled();
+          secureDataSource.onNextSave = () async {
+            securityRepository.profiles['db-1'] = const DatabaseSecurityProfile(
+              databaseId: 'db-1',
+            );
+            secureDataSource.passwords['db-1'] = 'half written';
+            throw Exception('denied');
+          };
+
+          await session().unlockWithManualCredentials(
+            databasePath: path,
+            password: 'old',
+            keyFilePath: null,
+          );
+
+          expect(secureDataSource.passwords, isEmpty);
+        },
+      );
+
+      // A keystore clear that never returns stands for the app being killed
+      // there: whatever is on disk then is what stays.
+      for (final MapEntry(key: name, value: turnOffBy) in {
+        'a settings change': () => late_.updateDatabaseSettings(request()),
+        'the session': turnOff,
+      }.entries) {
+        test('$name turning biometrics off never saves the flag before the '
+            'password is cleared', () async {
+          enrolled();
+          secureDataSource.passwords['db-1'] = 'old';
+          final frozen = Completer<void>();
+          final release = Completer<void>();
+          secureDataSource.onNextClear = () async {
+            frozen.complete();
+            await release.future;
+          };
+          final turningOff = turnOffBy();
+          await frozen.future;
+
+          expect(
+            !profile().biometricProtectionEnabled &&
+                secureDataSource.passwords.isNotEmpty,
+            isFalse,
+          );
+          release.complete();
+          await turningOff;
+          expect(profile().biometricProtectionEnabled, isFalse);
+          expect(secureDataSource.passwords, isEmpty);
+        });
+      }
+
+      test('a stored password that cannot be cleared is reported', () async {
+        enrolled();
+        secureDataSource.passwords['db-1'] = 'old';
+        secureDataSource.clearFails = true;
+
+        final result = await late_.updateDatabaseSettings(request());
+
+        expect(result.passwordMayRemain, isTrue);
+      });
+
+      test('a missing file is put back', () async {
+        await failAfter(
+          request(password: 'new', current: 'old', biometric: true),
+          () => File(path).delete(),
+        );
+
+        expect(await opens(path, 'old'), isTrue);
+        expect(secureDataSource.passwords['db-1'], 'old');
+      });
+
+      test(
+        'a file swapped for one with the old key keeps the old key',
+        () async {
+          final other = KdbxFormat().create(
+            Credentials(ProtectedValue.fromString('old')),
+            'other',
+          );
+          final bytes = await other.save();
+
+          await failAfter(
+            request(password: 'new', current: 'old', biometric: true),
+            () => File(path).writeAsBytes(bytes, flush: true),
+          );
+
+          expect(await File(path).readAsBytes(), bytes);
+          expect(secureDataSource.passwords['db-1'], 'old');
+          expect(sessionSecretHolder.read(), 'old');
+        },
+      );
+
+      test('a kept password is reported as such', () async {
+        await failAfter(
+          request(password: 'new', current: 'old', biometric: true),
+          () async {
+            final root = (await real.loadVault(
+              databasePath: path,
+              password: 'new',
+            )).rootGroupId;
+            await real.createGroup(
+              databasePath: path,
+              password: 'new',
+              parentGroupId: root,
+              name: 'Later',
+            );
+          },
+          error: throwsA(isA<CredentialKeptException>()),
+        );
+
+        expect(secureDataSource.passwords['db-1'], 'new');
+      });
+
+      test('a file nobody touched is rolled back', () async {
+        await failLate(() async {});
+
+        await real.loadVault(databasePath: path, password: 'old');
+      });
+
+      test('a file saved since is kept, with its metadata', () async {
+        await failLate(() async {
+          sessionSecretHolder.set('new');
+          final root = (await real.loadVault(
+            databasePath: path,
+            password: 'new',
+          )).rootGroupId;
+          await real.createGroup(
+            databasePath: path,
+            password: 'new',
+            parentGroupId: root,
+            name: 'Saved after unlock',
+          );
+        });
+
+        final vault = await VaultKdbxService().loadVault(
+          databasePath: path,
+          password: 'new',
+        );
+        expect(
+          vault.groups.map((group) => group.name),
+          contains('Saved after unlock'),
+        );
+        expect(securityRepository.profiles['db-1'], isNotNull);
+        expect(sessionSecretHolder.read(), 'new');
+      });
+
+      test('an older change finishing late leaves the newer one\'s '
+          'metadata', () async {
+        for (final fails in [false, true]) {
+          final writing = Completer<void>();
+          final release = Completer<void>();
+          securityRepository.profiles.clear();
+          secureDataSource.onNextClear = () async {
+            writing.complete();
+            await release.future;
+          };
+          final older = late_
+              .updateDatabaseSettings(request(timeout: 60))
+              .then((_) {}, onError: (_) {});
+          await writing.future;
+          await late_.updateDatabaseSettings(request(timeout: 300));
+          securityRepository.failNextSave = fails;
+          release.complete();
+          await older;
+
+          expect(
+            securityRepository.profiles['db-1']!.inactivityLockTimeoutSeconds,
+            300,
+            reason: 'older fails: $fails',
+          );
+        }
+      });
+
+      test(
+        'a close that ends late does not deselect the next database',
+        () async {
+          final gate = Completer<void>();
+          appleAutofillV2Coordinator.clearGate = gate;
+          await registryRepository.setActive('db-1');
+          final closing = late_.changeDatabase(currentDatabasePath: path);
+          await pumpEventQueue();
+          await registryRepository.setActive('db-2');
+          gate.complete();
+          await closing;
+
+          expect(await registryRepository.getActive(), 'db-2');
+        },
+      );
     });
 
     group('a session that ends during a settings change', () {
@@ -1053,6 +1847,7 @@ class _FakeRegistryRepository implements DatabaseRegistryRepository {
   List<DatabaseRecord> records = [];
   String? activeId;
   bool failSetActive = false;
+  bool failNextList = false;
 
   @override
   Future<DatabaseRecord?> findByHash(String fileHash) async => null;
@@ -1074,7 +1869,13 @@ class _FakeRegistryRepository implements DatabaseRegistryRepository {
   }
 
   @override
-  Future<List<DatabaseRecord>> list() async => records;
+  Future<List<DatabaseRecord>> list() async {
+    if (failNextList) {
+      failNextList = false;
+      throw Exception('registry read failed');
+    }
+    return records;
+  }
 
   @override
   Future<void> remove(String databaseId) async {
@@ -1148,9 +1949,17 @@ class _FakeSecureDataSource implements SecureDataSource {
   /// spec-011 FR-4: one entry per database id.
   final Map<String, String> passwords = {};
   bool failNextSave = false;
+  bool clearFails = false;
+  int saves = 0;
+  Future<void> Function()? onNextClear;
+  Future<void> Function()? onNextSave;
 
   @override
   Future<void> clearMasterPassword(String databaseId) async {
+    if (clearFails) throw Exception('denied');
+    final hook = onNextClear;
+    onNextClear = null;
+    await hook?.call();
     passwords.remove(databaseId);
   }
 
@@ -1160,6 +1969,10 @@ class _FakeSecureDataSource implements SecureDataSource {
 
   @override
   Future<void> saveMasterPassword(String databaseId, String password) async {
+    saves++;
+    final hook = onNextSave;
+    onNextSave = null;
+    await hook?.call();
     if (failNextSave) {
       failNextSave = false;
       throw Exception('Secure storage write failed.');
@@ -1195,6 +2008,7 @@ class _FakeVaultKdbxService extends VaultKdbxService {
     this.currentPassword = currentPassword;
     this.newPassword = newPassword;
     return KdbxCredentialChange(
+      writtenHash: '',
       databasePath: databasePath,
       backupPath: '$databasePath.test-backup',
     );
@@ -1206,20 +2020,27 @@ class _FakeVaultKdbxService extends VaultKdbxService {
   }
 
   @override
-  Future<void> rollbackCredentialChange(KdbxCredentialChange change) async {
+  Future<bool> rollbackCredentialChange(KdbxCredentialChange change) async {
     rollbackCount += 1;
+    return true;
   }
 }
 
 class _FakeAppleAutofillV2Coordinator
     implements AppleAutofillV2CoordinatorContract {
+  Completer<void>? clearGate;
   int clearCallCount = 0;
   int publishCallCount = 0;
   Object? clearError;
 
+  /// The vault whose credentials AutoFill currently offers.
+  String? published;
+
   @override
   Future<void> clearCredentials({String? databasePath}) async {
+    await clearGate?.future;
     clearCallCount += 1;
+    published = null;
     final error = clearError;
     if (error != null) throw error;
   }
@@ -1232,6 +2053,7 @@ class _FakeAppleAutofillV2Coordinator
     required String databasePath,
     required List<VaultEntry> entries,
   }) async {
+    published = databasePath;
     publishCallCount += 1;
   }
 
@@ -1241,6 +2063,25 @@ class _FakeAppleAutofillV2Coordinator
   }) async {
     return const [];
   }
+}
+
+class _GatedMerge implements SyncMergeCoordinator {
+  final release = Completer<void>();
+
+  @override
+  Future<void> invalidate(MergeDatabaseId databaseId) => release.future;
+
+  @override
+  dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);
+}
+
+class _HangingMerge implements SyncMergeCoordinator {
+  @override
+  Future<void> invalidate(MergeDatabaseId databaseId) =>
+      Completer<void>().future;
+
+  @override
+  dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);
 }
 
 class _FakeSyncRepository implements DatabaseSyncRepository {
