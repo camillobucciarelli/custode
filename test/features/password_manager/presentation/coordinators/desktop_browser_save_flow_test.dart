@@ -532,6 +532,7 @@ void main() {
 
     final id = dataOf(await capture())['proposalId'];
     overdue = true;
+    expect(saves.offer(id! as String, origin: _origin), isNull);
     expect(await accept(id, known: false), BrowserSaveResult.gone);
     expect(
       saves.capture(
