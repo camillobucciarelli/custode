@@ -77,6 +77,8 @@ class SetVaultFolderExpanded extends VaultEvent {
   List<Object?> get props => [groupId, expanded];
 }
 
+/// A browser wrote a login or a passkey into the open vault: it is loaded
+/// again and, like any other edit, synced.
 class RefreshVault extends VaultEvent {
   const RefreshVault();
 }

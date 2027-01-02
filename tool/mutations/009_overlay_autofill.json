@@ -2579,8 +2579,8 @@
       "property": "nothing is proposed while the login form stands",
       "edits": [
         {
-          "find": "own.host === null && !looksUnfinished(own.offer)",
-          "replace": "own.host === null"
+          "find": " && !looksUnfinished(own.offer)",
+          "replace": ""
         }
       ]
     },
@@ -2654,8 +2654,8 @@
       "property": "the worker holds an id and an origin only",
       "edits": [
         {
-          "find": "offered ? { id, origin, isNew: message.isNew } : null",
-          "replace": "offered ? { id, origin, isNew: message.isNew, submitted: message.submitted } : null"
+          "find": "isNew: message.isNew, frameId }",
+          "replace": "isNew: message.isNew, frameId, submitted: message.submitted }"
         }
       ]
     },
@@ -3080,6 +3080,51 @@
         {
           "find": "var same = named(save.username);",
           "replace": "var same = named(storedName);"
+        }
+      ]
+    },
+    {
+      "id": "S1-M40",
+      "expectedKills": 1,
+      "slice": "S1",
+      "suite": "node-extension",
+      "file": "desktop/browser_extension/overlay_routes.js",
+      "title": "a frame that refused the login is not asked",
+      "property": "a failed login in a frame never replaces a good password",
+      "edits": [
+        {
+          "find": "return frames.some((frame) => frame.result?.busy !== false);",
+          "replace": "return false;"
+        }
+      ]
+    },
+    {
+      "id": "S1-M41",
+      "expectedKills": 1,
+      "slice": "S1",
+      "suite": "node-extension",
+      "file": "desktop/browser_extension/content_overlay.js",
+      "title": "the top page does not wait for the frame",
+      "property": "a failed login in a frame never replaces a good password",
+      "edits": [
+        {
+          "find": "own.offer.waiting !== true && ",
+          "replace": ""
+        }
+      ]
+    },
+    {
+      "id": "S1-M42",
+      "expectedKills": 2,
+      "slice": "S1",
+      "suite": "flutter-save-account",
+      "file": "lib/features/password_manager/data/services/vault_kdbx_service.dart",
+      "title": "an update looks only at its own entry",
+      "property": "an account that became ambiguous is never overwritten",
+      "edits": [
+        {
+          "find": "if (onlyIf != null && !onlyIf(_allEntriesOf(file))) return false;",
+          "replace": ""
         }
       ]
     }

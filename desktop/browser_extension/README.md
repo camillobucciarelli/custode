@@ -205,6 +205,11 @@ on **Save** or **Update**.
 - **Where the banner shows.** In the top page of the same tab, on the same
   registrable domain. Not while the login or sign-up form is still there, or the
   first step of a login is, which is how a failed one looks.
+  A login sent from a frame also waits for that frame: the worker, which has the
+  frame's id from the browser, asks the content script there, and only its origin
+  and a yes or no come back. If the frame is gone, any frame of the same origin
+  in the tab is asked instead. No answer within 2 seconds means wait. The top
+  page asks again every 5 seconds.
 - **Who can answer.** A trusted click, after the browser has reported the banner
   uncovered and still for half a second (Intersection Observer v2). **Not now**
   and **Never for this site** work at once. If something of the page covers them,

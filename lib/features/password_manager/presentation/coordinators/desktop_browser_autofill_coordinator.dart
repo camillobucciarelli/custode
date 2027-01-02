@@ -208,35 +208,29 @@ class DesktopBrowserAutofillCoordinator
               required bool Function(List<VaultEntry> now) isAgreed,
             }) async {
               final keyFilePath = await currentKeyFilePath?.call();
-              if (entryId == null) {
-                final written = await vault.createEntryIf(
-                  databasePath: databasePath,
-                  password: session.read(),
-                  keyFilePath: keyFilePath,
-                  title: Uri.parse(origin).host,
-                  username: username,
-                  entryPassword: password,
-                  url: origin,
-                  onlyIf: isAgreed,
-                );
-                if (!written) return false;
-              } else {
-                var agreed = false;
-                final found = await vault.patchEntry(
-                  databasePath: databasePath,
-                  password: session.read(),
-                  keyFilePath: keyFilePath,
-                  entryId: entryId,
-                  change: (current) {
-                    agreed = isAgreed([current]);
-                    return agreed
-                        ? (password: password, url: null, customFields: null)
-                        : null;
-                  },
-                );
-                if (!found || !agreed) return false;
-              }
-              // As after a passkey: the app window reloads and republishes.
+              final written = entryId == null
+                  ? await vault.createEntryIf(
+                      databasePath: databasePath,
+                      password: session.read(),
+                      keyFilePath: keyFilePath,
+                      title: Uri.parse(origin).host,
+                      username: username,
+                      entryPassword: password,
+                      url: origin,
+                      onlyIf: isAgreed,
+                    )
+                  : await vault.patchEntry(
+                      databasePath: databasePath,
+                      password: session.read(),
+                      keyFilePath: keyFilePath,
+                      entryId: entryId,
+                      onlyIf: isAgreed,
+                      change: (_) =>
+                          (password: password, url: null, customFields: null),
+                    );
+              if (!written) return false;
+              // As after a passkey: the app window reloads, republishes and
+              // syncs.
               passkeyApprovals?.notePasskeyWritten();
               return true;
             },

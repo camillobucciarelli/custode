@@ -694,6 +694,9 @@ class FakePage {
         get href() {
           return self.url;
         },
+        get origin() {
+          return new URL(self.url).origin;
+        },
       },
     });
 

@@ -2391,6 +2391,7 @@
           answered: false,
         };
       }
+      if (proposal !== null && proposal.offer.id === offer?.id) proposal.offer.waiting = offer.waiting;
       if (earlierAccount === "" && typeof response?.rememberedAccount === "string") {
         earlierAccount = response.rememberedAccount;
       }
@@ -2437,7 +2438,10 @@
       own.checkedAt = Date.now();
       requestOffer();
     }
-    if (own.host === null && !looksUnfinished(own.offer)) showOffer();
+    // `waiting`: the login was sent from a frame that still shows its form.
+    if (own.host === null && own.offer.waiting !== true && !looksUnfinished(own.offer)) {
+      showOffer();
+    }
   };
 
   const showOffer = () => {
@@ -2751,6 +2755,8 @@
 
   globalThis[PREVIOUS] = {
     alive: () => ownRuntime?.id != null,
+    /** For the worker, when a login was sent from this frame. */
+    looksUnfinished,
     retire: () => {
       inert = true;
       deactivate();

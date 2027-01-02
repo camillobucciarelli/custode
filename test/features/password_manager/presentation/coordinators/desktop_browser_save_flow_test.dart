@@ -434,39 +434,53 @@ void main() {
     }
   });
 
-  test('an account a sync brings in meanwhile is not doubled', () async {
-    await publish();
-    final id = dataOf(await capture())['proposalId'];
-    final busy = Completer<void>();
-    final other = mutex.withDatabaseLock([databasePath], () => busy.future);
-    final accepted = saves.accept(
-      id! as String,
-      origin: _origin,
-      kind: BrowserSaveKind.save,
-    );
-    await Future<void>.delayed(const Duration(seconds: 1));
-    // What a sync does: other bytes under the same path.
-    final copy = '${directory.path}/vault/remote.kdbx';
-    await File(databasePath).copy(copy);
-    final remote = VaultKdbxService();
-    await remote.createEntry(
-      databasePath: copy,
-      password: _master,
-      groupId: (await remote.loadVault(
+  test('an account a sync brings in meanwhile is neither doubled nor left '
+      'ambiguous', () async {
+    for (final known in [false, true]) {
+      if (known) {
+        await File(databasePath).writeAsBytes(
+          await KdbxFormat()
+              .create(Credentials(ProtectedValue.fromString(_master)), 'V')
+              .save(),
+        );
+        await addEntry();
+      }
+      await publish();
+      final id = dataOf(await capture())['proposalId'];
+      final busy = Completer<void>();
+      final other = mutex.withDatabaseLock([databasePath], () => busy.future);
+      final accepted = saves.accept(
+        id! as String,
+        origin: _origin,
+        kind: known ? BrowserSaveKind.update : BrowserSaveKind.save,
+      );
+      await Future<void>.delayed(const Duration(seconds: 1));
+      // What a sync does: other bytes under the same path.
+      final copy = '${directory.path}/vault/remote.kdbx';
+      await File(databasePath).copy(copy);
+      final remote = VaultKdbxService();
+      await remote.createEntry(
         databasePath: copy,
         password: _master,
-      )).rootGroupId,
-      title: 'Example',
-      username: 'alice',
-      entryPassword: 'from afar',
-      url: _origin,
-      notes: '',
-    );
-    await File(copy).rename(databasePath);
-    busy.complete();
-    await other;
-    expect(await accepted, BrowserSaveResult.changed);
-    expect((await entries()).single.password, 'from afar');
+        groupId: (await remote.loadVault(
+          databasePath: copy,
+          password: _master,
+        )).rootGroupId,
+        title: 'Example',
+        username: 'alice',
+        entryPassword: 'from afar',
+        url: _origin,
+        notes: '',
+      );
+      await File(copy).rename(databasePath);
+      busy.complete();
+      await other;
+      expect(await accepted, BrowserSaveResult.changed);
+      expect(
+        (await entries()).map((entry) => entry.password),
+        unorderedEquals([if (known) ' old ', 'from afar']),
+      );
+    }
   });
 
   test('nothing submitted is written outside the vault or logged', () async {

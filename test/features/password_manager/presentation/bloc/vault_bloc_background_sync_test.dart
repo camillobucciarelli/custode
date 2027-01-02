@@ -1292,6 +1292,26 @@ void _autoSyncAfterMutationTests() {
       );
     });
 
+    test('logins and passkeys written by a browser are synced once', () async {
+      bloc.add(const InitializeVault());
+      await _waitUntil(() => bloc.state.currentGroupId == 'root');
+      bloc.add(const BackgroundDriveSync());
+      await _waitUntil(
+        () => bloc.state.isDriveConnected && bloc.state.isDriveLinked,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      final syncsBefore = repo.syncNowCallCount;
+      final loads = kdbx.loadCallCount;
+
+      bloc
+        ..add(const RefreshVault())
+        ..add(const RefreshVault());
+      await _waitUntil(() => kdbx.loadCallCount > loads);
+      // A sync that reloaded the vault through this event would run again.
+      await Future<void>.delayed(const Duration(seconds: 6));
+      expect(repo.syncNowCallCount, syncsBefore + 1);
+    });
+
     test('no auto-sync when autoSyncEnabled is false', () async {
       repo.mapping = _testMapping.copyWith(autoSyncEnabled: false);
       bloc.add(const InitializeVault());

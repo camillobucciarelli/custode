@@ -637,12 +637,17 @@ class VaultKdbxService implements PasskeyAdoptionVaultPort {
   /// whose own copy may be old: [change] gets the current entry and answers
   /// with the fields to set, or null to leave it as it is.
   ///
-  /// False when the entry is gone or in the recycle bin: nothing is written.
+  /// [onlyIf] is asked first, as in [createEntryIf], about every entry the
+  /// file holds now.
+  ///
+  /// False when the entry is gone or in the recycle bin, or [onlyIf] does not
+  /// agree: nothing is written.
   Future<bool> patchEntry({
     required String databasePath,
     required String password,
     String? keyFilePath,
     required String entryId,
+    bool Function(List<VaultEntry> current)? onlyIf,
     required VaultEntryPatch? Function(VaultEntry current) change,
   }) {
     return _mutex.withDatabaseLock([databasePath], () async {
@@ -660,6 +665,7 @@ class VaultKdbxService implements PasskeyAdoptionVaultPort {
           _isInsideRecycleBin(entry, file.recycleBin?.uuid.uuid)) {
         return false;
       }
+      if (onlyIf != null && !onlyIf(_allEntriesOf(file))) return false;
       final patch = change(
         _mapEntry(entry.parent?.uuid.uuid ?? rootGroup.uuid.uuid, entry),
       );

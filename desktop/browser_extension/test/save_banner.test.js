@@ -386,6 +386,17 @@ test("nothing is proposed while the login form still stands", async () => {
   assert.ok(shown("kv-save-title"));
 });
 
+test("a login in a frame is proposed once that frame is done with it", async () => {
+  const { page, state, shown } = await world({ dom: [], offer: { ...OFFER, waiting: true } });
+  await page.tick();
+  assert.equal(shown("kv-save-title"), undefined);
+  state.offer = OFFER;
+  page.advanceTime(5000);
+  await page.tick();
+  await page.tick();
+  assert.ok(shown("kv-save-title"));
+});
+
 test("a change of password is proposed beside its form, unless marked wrong", async () => {
   const dom = [["form", {}, [pw("old", { name: "current" }), pw("new", { name: "new" }), go]]];
   const { page, made, shown } = await world({ dom, offer: { ...OFFER, kind: "update", isNew: true } });

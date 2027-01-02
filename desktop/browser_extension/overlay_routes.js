@@ -360,6 +360,9 @@ const SAVE_OFFERS_KEY = "overlaySaveOffersV1";
 /** As long as the app keeps a submitted login. */
 const SAVE_LIFETIME_MS = 5 * 60 * 1000;
 
+/** How long a frame may take to say whether its login form still stands. */
+const FRAME_ANSWER_MS = 2000;
+
 /** The complete extension-page allowlist. */
 const EXTENSION_PAGE_ROUTES = new Set([
   ...EXTENSION_PAGE_LOCAL_ROUTES,
@@ -472,6 +475,7 @@ class OverlayRouter {
     refreshBadge,
     session = null,
     notifyTop,
+    scripting = null,
     now = () => Date.now(),
   } = {}) {
     this._lifecycle = lifecycle;
@@ -483,6 +487,7 @@ class OverlayRouter {
     this._now = now;
     this._session = session;
     this._notifyTop = notifyTop ?? (async () => {});
+    this._scripting = scripting;
     /** tab id -> the user name of a two-step login. Worker memory only. */
     this._accounts = new Map();
     /** The last `hello` listed the save capability: not so while locked. */
@@ -971,7 +976,7 @@ class OverlayRouter {
     return held.origin === origin ? held.account : "";
   }
 
-  async _submitLogin(message, { origin, tabId }) {
+  async _submitLogin(message, { origin, tabId, frameId }) {
     const account = message.account || this._rememberedAccount(tabId, origin);
     this._accounts.delete(tabId);
     if (!(await this._canSave())) return;
@@ -985,7 +990,10 @@ class OverlayRouter {
     });
     const id = response?.ok === true ? response.data?.proposalId : undefined;
     const offered = typeof id === "string" && id !== "";
-    await this._setOffer(tabId, offered ? { id, origin, isNew: message.isNew } : null);
+    await this._setOffer(
+      tabId,
+      offered ? { id, origin, isNew: message.isNew, frameId } : null
+    );
     if (offered) {
       // The page may have changed without a navigation, or sit in a frame.
       // Not awaited: its question for the offer waits for this turn to end.
@@ -1012,15 +1020,62 @@ class OverlayRouter {
       await this._setOffer(tabId, null);
       return {};
     }
+    const isNew = offer.isNew === true;
     return {
       offer: {
         id: offer.id,
         kind,
         host: new URL(offer.origin).host,
         account: username,
-        isNew: offer.isNew === true,
+        isNew,
+        ...((await this._frameIsBusy(tabId, offer, { kind, isNew }))
+          ? { waiting: true }
+          : {}),
       },
     };
+  }
+
+  /**
+   * The top page cannot see that a login in a frame was refused. The worker
+   * asks the content script in that frame, which the browser named when the
+   * login was sent: no message that a page or another frame could send.
+   *
+   * A frame still loading answers once it is ready. Without an answer the
+   * login is not known to have worked, so the banner waits.
+   */
+  async _frameIsBusy(tabId, { frameId, origin }, asked) {
+    if (!frameId) return false;
+    const ask = (target) =>
+      this._scripting.executeScript({
+        target: { tabId, ...target },
+        func: (offer) => ({
+          origin: location.origin,
+          busy: globalThis.__keyVaultOverlayInstanceV1?.looksUnfinished?.(offer) ?? null,
+        }),
+        args: [asked],
+      });
+    const answer = async () => {
+      let frames;
+      try {
+        frames = await ask({ frameIds: [frameId] });
+      } catch {
+        // Gone: the page went on, or was loaded again with the same login in a
+        // new frame.
+        frames = (await ask({ allFrames: true })).filter(
+          (frame) => frame.frameId !== 0 && frame.result?.origin === origin
+        );
+      }
+      return frames.some((frame) => frame.result?.busy !== false);
+    };
+    let timer;
+    const late = new Promise((resolve) => {
+      timer = setTimeout(resolve, FRAME_ANSWER_MS, true);
+    });
+    try {
+      return await Promise.race([answer().catch(() => true), late]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   async _offers() {

@@ -675,6 +675,7 @@ const overlayRouter = new globalThis.CustodeOverlayRoutes.OverlayRouter({
   session: chrome.storage.session,
   notifyTop: (tabId, message) =>
     chrome.tabs.sendMessage(tabId, message, { frameId: 0 }),
+  scripting: chrome.scripting,
 });
 
 chrome.storage.onChanged?.addListener((changes, area) => {

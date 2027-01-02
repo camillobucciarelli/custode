@@ -6,6 +6,9 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 
+const vm = require("node:vm");
+
+const { FakePage } = require("./fake_page.js");
 const { FakeBrowser } = require("./fake_browser.js");
 const routes = require("../overlay_routes.js");
 const { OverlayLifecycle } = require("../overlay_lifecycle.js");
@@ -73,6 +76,7 @@ function harness() {
       native: native.send,
       session: browser.storage.session,
       notifyTop: async (tabId, message) => notified.push({ tabId, message }),
+      scripting: browser.scripting,
       now: () => clock.now,
     });
   return { browser, native, notified, clock, worker, router: worker() };
@@ -211,6 +215,74 @@ test("a login in a frame and one in the page replace each other", async () => {
   await router.dispatch(submit(), frame);
   assert.equal(native.of("saveCapture")[2].proposalId, "proposal-2");
   assert.equal((await router.dispatch(ask(), top())).offer.id, "proposal-3");
+});
+
+test("a login in a frame waits while that frame still shows its form", async (t) => {
+  const { browser, router, worker } = harness();
+  const frame = new FakePage({ url: `${ORIGIN}/login` });
+  const field = frame.document.createElement("input");
+  field.setAttribute("type", "password");
+  frame.document.body.appendChild(field);
+  await frame.inject();
+  const asked = [];
+  let run = ({ func, args }) =>
+    vm.runInContext(`(${func})(...${JSON.stringify(args)})`, frame.context);
+  let frameIds = [3];
+  browser.scripting.executeScript = async (injection) => {
+    asked.push(injection);
+    const { frameIds: wanted, allFrames } = injection.target;
+    if (!allFrames && !frameIds.includes(wanted[0])) throw new Error("No frame with id 3");
+    return Promise.all(
+      (allFrames ? [0, ...frameIds] : wanted).map(async (frameId) => ({
+        frameId,
+        result: await run(injection),
+      }))
+    );
+  };
+  const waiting = async (from = router) => (await from.dispatch(ask(), top())).offer.waiting;
+
+  await router.dispatch(submit(), top({ frameId: 3, topUrl: `${ORIGIN}/` }));
+  assert.equal(await waiting(), true);
+  assert.deepEqual(asked[0].target, { tabId: 42, frameIds: [3] });
+  assert.deepEqual(asked[0].args, [{ kind: "save", isNew: false }]);
+  assert.equal(await waiting(worker()), true, "a restarted worker still knows the frame");
+
+  field.remove();
+  assert.equal(await waiting(), undefined);
+
+  // Nothing of ours in that document, or no answer: not known to be over.
+  const answers = run;
+  run = () => null;
+  assert.equal(await waiting(), true);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  run = () => new Promise(() => {});
+  const late = waiting();
+  for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setImmediate(resolve));
+  t.mock.timers.tick(2000);
+  assert.equal(await late, true);
+  t.mock.timers.reset();
+
+  // The page moved on, and its frames with it.
+  run = answers;
+  frame.document.body.appendChild(field);
+  frameIds = [];
+  assert.equal(await waiting(), undefined);
+  // Or it was loaded again, and the same login stands in a new frame.
+  frameIds = [7];
+  assert.equal(await waiting(), true);
+  run = (injection) => ({ ...answers(injection), origin: "https://ads.test" });
+  assert.equal(await waiting(), undefined, "a login of another site says nothing");
+  run = () => {
+    throw new Error("Cannot access contents of the page.");
+  };
+  assert.equal(await waiting(), true);
+
+  // A login of the page itself asks no frame.
+  run = answers;
+  asked.length = 0;
+  await router.dispatch(submit(), top());
+  assert.equal(await waiting(), undefined);
+  assert.deepEqual(asked, []);
 });
 
 test("the switch, the scheme and the sender's own origin gate every type", async () => {

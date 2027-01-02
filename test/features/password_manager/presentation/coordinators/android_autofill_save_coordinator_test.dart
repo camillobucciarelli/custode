@@ -613,6 +613,7 @@ class _FakeVaultKdbxService implements VaultKdbxService {
     required String password,
     String? keyFilePath,
     required String entryId,
+    bool Function(List<VaultEntry> current)? onlyIf,
     required VaultEntryPatch? Function(VaultEntry current) change,
   }) async {
     if (entryGone) return false;

@@ -434,6 +434,7 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
       currentGroupId: state.currentGroupId,
       keepLoadingFlag: false,
     );
+    _scheduleAutoSync();
     await _loadRecycleBinEntries(emit, isInitialLoad: true);
     _computeDuplicates(emit);
     _computeHealth(emit);
