@@ -207,9 +207,13 @@ on **Save** or **Update**.
   first step of a login is, which is how a failed one looks.
   A login sent from a frame also waits for that frame: the worker, which has the
   frame's id from the browser, asks the content script there, and only its origin
-  and a yes or no come back. If the frame is gone, any frame of the same origin
-  in the tab is asked instead. No answer within 2 seconds means wait. The top
-  page asks again every 5 seconds.
+  and a yes or no come back. If the frame is gone, or is now on a blank page or
+  another site, the other frames on the login's registrable domain are asked
+  instead. Frames of other sites are never asked and cannot hold the banner
+  back. No answer within 2 seconds means wait. The top page asks again every 5
+  seconds. A form hidden or moved off screen counts as gone, except when a page
+  of another origin hides the whole frame: that cannot be seen from inside, so
+  the banner keeps waiting.
 - **Who can answer.** A trusted click, after the browser has reported the banner
   uncovered and still for half a second (Intersection Observer v2). **Not now**
   and **Never for this site** work at once. If something of the page covers them,

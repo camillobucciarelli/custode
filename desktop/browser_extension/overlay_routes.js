@@ -362,6 +362,8 @@ const SAVE_LIFETIME_MS = 5 * 60 * 1000;
 
 /** How long a frame may take to say whether its login form still stands. */
 const FRAME_ANSWER_MS = 2000;
+/** Hosts in one tab that the app is asked about; with more, the banner waits. */
+const MAX_SITE_QUESTIONS = 4;
 
 /** The complete extension-page allowlist. */
 const EXTENSION_PAGE_ROUTES = new Set([
@@ -1040,32 +1042,41 @@ class OverlayRouter {
    * asks the content script in that frame, which the browser named when the
    * login was sent: no message that a page or another frame could send.
    *
+   * A frame removed, or now on another site or a blank page, is gone: the page
+   * went on, or the same login stands in a new frame. Then every frame on the
+   * login's site is asked. Frames of other sites never are, so that one which
+   * does not finish loading holds nothing up.
+   *
    * A frame still loading answers once it is ready. Without an answer the
    * login is not known to have worked, so the banner waits.
    */
-  async _frameIsBusy(tabId, { frameId, origin }, asked) {
-    if (!frameId) return false;
-    const ask = (target) =>
-      this._scripting.executeScript({
-        target: { tabId, ...target },
-        func: (offer) => ({
-          origin: location.origin,
-          busy: globalThis.__keyVaultOverlayInstanceV1?.looksUnfinished?.(offer) ?? null,
-        }),
-        args: [asked],
-      });
+  async _frameIsBusy(tabId, offer, asked) {
+    if (!offer.frameId) return false;
     const answer = async () => {
-      let frames;
-      try {
-        frames = await ask({ frameIds: [frameId] });
-      } catch {
-        // Gone: the page went on, or was loaded again with the same login in a
-        // new frame.
-        frames = (await ask({ allFrames: true })).filter(
-          (frame) => frame.frameId !== 0 && frame.result?.origin === origin
-        );
-      }
-      return frames.some((frame) => frame.result?.busy !== false);
+      // At once, whatever each frame shows now: this must not wait for a load.
+      const listed = await this._scripting.executeScript({
+        target: { tabId, allFrames: true },
+        injectImmediately: true,
+        func: () => location.origin,
+      });
+      const frames = listed.filter(({ frameId }) => frameId !== 0);
+      const sites = await this._sameSiteOrigins(
+        offer,
+        new Set(frames.map(({ result }) => result))
+      );
+      const onSite = frames.filter(({ result }) => sites.has(result));
+      const own = onSite.filter(({ frameId }) => frameId === offer.frameId);
+      const answers = await Promise.all(
+        (own.length > 0 ? own : onSite).map(({ frameId }) =>
+          this._scripting.executeScript({
+            target: { tabId, frameIds: [frameId] },
+            func: (about) =>
+              globalThis.__keyVaultOverlayInstanceV1?.looksUnfinished?.(about) ?? null,
+            args: [asked],
+          })
+        )
+      );
+      return answers.flat().some(({ result }) => result !== false);
     };
     let timer;
     const late = new Promise((resolve) => {
@@ -1076,6 +1087,34 @@ class OverlayRouter {
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  /**
+   * Those of `origins` on the same site as the login. The app decides, as it
+   * does for the page that shows the banner: it has the public suffix list.
+   * Each question starts a process, so hosts that differ in their last two
+   * labels, which are never one site, are left out first.
+   */
+  async _sameSiteOrigins({ id, origin }, origins) {
+    const ending = (url) => new URL(url).hostname.split(".").slice(-2).join(".");
+    const others = [...origins].filter(
+      (other) =>
+        other !== origin &&
+        typeof other === "string" &&
+        other.startsWith("https://") &&
+        ending(other) === ending(origin)
+    );
+    if (others.length > MAX_SITE_QUESTIONS) throw new Error("Too many hosts.");
+    const answers = await Promise.all(
+      others.map((pageOrigin) =>
+        this._native("saveOffer", { origin, proposalId: id, pageOrigin })
+      )
+    );
+    return new Set([
+      origin,
+      // Only a plain no is one: without an answer it may be the same site.
+      ...others.filter((_, i) => answers[i]?.error?.code !== "forbidden"),
+    ]);
   }
 
   async _offers() {

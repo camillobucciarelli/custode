@@ -389,21 +389,30 @@ class FakeElement extends FakeEventTarget {
     return true;
   }
 
+  scrollLeft = 0;
+  scrollTop = 0;
+
+  get parentElement() {
+    return this.parentNode instanceof FakeElement ? this.parentNode : null;
+  }
+
   getClientRects() {
     return this._isRendered() ? [this.getBoundingClientRect()] : [];
   }
 
   getBoundingClientRect() {
+    // A field on screen has a size; the rest is placed by the tests that care.
+    const [width, height] = this.tagName === "INPUT" ? [100, 20] : [0, 0];
     return (
       this._rect ?? {
         x: 0,
         y: 0,
         top: 0,
         left: 0,
-        bottom: 0,
-        right: 0,
-        width: 0,
-        height: 0,
+        bottom: height,
+        right: width,
+        width,
+        height,
       }
     );
   }

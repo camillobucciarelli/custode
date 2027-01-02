@@ -3093,7 +3093,7 @@
       "property": "a failed login in a frame never replaces a good password",
       "edits": [
         {
-          "find": "return frames.some((frame) => frame.result?.busy !== false);",
+          "find": "return answers.flat().some(({ result }) => result !== false);",
           "replace": "return false;"
         }
       ]
@@ -3125,6 +3125,21 @@
         {
           "find": "if (onlyIf != null && !onlyIf(_allEntriesOf(file))) return false;",
           "replace": ""
+        }
+      ]
+    },
+    {
+      "id": "S1-M43",
+      "expectedKills": 1,
+      "slice": "S1",
+      "suite": "node-extension",
+      "file": "desktop/browser_extension/overlay_routes.js",
+      "title": "frames of every site are asked about the login",
+      "property": "a frame of another site cannot hold the question back",
+      "edits": [
+        {
+          "find": "frames.filter(({ result }) => sites.has(result))",
+          "replace": "frames"
         }
       ]
     }
