@@ -3033,8 +3033,8 @@
       "property": "the user decides before a password is lost for good",
       "edits": [
         {
-          "find": "        throw NewerPasswordLost(current);\n",
-          "replace": ""
+          "find": "if (replacesNewer && !_historyHolds(entry, current)) {",
+          "replace": "if (false) {"
         }
       ]
     },
