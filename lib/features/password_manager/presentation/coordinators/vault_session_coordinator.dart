@@ -270,9 +270,15 @@ class VaultSessionCoordinator {
     return change;
   }
 
+  /// Settings changes in the order they started, and per database the newest
+  /// one that has written metadata.
+  int _changes = 0;
+  final _metadataBy = <String, int>{};
+
   Future<DatabaseSettingsUpdateResult> _updateDatabaseSettings(
     DatabaseSettingsUpdateRequest request,
   ) async {
+    final order = ++_changes;
     // A lock or close can land at any await below. The data is still written;
     // the session is then left alone.
     final session = sessionSecretHolder.endedSessions;
@@ -376,6 +382,42 @@ class VaultSessionCoordinator {
               clearInactivityTimeout:
                   request.inactivityLockTimeoutSeconds == null,
             );
+    // An older change that ends late leaves a newer one's metadata alone.
+    bool superseded() => (_metadataBy[record.databaseId] ?? 0) > order;
+    var wroteMetadata = false;
+    bool claim() {
+      if (superseded()) return false;
+      _metadataBy[record.databaseId] = order;
+      return wroteMetadata = true;
+    }
+
+    final writes = <Future<void> Function()>[
+      // spec-011 FR-3/FR-5: the keystore mirrors the biometric flag being
+      // persisted in this same operation — enabled writes the (possibly
+      // new) password under the database's own key, disabled deletes it.
+      () async {
+        if (!request.biometricProtectionEnabled) {
+          await secureDataSource.clearMasterPassword(record.databaseId);
+        } else if (newPassword != null) {
+          await secureDataSource.saveMasterPassword(
+            record.databaseId,
+            newPassword,
+          );
+        }
+      },
+      () => databaseRegistryRepository.upsert(
+        record.copyWith(
+          canonicalPath: effectivePath,
+          // The name the user typed, never the at-rest file name: on mobile
+          // that is an opaque identifier (spec 014 FR-3).
+          displayName: normalizedName,
+          updatedAt: DateTime.now(),
+          lastOpenedAt: DateTime.now(),
+        ),
+      ),
+      () => databaseSecurityRepository.saveProfile(profile),
+    ];
+
     KdbxCredentialChange? credentialChange;
     try {
       if (request.changePassword || keyFileChanged) {
@@ -397,30 +439,9 @@ class VaultSessionCoordinator {
       if (request.changePassword && !ended()) {
         sessionSecretHolder.set(newPassword!);
       }
-      // spec-011 FR-3/FR-5: the keystore mirrors the biometric flag being
-      // persisted in this same operation — enabled writes the (possibly
-      // new) password under the database's own key, disabled deletes it.
-      if (request.biometricProtectionEnabled) {
-        if (newPassword != null) {
-          await secureDataSource.saveMasterPassword(
-            record.databaseId,
-            newPassword,
-          );
-        }
-      } else {
-        await secureDataSource.clearMasterPassword(record.databaseId);
+      for (final write in writes) {
+        if (claim()) await write();
       }
-      await databaseRegistryRepository.upsert(
-        record.copyWith(
-          canonicalPath: effectivePath,
-          // The name the user typed, never the at-rest file name: on mobile
-          // that is an opaque identifier (spec 014 FR-3).
-          displayName: normalizedName,
-          updatedAt: DateTime.now(),
-          lastOpenedAt: DateTime.now(),
-        ),
-      );
-      await databaseSecurityRepository.saveProfile(profile);
       if (!ended()) sessionSecretHolder.keyFileOverride = null;
 
       if (credentialChange != null) {
@@ -435,19 +456,39 @@ class VaultSessionCoordinator {
         passwordChanged: request.changePassword,
       );
     } catch (_) {
+      var kept = false;
       if (credentialChange != null) {
         try {
-          await vaultKdbxService.rollbackCredentialChange(credentialChange);
+          kept = !await vaultKdbxService.rollbackCredentialChange(
+            credentialChange,
+          );
         } catch (_) {}
       }
-      await _restoreSettingsMetadata(
-        record: record,
-        profile: existingProfile,
-        databasePath: currentPath,
-        keyFilePath: currentKeyFilePath,
-        password: storedPassword,
-        sessionEnded: ended,
-      );
+      if (kept) {
+        // Saved over since the re-key: the newer file stays, and the metadata
+        // goes forward to its key instead of back.
+        for (final write in writes) {
+          try {
+            if (claim()) await write();
+          } catch (_) {}
+        }
+        if (!ended()) sessionSecretHolder.keyFileOverride = null;
+        throw Exception(
+          'The new password or key file is in place: the vault was saved '
+          'since, so it was not rolled back. Some settings may not be saved.',
+        );
+      }
+      if (superseded()) rethrow;
+      if (wroteMetadata) {
+        await _restoreSettingsMetadata(
+          record: record,
+          profile: existingProfile,
+          databasePath: currentPath,
+          keyFilePath: currentKeyFilePath,
+          password: storedPassword,
+          sessionEnded: ended,
+        );
+      }
       if (mappingMoved) {
         try {
           await databaseSyncRepository.moveMappingPath(

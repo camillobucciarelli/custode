@@ -247,6 +247,136 @@ void main() {
       });
     });
 
+    group('a change that fails after the lock gave up', () {
+      late String path;
+      late VaultKdbxService real;
+      late VaultSessionCoordinator late_;
+
+      setUp(() async {
+        final dir = await Directory.systemTemp.createTemp('vault_late_');
+        addTearDown(() => dir.delete(recursive: true));
+        path = '${dir.path}/vault.kdbx';
+        final file = KdbxFormat().create(
+          Credentials(ProtectedValue.fromString('old')),
+          'v',
+        );
+        await File(path).writeAsBytes(await file.save(), flush: true);
+        registryRepository.records = [_recordForTest('db-1', path)];
+        sessionSecretHolder.set('old');
+        real = VaultKdbxService();
+        late_ = VaultSessionCoordinator(
+          databaseFileRepository: FakeDatabaseFileRepository(),
+          databaseRenameTransaction: coordinator.databaseRenameTransaction,
+          sessionSecretHolder: sessionSecretHolder,
+          localDataSource: localDataSource,
+          databaseRegistryRepository: registryRepository,
+          databaseSecurityRepository: securityRepository,
+          secureDataSource: secureDataSource,
+          databaseSyncRepository: syncRepository,
+          vaultKdbxService: real,
+          appleAutofillV2Coordinator: appleAutofillV2Coordinator,
+          settingsWait: const Duration(milliseconds: 200),
+        );
+      });
+
+      DatabaseSettingsUpdateRequest request({
+        String? password,
+        String? current,
+        int? timeout,
+      }) => DatabaseSettingsUpdateRequest(
+        currentDatabasePath: path,
+        fileName: 'vault.kdbx',
+        keyFilePath: null,
+        biometricProtectionEnabled: false,
+        changePassword: password != null,
+        inactivityLockTimeoutSeconds: timeout,
+        currentPassword: current,
+        newPassword: password,
+      );
+
+      // Re-keys, hangs on the profile, is locked out, then fails once [then]
+      // has run.
+      Future<void> failLate(Future<void> Function() then) async {
+        final writing = Completer<void>();
+        final release = Completer<void>();
+        securityRepository.onNextSave = () async {
+          writing.complete();
+          await release.future;
+          throw Exception('denied');
+        };
+        final change = expectLater(
+          late_.updateDatabaseSettings(
+            request(password: 'new', current: 'old'),
+          ),
+          throwsException,
+        );
+        await writing.future;
+        await late_.lockVault(currentDatabasePath: path);
+        await then();
+        release.complete();
+        await change;
+      }
+
+      test('a file nobody touched is rolled back', () async {
+        await failLate(() async {});
+
+        await real.loadVault(databasePath: path, password: 'old');
+      });
+
+      test('a file saved since is kept, with its metadata', () async {
+        await failLate(() async {
+          sessionSecretHolder.set('new');
+          final root = (await real.loadVault(
+            databasePath: path,
+            password: 'new',
+          )).rootGroupId;
+          await real.createGroup(
+            databasePath: path,
+            password: 'new',
+            parentGroupId: root,
+            name: 'Saved after unlock',
+          );
+        });
+
+        final vault = await VaultKdbxService().loadVault(
+          databasePath: path,
+          password: 'new',
+        );
+        expect(
+          vault.groups.map((group) => group.name),
+          contains('Saved after unlock'),
+        );
+        expect(securityRepository.profiles['db-1'], isNotNull);
+        expect(sessionSecretHolder.read(), 'new');
+      });
+
+      test('an older change finishing late leaves the newer one\'s '
+          'metadata', () async {
+        for (final fails in [false, true]) {
+          final writing = Completer<void>();
+          final release = Completer<void>();
+          secureDataSource.onNextClear = () async {
+            writing.complete();
+            await release.future;
+            if (fails) throw Exception('denied');
+          };
+          final older = late_
+              .updateDatabaseSettings(request(timeout: 60))
+              .then((_) {}, onError: (_) {});
+          await writing.future;
+          await late_.updateDatabaseSettings(request(timeout: 300));
+          release.complete();
+          await older;
+
+          expect(
+            securityRepository.profiles['db-1']!.inactivityLockTimeoutSeconds,
+            300,
+            reason: 'older fails: $fails',
+          );
+        }
+      });
+    });
+
     group('a session that ends during a settings change', () {
       late String databasePath;
 
@@ -1245,9 +1375,13 @@ class _FakeSecureDataSource implements SecureDataSource {
   /// spec-011 FR-4: one entry per database id.
   final Map<String, String> passwords = {};
   bool failNextSave = false;
+  Future<void> Function()? onNextClear;
 
   @override
   Future<void> clearMasterPassword(String databaseId) async {
+    final hook = onNextClear;
+    onNextClear = null;
+    await hook?.call();
     passwords.remove(databaseId);
   }
 
@@ -1292,6 +1426,7 @@ class _FakeVaultKdbxService extends VaultKdbxService {
     this.currentPassword = currentPassword;
     this.newPassword = newPassword;
     return KdbxCredentialChange(
+      writtenHash: '',
       databasePath: databasePath,
       backupPath: '$databasePath.test-backup',
     );
@@ -1303,8 +1438,9 @@ class _FakeVaultKdbxService extends VaultKdbxService {
   }
 
   @override
-  Future<void> rollbackCredentialChange(KdbxCredentialChange change) async {
+  Future<bool> rollbackCredentialChange(KdbxCredentialChange change) async {
     rollbackCount += 1;
+    return true;
   }
 }
 
