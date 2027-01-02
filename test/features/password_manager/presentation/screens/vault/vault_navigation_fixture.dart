@@ -162,9 +162,14 @@ class NavigationFixtureVaultKdbxService implements VaultKdbxService {
     List<VaultCustomField> customFields = const [],
     List<String> addedAttachmentPaths = const [],
     List<String> removedAttachmentKeys = const [],
+    RebasedEntryFields Function(VaultEntry now)? rebase,
   }) async {
     lastOpenedPassword = openedPassword;
     lastEntryPassword = entryPassword;
+    if (rebase != null) {
+      (:title, :username, :url, :notes, :customFields, :removedAttachmentKeys) =
+          rebase(entries.firstWhere((entry) => entry.id == entryId));
+    }
     calls.add(
       RecordedVaultCall('update', entryId, {
         'title': title,

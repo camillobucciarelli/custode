@@ -194,6 +194,7 @@ class WaitingKdbx with PatchesLoadedEntry implements VaultKdbxService {
     List<VaultCustomField> customFields = const [],
     List<String> addedAttachmentPaths = const [],
     List<String> removedAttachmentKeys = const [],
+    RebasedEntryFields Function(VaultEntry now)? rebase,
   }) async {
     await gate;
     if (fail) throw StateError('disk full');
@@ -253,6 +254,7 @@ class OneRecordKdbx extends WaitingKdbx {
     List<VaultCustomField> customFields = const [],
     List<String> addedAttachmentPaths = const [],
     List<String> removedAttachmentKeys = const [],
+    RebasedEntryFields Function(VaultEntry now)? rebase,
   }) async {
     await gate;
     entry = VaultEntry(

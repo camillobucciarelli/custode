@@ -325,12 +325,13 @@ void main() {
       customFields: const [mine],
       removedAttachmentKeys: const ['a'],
       base: base,
+      removedFiles: const [old],
     );
 
     final same = edit(record()).rebasedOn(record());
     expect(same.dropped, isEmpty);
-    expect(same.edit.customFields, [mine]);
-    expect(same.edit.removedAttachmentKeys, ['a']);
+    expect(same.fields.customFields, [mine]);
+    expect(same.fields.removedAttachmentKeys, ['a']);
 
     final changed = record(
       fields: const [later],
@@ -339,8 +340,8 @@ void main() {
     // Without the record it started from, what is there now wins too.
     for (final base in [record(), null]) {
       final moved = edit(base).rebasedOn(changed);
-      expect(moved.edit.customFields, [later]);
-      expect(moved.edit.removedAttachmentKeys, isEmpty);
+      expect(moved.fields.customFields, [later]);
+      expect(moved.fields.removedAttachmentKeys, isEmpty);
       expect(
         moved.dropped,
         unorderedEquals(['custom fields', 'removed attachments']),

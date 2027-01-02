@@ -1,9 +1,10 @@
 import 'dart:typed_data';
 
 import 'package:equatable/equatable.dart';
-import 'package:flutter/foundation.dart' show listEquals;
 import 'package:password_manager/core/utils/redacted_value.dart';
 
+import '../../../data/services/vault_kdbx_service.dart' show RebasedEntryFields;
+import '../../../domain/models/vault_attachment.dart';
 import '../../../domain/models/vault_custom_field.dart';
 import '../../../domain/models/vault_entry.dart';
 import '../../../domain/models/sync_conflict.dart';
@@ -173,6 +174,7 @@ class UpdateVaultEntry extends VaultEvent {
     this.removedAttachmentKeys = const [],
     this.answersOverwrite = false,
     this.base,
+    this.removedFiles = const [],
   });
 
   final String entryId;
@@ -200,12 +202,16 @@ class UpdateVaultEntry extends VaultEvent {
   /// For [VaultState.pendingOverwrite]: the record when the question came up.
   final VaultEntry? base;
 
+  /// With [base]: the files of [removedAttachmentKeys] as they were then.
+  final List<VaultAttachment> removedFiles;
+
   /// The same edit with another password, for a record that now has [opened].
   UpdateVaultEntry withPassword(
     String password, {
     required String opened,
     bool answersOverwrite = false,
     VaultEntry? base,
+    List<VaultAttachment>? removedFiles,
   }) => UpdateVaultEntry(
     entryId: entryId,
     title: title,
@@ -219,17 +225,18 @@ class UpdateVaultEntry extends VaultEvent {
     removedAttachmentKeys: removedAttachmentKeys,
     answersOverwrite: answersOverwrite,
     base: base ?? this.base,
+    removedFiles: removedFiles ?? this.removedFiles,
   );
 
   /// This edit for the record as it is [now]: what changed since [base] stays,
   /// whoever changed it. `dropped` names what this edit had for those fields.
-  ({UpdateVaultEntry edit, List<String> dropped}) rebasedOn(VaultEntry now) {
-    final dropped = <String>[];
-    T pick<T>(String name, T mine, T Function(VaultEntry entry) of) {
-      final current = of(now);
-      final before = base == null ? null : of(base!);
-      if (_same(current, before)) return mine;
-      if (!_same(mine, before) && !_same(mine, current)) dropped.add(name);
+  ({RebasedEntryFields fields, List<String> dropped}) rebasedOn(
+    VaultEntry now,
+  ) {
+    final dropped = <String>{};
+    T pick<T>(String name, T mine, T current, T? before) {
+      if (current == before) return mine;
+      if (mine != before && mine != current) dropped.add(name);
       return current;
     }
 
@@ -237,42 +244,57 @@ class UpdateVaultEntry extends VaultEvent {
     final removable = [
       for (final key in removedAttachmentKeys)
         if (!now.attachments.any(
-          (file) =>
-              file.key == key && !(base?.attachments.contains(file) ?? false),
+          (file) => file.key == key && !removedFiles.contains(file),
         ))
           key,
     ];
     if (removable.length < removedAttachmentKeys.length) {
       dropped.add('removed attachments');
     }
-    return (
-      edit: UpdateVaultEntry(
-        entryId: entryId,
-        title: pick('title', title, (entry) => entry.title),
-        username: pick('username', username, (entry) => entry.username),
-        password: password,
-        openedPassword: openedPassword,
-        url: pick('website', url, (entry) => entry.url),
-        notes: pick('notes', notes, (entry) => entry.notes),
-        customFields: pick(
-          'custom fields',
-          customFields,
-          (entry) => entry.customFields,
-        ),
-        attachmentPaths: attachmentPaths,
-        removedAttachmentKeys: removable,
-      ),
-      dropped: dropped,
+    final fields = (
+      title: pick('title', title, now.title, base?.title),
+      username: pick('username', username, now.username, base?.username),
+      url: pick('website', url, now.url, base?.url),
+      notes: pick('notes', notes, now.notes, base?.notes),
+      customFields: _rebasedCustomFields(now, pick),
+      removedAttachmentKeys: removable,
     );
+    return (fields: fields, dropped: dropped.toList());
   }
 
-  static bool _same(Object? a, Object? b) =>
-      a is List && b is List ? listEquals(a, b) : a == b;
+  /// One by one, in the order the record has now: the editor may reorder them.
+  List<VaultCustomField> _rebasedCustomFields(
+    VaultEntry now,
+    VaultCustomField? Function(
+      String name,
+      VaultCustomField? mine,
+      VaultCustomField? current,
+      VaultCustomField? before,
+    )
+    pick,
+  ) {
+    // KDBX keys ignore case.
+    Map<String, VaultCustomField> byKey(List<VaultCustomField> fields) => {
+      for (final field in fields) field.key.trim().toLowerCase(): field,
+    };
+    final mine = byKey(customFields);
+    final current = byKey(now.customFields);
+    final before = base == null ? null : byKey(base!.customFields);
+    return [
+      for (final key in {...current.keys, ...mine.keys})
+        if (before == null && current[key] == null)
+          // Nothing of the record is lost by adding it.
+          mine[key]!
+        else
+          ?pick('custom fields', mine[key], current[key], before?[key]),
+    ];
+  }
 
   @override
   List<Object?> get props => [
     answersOverwrite,
     base,
+    removedFiles,
     entryId,
     title,
     username,
