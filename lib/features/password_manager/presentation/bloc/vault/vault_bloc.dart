@@ -9,6 +9,7 @@ import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:stream_transform/stream_transform.dart';
 
+import '../../../../../core/utils/display_text.dart';
 import '../../../data/services/vault_csv_import_service.dart';
 import '../../../data/services/vault_duplicate_service.dart';
 import '../../../data/services/vault_kdbx_service.dart';
@@ -2387,8 +2388,9 @@ class VaultBloc extends Bloc<VaultEvent, VaultState> {
       ref == null ? '' : ' for ${ref.rpId}';
 
   String _passkeyLabel(PendingPasskeyRef ref) {
-    final user = ref.username.trim();
-    return user.isEmpty ? ref.rpId : '${ref.rpId} ($user)';
+    final user = displayText(ref.username);
+    final site = displayText(ref.rpId);
+    return user.isEmpty ? site : '$site ($user)';
   }
 
   /// Folds an adoption result into state: reload when something was written

@@ -1159,6 +1159,9 @@ void main() {
       bool withConfirm = true,
       int choice = 0,
       List<VaultEntry>? entries,
+      bool canVerify = true,
+      Future<bool> Function(String reason)? verify,
+      Duration budget = const Duration(seconds: 85),
     }) async {
       final directory = await Directory.systemTemp.createTemp('kv-passkey-');
       final store = DesktopBrowserAutofillCacheStore(directory: directory);
@@ -1172,6 +1175,9 @@ void main() {
                 return approve ? choice : null;
               }
             : null,
+        canVerifyUser: () async => canVerify,
+        verifyUser: verify ?? (_) async => true,
+        passkeyRequestBudget: budget,
       );
       addTearDown(service.stop);
       addTearDown(() => directory.delete(recursive: true));
@@ -1512,13 +1518,306 @@ void main() {
       expect(prompts, isEmpty);
     });
 
+    Map<String, Object?> clientDataOf(Map<String, Object?> json) => jsonDecode(
+      utf8.decode(
+        base64Url.decode(
+          base64Url.normalize(
+            (json['data']! as Map)['clientDataJSON']! as String,
+          ),
+        ),
+      ),
+    ) as Map<String, Object?>;
+
+    test('a list that cannot be honoured in full signs nothing', () async {
+      for (final list in <Object>[
+        ['x' * 513],
+        ['AQIDBAU', 7],
+        ['AQIDBAU', ''],
+        [for (var i = 0; i < 32; i++) 'id$i', 'AQIDBAU'],
+        'AQIDBAU',
+      ]) {
+        final (:descriptor, :prompts) = await startWithPasskey();
+        final response = await _postBridge(
+          descriptor: descriptor,
+          path: '/passkey-assert',
+          body: {...body(descriptor), 'allowCredentials': list},
+        );
+        // An emptied list would mean "any passkey for this site".
+        expect(response.json['ok'], isFalse, reason: '$list');
+        expect(prompts, isEmpty, reason: '$list');
+      }
+    });
+
+    test('a list of 32 long ids fits', () async {
+      final (:descriptor, prompts: _) = await startWithPasskey();
+      final response = await _postBridge(
+        descriptor: descriptor,
+        path: '/passkey-assert',
+        body: body(
+          descriptor,
+          allowCredentials: [
+            for (var i = 0; i < 31; i++) '$i'.padRight(512, 'x'),
+            'AQIDBAU',
+          ],
+        ),
+      );
+      expect(response.json['ok'], isTrue);
+    });
+
+    test('an embedded site signs where it was embedded', () async {
+      final (:descriptor, :prompts) = await startWithPasskey();
+      final response = await _postBridge(
+        descriptor: descriptor,
+        path: '/passkey-assert',
+        body: {
+          ...body(descriptor),
+          'topOrigin': 'https://shop.example',
+          // The top origin decides, whatever the flag says.
+          'crossOrigin': false,
+        },
+      );
+
+      final clientData = clientDataOf(response.json);
+      expect(clientData['crossOrigin'], isTrue);
+      expect(clientData['topOrigin'], 'https://shop.example');
+      expect(clientData['origin'], 'https://example.com');
+      expect(prompts.single.requester, contains('https://shop.example'));
+    });
+
+    test('a frame below another site is cross-origin to its own', () async {
+      final (:descriptor, :prompts) = await startWithPasskey();
+      final response = await _postBridge(
+        descriptor: descriptor,
+        path: '/passkey-assert',
+        body: {
+          ...body(descriptor),
+          'topOrigin': 'https://example.com',
+          'crossOrigin': true,
+        },
+      );
+
+      expect(clientDataOf(response.json)['crossOrigin'], isTrue);
+      expect(prompts.single.topOrigin, isNull);
+    });
+
+    test(
+      'no frame fields sign as before; senseless ones are refused',
+      () async {
+        final (:descriptor, prompts: _) = await startWithPasskey();
+        Future<Map<String, Object?>> ask(Map<String, Object?> extra) async =>
+            (await _postBridge(
+              descriptor: descriptor,
+              path: '/passkey-assert',
+              body: {...body(descriptor), ...extra},
+            )).json;
+
+        final plain = clientDataOf(await ask({}));
+        expect(plain['crossOrigin'], isFalse);
+        expect(plain.containsKey('topOrigin'), isFalse);
+        expect((await ask({'crossOrigin': true}))['ok'], isFalse);
+        expect((await ask({'topOrigin': 'file:///x'}))['ok'], isFalse);
+      },
+    );
+
+    test('a public suffix is nobody\'s relying party', () async {
+      for (final (origin, rpId, allowed) in [
+        ('https://evil.github.io', 'github.io', false),
+        ('https://evil.co.uk', 'co.uk', false),
+        ('https://example.com', 'com', false),
+        ('https://10.0.0.1', '0.0.1', false),
+        // Its own full host, as in the browser.
+        ('https://github.io', 'github.io', true),
+        ('https://login.example.co.uk', 'example.co.uk', true),
+      ]) {
+        final (:descriptor, :prompts) = await startWithPasskey(
+          entries: [
+            _entry(
+              id: 'entry-1',
+              username: 'alice',
+              password: '',
+              url: '',
+              passkeys: [_passkey(relyingPartyId: rpId)],
+            ),
+          ],
+        );
+        final response = await _postBridge(
+          descriptor: descriptor,
+          path: '/passkey-assert',
+          body: body(descriptor, origin: origin, rpId: rpId),
+        );
+        expect(response.json['ok'], allowed, reason: '$origin $rpId');
+        expect(prompts, hasLength(allowed ? 1 : 0), reason: '$origin $rpId');
+      }
+    });
+
+    int flagsOf(Map<String, Object?> json) => base64Url.decode(
+      base64Url.normalize(
+        (json['data']! as Map)['authenticatorData']! as String,
+      ),
+    )[32];
+    const up = 0x01;
+    const uv = 0x04;
+
+    test('UV is claimed after a system check, and only then', () async {
+      for (final (asked, checks, flag) in [
+        ('required', 1, uv),
+        ('preferred', 1, uv),
+        // An older extension or host does not say.
+        (null, 1, uv),
+        ('anything else', 1, uv),
+        ('discouraged', 0, 0),
+      ]) {
+        final reasons = <String>[];
+        final (:descriptor, prompts: _) = await startWithPasskey(
+          verify: (reason) async {
+            reasons.add(reason);
+            return true;
+          },
+        );
+        final response = await _postBridge(
+          descriptor: descriptor,
+          path: '/passkey-assert',
+          body: {...body(descriptor), 'userVerification': ?asked},
+        );
+        expect(reasons, hasLength(checks), reason: '$asked');
+        expect(flagsOf(response.json) & (up | uv), up | flag, reason: '$asked');
+        if (checks == 1) expect(reasons.single, contains('example.com'));
+      }
+    });
+
+    test('a check that fails, throws or never ends signs nothing', () async {
+      final checks = <Future<bool> Function(String)>[
+        (_) async => false,
+        (_) async => throw StateError('no dialog'),
+        (_) => Completer<bool>().future,
+      ];
+      for (final check in checks) {
+        final (:descriptor, prompts: _) = await startWithPasskey(
+          verify: check,
+          budget: const Duration(milliseconds: 300),
+        );
+        final response = await _postBridge(
+          descriptor: descriptor,
+          path: '/passkey-assert',
+          body: {...body(descriptor), 'userVerification': 'required'},
+        );
+        expect(response.json['data'], {'reason': 'not_verified'});
+      }
+    });
+
+    test('a cancelled check is a no, whoever asked for it', () async {
+      for (final asked in ['required', 'preferred', null]) {
+        final (:descriptor, prompts: _) = await startWithPasskey(
+          verify: (_) async => false,
+        );
+        final response = await _postBridge(
+          descriptor: descriptor,
+          path: '/passkey-assert',
+          body: {...body(descriptor), 'userVerification': ?asked},
+        );
+        expect(response.json['data'], {'reason': 'not_verified'});
+      }
+    });
+
+    test('with no system check only required goes to the browser', () async {
+      final (:descriptor, :prompts) = await startWithPasskey(
+        canVerify: false,
+        verify: (_) => fail('there is nothing to ask'),
+      );
+      Future<Map<String, Object?>> ask(String? asked) async =>
+          (await _postBridge(
+            descriptor: descriptor,
+            path: '/passkey-assert',
+            body: {...body(descriptor), 'userVerification': ?asked},
+          )).json;
+
+      expect((await ask('required'))['data'], {
+        'reason': 'verification_unavailable',
+      });
+      expect(prompts, isEmpty);
+      for (final asked in ['preferred', 'discouraged', null]) {
+        expect(flagsOf(await ask(asked)) & (up | uv), up, reason: '$asked');
+      }
+    });
+
+    test(
+      'a check is never reused, by a later or a concurrent request',
+      () async {
+        final checks = <Completer<bool>>[];
+        final (:descriptor, :prompts) = await startWithPasskey(
+          verify: (_) => (checks..add(Completer<bool>())).last.future,
+        );
+        Future<Map<String, Object?>> ask(String origin) async =>
+            (await _postBridge(
+              descriptor: descriptor,
+              path: '/passkey-assert',
+              body: {
+                ...body(descriptor, origin: origin),
+                'userVerification': 'required',
+              },
+            )).json;
+        Future<void> untilChecks(int count) async {
+          while (checks.length < count) {
+            await Future<void>.delayed(const Duration(milliseconds: 5));
+          }
+        }
+
+        final first = ask('https://example.com');
+        await untilChecks(1);
+        // Another request while the system's dialog is open: no, and no prompt.
+        final beside = await ask('https://login.example.com');
+        expect(beside['data'], {'reason': 'declined'});
+        expect(prompts, hasLength(1));
+        checks.single.complete(true);
+        expect(flagsOf(await first) & uv, uv);
+
+        // The same page again: its own check, whose no is a no.
+        final second = ask('https://example.com');
+        await untilChecks(2);
+        checks.last.complete(false);
+        expect((await second)['data'], {'reason': 'not_verified'});
+      },
+    );
+
+    test('an abort during the check wins over its success', () async {
+      final check = Completer<bool>();
+      final asked = Completer<void>();
+      final (:descriptor, prompts: _) = await startWithPasskey(
+        verify: (_) {
+          asked.complete();
+          return check.future;
+        },
+      );
+      final pending = _postBridge(
+        descriptor: descriptor,
+        path: '/passkey-assert',
+        body: {
+          ...body(descriptor),
+          'userVerification': 'required',
+          'requestId': 'r-1',
+        },
+      );
+      await asked.future;
+      await _postBridge(
+        descriptor: descriptor,
+        path: '/passkey-cancel',
+        body: {
+          'databaseId': descriptor.databaseId,
+          'origin': 'https://example.com',
+          'requestId': 'r-1',
+        },
+      );
+      check.complete(true);
+      expect((await pending).json['data'], {'reason': 'not_verified'});
+    });
+
     // ---- US3: /passkey-create ------------------------------------------
 
     Future<
       ({
         DesktopBrowserAutofillBridgeDescriptor descriptor,
         List<PasskeyCreationPrompt> prompts,
-        List<(String entryId, bool replace, Uint8List? userHandle)> writes,
+        List<(String? entryId, bool replace, Uint8List? userHandle)> writes,
       })
     >
     startForCreate({
@@ -1533,29 +1832,39 @@ void main() {
       ),
       bool withHooks = true,
       List<VaultEntry>? entries,
+      Future<PasskeyCreationDecision?> Function()? confirm,
+      void Function(Object prompt)? cancel,
+      bool canVerify = true,
+      Future<bool> Function(String reason)? verify,
+      List<bool>? verifiedWrites,
     }) async {
       final directory = await Directory.systemTemp.createTemp('kv-pk-create-');
       final store = DesktopBrowserAutofillCacheStore(directory: directory);
       final prompts = <PasskeyCreationPrompt>[];
-      final writes = <(String, bool, Uint8List?)>[];
+      final writes = <(String?, bool, Uint8List?)>[];
       final service = DesktopBrowserAutofillRevealBridgeService(
         store: store,
         mapper: const DesktopBrowserAutofillMetadataMapper(),
+        canVerifyUser: () async => canVerify,
+        verifyUser: verify ?? (_) async => true,
       );
       if (withHooks) {
         service
           ..confirmPasskeyCreation = (prompt) async {
             prompts.add(prompt);
-            return decision;
+            return confirm == null ? decision : confirm();
           }
+          ..cancelPasskeyPrompt = cancel
           ..writePasskey =
               ({
-                required String entryId,
+                required String? entryId,
                 required String relyingPartyId,
                 required String username,
                 required Uint8List? userHandle,
                 required bool replaceExisting,
+                required bool userVerified,
               }) async {
+                verifiedWrites?.add(userVerified);
                 writes.add((entryId, replaceExisting, userHandle));
                 return outcome;
               };
@@ -1655,6 +1964,263 @@ void main() {
         expect(response.json['ok'], isTrue, reason: 'handle: $handle');
         expect(writes.single.$3, isNull, reason: 'handle: $handle');
       }
+    });
+
+    test('a record of the relying party\'s domain is offered', () async {
+      for (final (url, offered) in [
+        ('https://example.com/login', true),
+        ('example.com', true),
+        ('www.example.com', true),
+        ('http://accounts.example.com:8080', true),
+        ('notexample.com', false),
+        ('https://example.com.evil.net', false),
+        ('', false),
+      ]) {
+        final (:descriptor, :prompts, writes: _) = await startForCreate(
+          entries: [
+            _entry(id: 'e', username: 'alice', password: 'pw', url: url),
+          ],
+        );
+        await _postBridge(
+          descriptor: descriptor,
+          path: '/passkey-create',
+          body: createBody(descriptor, origin: 'https://login.example.com'),
+        );
+        expect(
+          prompts.single.candidateEntries,
+          hasLength(offered ? 1 : 0),
+          reason: url,
+        );
+      }
+    });
+
+    test('offering a record for a passkey does not let it be filled', () async {
+      final (:descriptor, prompts: _, writes: _) = await startForCreate();
+      final response = await _postBridge(
+        descriptor: descriptor,
+        path: '/reveal',
+        body: {
+          'databaseId': descriptor.databaseId,
+          'entryId': 'entry-1',
+          'origin': 'https://login.example.com',
+        },
+      );
+      expect(response.statusCode, HttpStatus.forbidden);
+    });
+
+    test('a new record is asked for with no entry id', () async {
+      final (:descriptor, prompts: _, :writes) = await startForCreate(
+        entries: const [],
+        decision: const PasskeyCreationDecision(entryId: null),
+      );
+      final response = await _postBridge(
+        descriptor: descriptor,
+        path: '/passkey-create',
+        body: createBody(descriptor),
+      );
+      expect(response.json['ok'], isTrue);
+      expect(writes.single.$1, isNull);
+    });
+
+    test('a page cannot create a passkey for a public suffix', () async {
+      final (:descriptor, :prompts, :writes) = await startForCreate();
+      final response = await _postBridge(
+        descriptor: descriptor,
+        path: '/passkey-create',
+        body: createBody(
+          descriptor,
+          origin: 'https://evil.github.io',
+          rpId: 'github.io',
+        ),
+      );
+      expect((response.json['data']! as Map)['reason'], 'rp_mismatch');
+      expect(prompts, isEmpty);
+      expect(writes, isEmpty);
+    });
+
+    test('an excluded passkey is told only after the user agrees', () async {
+      for (final (decision, reason) in [
+        (const PasskeyCreationDecision(entryId: null), 'excluded'),
+        (null, 'declined'),
+      ]) {
+        final (:descriptor, :prompts, :writes) = await startForCreate(
+          decision: decision,
+          entries: [
+            _entry(
+              id: 'entry-1',
+              username: 'alice',
+              password: '',
+              url: 'https://example.com',
+              passkeys: [_passkey()],
+            ),
+          ],
+        );
+        final response = await _postBridge(
+          descriptor: descriptor,
+          path: '/passkey-create',
+          body: {
+            ...createBody(descriptor),
+            'excludeCredentials': ['other', 'AQIDBAU'],
+          },
+        );
+        expect(prompts.single.excludedBy, isNotNull);
+        expect((response.json['data']! as Map)['reason'], reason);
+        expect(writes, isEmpty);
+      }
+    });
+
+    test('a registration is verified before it is written', () async {
+      for (final (asked, passes, written) in <(String?, bool, List<bool>)>[
+        ('required', true, [true]),
+        (null, true, [true]),
+        ('required', false, []),
+        ('preferred', true, [true]),
+        ('preferred', false, []),
+        (null, false, []),
+        ('discouraged', false, [false]),
+      ]) {
+        final verified = <bool>[];
+        final (:descriptor, prompts: _, :writes) = await startForCreate(
+          verify: (_) async {
+            expect(verified, isEmpty);
+            return passes;
+          },
+          verifiedWrites: verified,
+        );
+        final response = await _postBridge(
+          descriptor: descriptor,
+          path: '/passkey-create',
+          body: {...createBody(descriptor), 'userVerification': ?asked},
+        );
+        expect(verified, written, reason: '$asked $passes');
+        expect(writes, hasLength(written.length));
+        if (written.isEmpty) {
+          expect(response.json['data'], {'reason': 'not_verified'});
+        }
+      }
+    });
+
+    test(
+      'a registration that cannot be verified goes to the browser',
+      () async {
+        final (:descriptor, :prompts, :writes) = await startForCreate(
+          canVerify: false,
+        );
+        final response = await _postBridge(
+          descriptor: descriptor,
+          path: '/passkey-create',
+          body: {...createBody(descriptor), 'userVerification': 'required'},
+        );
+        expect(response.json['data'], {'reason': 'verification_unavailable'});
+        expect(prompts, isEmpty);
+        expect(writes, isEmpty);
+      },
+    );
+
+    test(
+      'a site name cannot bring a placeholder into title or website',
+      () async {
+        // Chrome takes braces in a host; the title and website come from it.
+        final (:descriptor, :prompts, :writes) = await startForCreate();
+        await _postBridge(
+          descriptor: descriptor,
+          path: '/passkey-create',
+          body: {
+            ...createBody(descriptor),
+            'origin': 'https://{password}.example.com',
+            'rpId': '{password}.example.com',
+          },
+        );
+        expect(prompts, isEmpty);
+        expect(writes, isEmpty);
+      },
+    );
+
+    test('a registration that only prefers a check goes on without', () async {
+      for (final asked in ['preferred', null]) {
+        final verified = <bool>[];
+        final (:descriptor, prompts: _, writes: _) = await startForCreate(
+          canVerify: false,
+          verify: (_) => fail('there is nothing to ask'),
+          verifiedWrites: verified,
+        );
+        await _postBridge(
+          descriptor: descriptor,
+          path: '/passkey-create',
+          body: {...createBody(descriptor), 'userVerification': ?asked},
+        );
+        expect(verified, [false], reason: '$asked');
+      }
+    });
+
+    test('a cancel withdraws its own origin\'s prompt only', () async {
+      final answer = Completer<PasskeyCreationDecision?>();
+      final cancelled = <Object>[];
+      final (:descriptor, :prompts, :writes) = await startForCreate(
+        confirm: () => answer.future,
+        cancel: (prompt) {
+          cancelled.add(prompt);
+          answer.complete(null);
+        },
+      );
+      Future<Object?> cancel(String origin) async => (await _postBridge(
+        descriptor: descriptor,
+        path: '/passkey-cancel',
+        body: {
+          'databaseId': descriptor.databaseId,
+          'origin': origin,
+          'requestId': 'r-1',
+        },
+      )).json['ok'];
+
+      final pending = _postBridge(
+        descriptor: descriptor,
+        path: '/passkey-create',
+        body: {...createBody(descriptor), 'requestId': 'r-1'},
+      );
+      while (prompts.isEmpty) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+
+      expect(await cancel('https://evil.example'), isTrue);
+      expect(cancelled, isEmpty);
+      expect(await cancel('https://example.com'), isTrue);
+      expect(cancelled.single, same(prompts.single));
+      expect(((await pending).json['data']! as Map)['reason'], 'declined');
+      expect(writes, isEmpty);
+    });
+
+    test('a cancel that overtakes its request still counts', () async {
+      final (:descriptor, :prompts, writes: _) = await startForCreate();
+      await _postBridge(
+        descriptor: descriptor,
+        path: '/passkey-cancel',
+        body: {
+          'databaseId': descriptor.databaseId,
+          'origin': 'https://example.com',
+          'requestId': 'r-1',
+        },
+      );
+      final response = await _postBridge(
+        descriptor: descriptor,
+        path: '/passkey-create',
+        body: {...createBody(descriptor), 'requestId': 'r-1'},
+      );
+      expect((response.json['data']! as Map)['reason'], 'declined');
+      expect(prompts, isEmpty);
+    });
+
+    test('a replaced prompt answers superseded', () async {
+      final (:descriptor, prompts: _, :writes) = await startForCreate(
+        confirm: () async => throw const PasskeyPromptSuperseded(),
+      );
+      final response = await _postBridge(
+        descriptor: descriptor,
+        path: '/passkey-create',
+        body: createBody(descriptor),
+      );
+      expect((response.json['data']! as Map)['reason'], 'superseded');
+      expect(writes, isEmpty);
     });
 
     test('a declined prompt writes nothing', () async {

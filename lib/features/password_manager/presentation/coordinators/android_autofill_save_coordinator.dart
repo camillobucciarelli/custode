@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:equatable/equatable.dart';
 import 'package:loggy/loggy.dart';
 
+import '../../../../core/utils/display_text.dart';
 import '../../data/services/vault_kdbx_service.dart';
 import '../../domain/models/apple_autofill_v2_models.dart';
 import '../../domain/models/vault_entry.dart';
@@ -35,8 +36,12 @@ class AndroidAutofillPendingSave extends Equatable {
     if (existingTitle != null && existingTitle.isNotEmpty) {
       return existingTitle;
     }
-    return capture.association ?? capture.username;
+    return capture.association ?? siteFieldText(capture.username);
   }
+
+  /// The username the entry has, or gets: what the question must show.
+  String get displayUsername =>
+      existingEntry?.username ?? siteFieldText(capture.username);
 
   @override
   List<Object?> get props => [capture, kind, existingEntry];
@@ -245,8 +250,15 @@ class AndroidAutofillSaveCoordinator {
     required List<VaultEntry> entries,
   }) {
     final association = capture.association?.trim().toLowerCase();
-    final username = capture.username.trim().toLowerCase();
-    if (association == null || association.isEmpty) {
+    // As submitted, or as a new entry stores it.
+    final usernames = {
+      for (final name in [capture.username, siteFieldText(capture.username)])
+        name.trim().toLowerCase(),
+    };
+    // A site that is no hostname matches nothing, not even by its app.
+    final refusedSite =
+        capture.site == null && (capture.webDomain?.trim() ?? '').isNotEmpty;
+    if (association == null || association.isEmpty || refusedSite) {
       return AndroidAutofillPendingSave(
         capture: capture,
         kind: AndroidAutofillSaveKind.create,
@@ -254,7 +266,7 @@ class AndroidAutofillSaveCoordinator {
     }
 
     for (final entry in entries) {
-      if (entry.username.trim().toLowerCase() != username) {
+      if (!usernames.contains(entry.username.trim().toLowerCase())) {
         continue;
       }
       final credential = mapper.mapEntry(entry);
@@ -337,9 +349,10 @@ class AndroidAutofillSaveCoordinator {
         keyFilePath: keyFilePath,
         groupId: groupId,
         title: pending.displayTitle,
-        username: capture.username,
+        username: siteFieldText(capture.username),
         entryPassword: capture.password,
-        url: _urlForAssociation(capture),
+        // An app capture has no URL to record, and its package stays out of it.
+        url: capture.site == null ? '' : 'https://${capture.site}',
         notes: '',
       );
       _forget(capture.token);
@@ -414,16 +427,6 @@ class AndroidAutofillSaveCoordinator {
   }
 
   void _forget(String token) => _captures.remove(token)?.expiry.cancel();
-
-  /// A browser capture carries the site it came from; an app capture has no
-  /// URL to record, and its package stays out of the entry's `url` field.
-  String _urlForAssociation(AndroidAutofillCapture capture) {
-    final domain = capture.webDomain?.trim();
-    if (domain == null || domain.isEmpty) {
-      return '';
-    }
-    return domain.contains('://') ? domain : 'https://$domain';
-  }
 
   /// The native side yields the token once; `null` means nothing is pending.
   Future<String?> _claimToken() async {

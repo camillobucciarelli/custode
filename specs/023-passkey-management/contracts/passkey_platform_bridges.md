@@ -154,3 +154,32 @@ was never told about. A successful write is announced to the app window, which
 reloads: the vault on disk is then ahead of both the open record and the
 bridge's own credential map and advertised capabilities, so a sign-in straight
 after registering would otherwise find nothing.
+
+### Optional request fields, cancel and credential lists (desktop)
+
+Both requests, on both hops, may also carry:
+
+```
+"requestId": "<uuid made by the isolated world>",
+"topOrigin": "https://…",   // from sender.tab.url
+"crossOrigin": true|false   // topOrigin differs, or any ancestor does
+"sequence": 1767225600000   // grows with every request the worker sees
+"userVerification": "required"|"preferred"|"discouraged"   // absent = preferred
+```
+
+`passkeyCreate` may carry `"excludeCredentials": ["<base64url>", …]`. Every
+field is optional: a peer that does not know one ignores it. More reasons exist:
+`superseded` (the same origin and top origin asked again), `excluded` (the vault
+holds an excluded credential, answered only after the user agreed),
+`not_verified` (the system check failed or was cancelled; the page rejects with
+`NotAllowedError`) and `verification_unavailable` (the site requires a check this
+system cannot do; the browser takes over). `preferred` is checked too, but where
+no check exists it is signed with UV=0. The app alone decides the UV flag.
+
+`{ "type": "passkeyCancel", "origin": "…", "requestId": "…" }` →
+`/passkey-cancel` drops the prompt opened by that origin under that id. An older
+host answers `unsupported_type`, an older app `not_found`; the prompt then runs
+to its own deadline.
+
+A credential list is taken whole (at most 32 ids of 512 characters) or the
+request is refused. It is never shortened: an empty list means "any passkey".

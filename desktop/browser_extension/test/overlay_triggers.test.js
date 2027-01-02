@@ -321,7 +321,8 @@ test("an OTP field is never filled as the username companion", async () => {
 async function enabled(tabs) {
   const browser = new FakeBrowser({ tabs, granted: [...security.GLOBAL_PERMISSION_PATTERNS] });
   const injected = [];
-  browser.scripting.executeScript = async ({ target }) => {
+  browser.scripting.executeScript = async ({ target, files }) => {
+    if (files?.[0].startsWith("passkey_")) return; // its own test, in A018
     if (target.tabId === 2) throw new Error("Cannot access a chrome:// URL");
     injected.push(target.tabId);
   };

@@ -1,5 +1,6 @@
 import 'package:flutter/services.dart';
 
+import '../../../../core/utils/display_text.dart';
 import '../../domain/models/pending_passkey_registration.dart';
 import '../../domain/models/vault_entry.dart';
 import '../../domain/models/vault_passkey.dart';
@@ -29,7 +30,7 @@ enum PendingPasskeyAdoptionStatus {
 
 /// Where in the sequence a record failed. The record always stays in the queue
 /// (FR-9); only [resolve] means the vault write itself succeeded.
-enum PendingPasskeyFailureStage { backup, write, verify, resolve }
+enum PendingPasskeyFailureStage { invalidSite, backup, write, verify, resolve }
 
 enum PasskeyClashDecision { replace, keepBoth }
 
@@ -418,6 +419,8 @@ class PendingPasskeyAdoptionCoordinator {
       await _resolve(record, out, alreadyHeld: true);
       return;
     }
+    // Before the clash question: no answer to it could be carried out.
+    if (_refusedSite(record, out)) return;
     if (holders.accountEntryIds.isNotEmpty) {
       out.clashes.add(_clash(record, holders.accountEntryIds));
       return;
@@ -438,6 +441,20 @@ class PendingPasskeyAdoptionCoordinator {
       entryId: target,
       newEntry: target == null,
     );
+  }
+
+  /// Queued by a version that took any id. It would become the title and the
+  /// website of a record, so it stays in the queue and the user is told.
+  bool _refusedSite(PendingPasskeyRegistration record, _Builder out) {
+    if (host_identity.isPlainHostname(record.rpId)) return false;
+    out.failures.add(
+      _failure(
+        record,
+        PendingPasskeyFailureStage.invalidSite,
+        const FormatException('relying party id'),
+      ),
+    );
+    return true;
   }
 
   Future<({String? credentialEntryId, List<String> accountEntryIds})> _holders(
@@ -464,11 +481,13 @@ class PendingPasskeyAdoptionCoordinator {
       keyFilePath: keyFilePath,
     );
     final rpId = record.rpId.toLowerCase();
+    final username = siteFieldText(record.username);
     bool matches(VaultEntry entry) {
       final host = host_identity.normalizedHost(entry.url);
       return host != null &&
           (host == rpId || host.endsWith('.$rpId')) &&
-          entry.username == record.username;
+          // Written here, or by the user as the site has it.
+          (entry.username == username || entry.username == record.username);
     }
 
     final found = snapshot.allEntries.where(matches).toList();
@@ -484,6 +503,7 @@ class PendingPasskeyAdoptionCoordinator {
     bool newEntry = false,
     bool replace = false,
   }) async {
+    if (_refusedSite(record, out)) return;
     final backupPath = datedBackupPath(
       databasePath,
       suffix: 'pre-adopt-passkey',
@@ -498,11 +518,12 @@ class PendingPasskeyAdoptionCoordinator {
       return;
     }
     final password = sessionSecretHolder.read();
+    final username = siteFieldText(record.username);
     final passkey = VaultPasskey(
       relyingPartyId: record.rpId,
       credentialId: record.credentialId,
       userHandle: record.userHandle,
-      username: record.username,
+      username: username,
       privateKeyPem: record.privateKeyPem,
       algorithm: record.algorithm,
       backupEligible: record.be,
@@ -523,7 +544,7 @@ class PendingPasskeyAdoptionCoordinator {
           keyFilePath: keyFilePath,
           groupId: snapshot.rootGroupId,
           title: record.rpId,
-          username: record.username,
+          username: username,
           url: 'https://${record.rpId}',
           passkey: passkey,
         );

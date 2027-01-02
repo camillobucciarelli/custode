@@ -1,6 +1,8 @@
 import 'package:equatable/equatable.dart';
 import 'package:password_manager/core/utils/redacted_value.dart';
 
+import '../services/host_identity.dart' show isPlainHostname;
+
 enum AppleAutofillV2ServiceIdentifierType {
   domain('domain'),
   url('url'),
@@ -532,12 +534,16 @@ class AndroidAutofillCapture extends Equatable {
   final String? webDomain;
   final int capturedAtEpochMs;
 
+  /// The site the capture came from, or null. An app with a web view says what
+  /// it likes here, so only a plain hostname counts.
+  String? get site {
+    final domain = webDomain?.trim() ?? '';
+    return isPlainHostname(domain) ? domain : null;
+  }
+
   /// The site if the capture came from a browser, otherwise the app.
   String? get association {
-    final domain = webDomain?.trim();
-    if (domain != null && domain.isNotEmpty) {
-      return domain;
-    }
+    if (site case final site?) return site;
     final package = packageName?.trim();
     return package == null || package.isEmpty ? null : package;
   }

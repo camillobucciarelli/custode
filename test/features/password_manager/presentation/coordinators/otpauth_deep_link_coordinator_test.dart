@@ -19,6 +19,13 @@ void main() {
       expect(payload.label, 'Example:alice@example.com');
     });
 
+    test('prefills no placeholder', () {
+      final payload = OtpAuthPayload.tryParse(
+        'otpauth://totp/x:%7BPASSWORD%7D?secret=ABC123&issuer=%7BURL%7D',
+      )!;
+      expect((payload.title, payload.username), ('(URL)', '(PASSWORD)'));
+    });
+
     test('rejects HOTP and migration links', () {
       expect(
         OtpAuthPayload.tryParse(

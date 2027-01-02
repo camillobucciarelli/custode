@@ -1,5 +1,6 @@
 package dev.camillobucciarelli.kdbxKeyVault.autofill
 
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -51,6 +52,23 @@ class PasskeyProviderLogicTest {
     }
 
     @Test
+    fun rpIdMustBeAHostname() {
+        fun parsed(rpId: String) = PasskeyProviderLogic.parseCreation(
+            JSONObject().put("rp", JSONObject().put("id", rpId)).put("challenge", "Y2g").toString(),
+        )?.rpId
+        for (host in listOf("example.com", "localhost", "xn--bcher-kva.example", "a_b.example.com")) {
+            assertEquals(host, parsed(host))
+        }
+        for (bad in listOf(
+            "{PASSWORD}", "{ref:p@i:46c9}.example.com", "example.com/{password}", "example.com:8443",
+            "https://example.com", "a b.com", "example.com\u202e", "a\nb.com", ".com", "example..com",
+            "example.com.", "%temp%.example.com", "b\u00fccher.example", "a".repeat(254),
+        )) {
+            assertNull(bad, parsed(bad))
+        }
+    }
+
+    @Test
     fun es256Gate() {
         assertFalse(PasskeyProviderLogic.parseCreation(createJson("""[{"type":"public-key","alg":-257},{"type":"public-key","alg":-8}]"""))!!.offersEs256)
         assertTrue(PasskeyProviderLogic.parseCreation(createJson("""[{"type":"public-key","alg":-8},{"type":"public-key","alg":-7}]"""))!!.offersEs256)
@@ -76,6 +94,21 @@ class PasskeyProviderLogicTest {
         assertEquals(PasskeyCreationConflict.SameAccount, PasskeyProviderLogic.conflict(plain, listOf(cached("e1", "Alice", "example.com", "X")), emptyList()))
         assertEquals(PasskeyCreationConflict.SameAccount, PasskeyProviderLogic.conflict(plain, emptyList(), listOf(pending("r1", "X", username = "alice"))))
         assertEquals(PasskeyCreationConflict.None, PasskeyProviderLogic.conflict(plain, listOf(cached("e1", "alice", "other.com", "X")), emptyList()))
+    }
+
+    @Test
+    fun sameAccountIsSeenInTheStoredFormOfTheName() {
+        fun conflict(name: String, held: String) = PasskeyProviderLogic.conflict(
+            PasskeyProviderLogic.parseCreation(
+                JSONObject().put("rp", JSONObject().put("id", "example.com")).put("challenge", "Y2g")
+                    .put("user", JSONObject().put("name", name)).toString(),
+            )!!,
+            listOf(cached("e1", held, "example.com", "X")),
+            emptyList(),
+        )
+        assertEquals(PasskeyCreationConflict.SameAccount, conflict("{url}\u0007 \uD83D\uDE00", "(URL) \uD83D\uDE00"))
+        assertEquals(PasskeyCreationConflict.SameAccount, conflict("{url}", "{URL}"))
+        assertEquals(PasskeyCreationConflict.None, conflict("{URL}", "URL"))
     }
 
     @Test

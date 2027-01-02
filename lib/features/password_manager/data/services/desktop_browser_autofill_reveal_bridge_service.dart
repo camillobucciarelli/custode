@@ -14,8 +14,28 @@ import 'browser_exact_origin.dart';
 import 'desktop_browser_autofill_cache.dart';
 import 'desktop_browser_pending_generation_service.dart';
 import 'desktop_passkey_signer.dart';
+import 'passkey_rp_id.dart';
 
 const _maxRevealRequestBytes = 4096;
+
+/// A passkey request may carry [_maxPasskeyCredentialIds] ids of
+/// [_maxPasskeyCredentialIdLength] characters each.
+const _maxPasskeyRequestBytes = 32 * 1024;
+const _maxPasskeyCredentialIds = 32;
+const _maxPasskeyCredentialIdLength = 512;
+
+/// Who a passkey question is from: the asking origin, and the top page when
+/// that is another site. Only the same source may replace its own question.
+typedef PasskeyPromptSource = ({String origin, String? topOrigin});
+
+/// A newer request from the same [PasskeyPromptSource] took the prompt over.
+class PasskeyPromptSuperseded implements Exception {
+  const PasskeyPromptSuperseded();
+}
+
+String _requesterOf(PasskeyPromptSource source) => source.topOrigin == null
+    ? source.origin
+    : '${source.origin} (inside a page of ${source.topOrigin})';
 
 /// spec 023 FR-015 — what the in-app confirmation is allowed to say about a
 /// sign-in the page has asked for. Site, record and account: enough to tell
@@ -25,10 +45,23 @@ class PasskeyAssertionPrompt {
     required this.relyingPartyId,
     required this.origin,
     required this.accounts,
+    this.topOrigin,
+    this.sequence,
   });
 
   final String relyingPartyId;
   final String origin;
+
+  /// The page the asking site is embedded in, when that is another site.
+  final String? topOrigin;
+
+  /// The browser's order of this request among the others, when it says.
+  final int? sequence;
+
+  PasskeyPromptSource get source => (origin: origin, topOrigin: topOrigin);
+
+  /// The source in the words of the confirmation.
+  String get requester => _requesterOf(source);
 
   /// Every passkey the page may use, never empty. The answer is an index into
   /// this list.
@@ -80,10 +113,30 @@ class PasskeyCreationPrompt {
     required this.origin,
     required this.username,
     required this.candidateEntries,
+    this.topOrigin,
+    this.sequence,
+    this.excludedBy,
   });
 
   final String relyingPartyId;
   final String origin;
+
+  /// As [PasskeyAssertionPrompt.topOrigin].
+  final String? topOrigin;
+
+  /// The browser's order of this request among the others, when it says.
+  final int? sequence;
+
+  PasskeyPromptSource get source => (origin: origin, topOrigin: topOrigin);
+
+  String get requester => _requesterOf(source);
+
+  /// Title of the record holding a passkey the site listed in
+  /// `excludeCredentials`, or null when there is none.
+  ///
+  /// When set there is nothing to create. The question is whether the site may
+  /// be told that the passkey is here; any decision but null is a yes.
+  final String? excludedBy;
   final String username;
 
   /// Entries whose site already matches, so the user can attach the new
@@ -122,7 +175,8 @@ class PasskeyCreationDecision {
     this.replaceExisting = false,
   });
 
-  final String entryId;
+  /// The record the passkey goes on, or null for a new one made with it.
+  final String? entryId;
   final bool replaceExisting;
 }
 
@@ -136,6 +190,9 @@ class DesktopBrowserAutofillRevealBridgeService {
     this.confirmPasskeyAssertion,
     this.confirmPasskeyCreation,
     this.writePasskey,
+    this.canVerifyUser,
+    this.verifyUser,
+    this.passkeyRequestBudget = const Duration(seconds: 85),
   });
 
   /// 009 / B006 — anti-grinding bound: fixed one-minute window per bridge
@@ -181,14 +238,46 @@ class DesktopBrowserAutofillRevealBridgeService {
   /// coordinator, which owns the dated backup, the mutex and the
   /// all-or-nothing guarantee, and this data service must not reach into the
   /// presentation layer to get it.
+  ///
+  /// A null `entryId` makes the record and its passkey in one vault write.
   Future<PasskeyCreationOutcome> Function({
-    required String entryId,
+    required String? entryId,
     required String relyingPartyId,
     required String username,
     required Uint8List? userHandle,
     required bool replaceExisting,
+    required bool userVerified,
   })?
   writePasskey;
+
+  /// Whether this system can check who the user is: Touch ID or the login
+  /// password on a Mac, Windows Hello. Null, or false, on a system that cannot.
+  final Future<bool> Function()? canVerifyUser;
+
+  /// Runs that check, showing [reason] in the system's own dialog. True only
+  /// when it succeeded.
+  final Future<bool> Function(String reason)? verifyUser;
+
+  /// Time from a passkey request to the end of its system check. Under the
+  /// native host's 90 s: past that the site has been told no, and a passkey
+  /// written then would be one it never heard about.
+  final Duration passkeyRequestBudget;
+
+  /// True while the system's dialog is open. It cannot be closed from here, so
+  /// no other request may ask anything beside it.
+  bool _verifying = false;
+
+  /// Takes an open prompt off the screen: its page aborted or went away.
+  void Function(Object prompt)? cancelPasskeyPrompt;
+
+  /// Open prompts and early cancels, by [_passkeyRequestKey].
+  ///
+  /// Each native message is its own host process, so a cancel can overtake the
+  /// request it belongs to. It is remembered, and the request then declines
+  /// without asking.
+  final Map<String, Object> _openPasskeyPrompts = {};
+  final Set<String> _cancelledPasskeyRequests = {};
+  static const _maxCancelledPasskeyRequests = 64;
 
   bool get _generationAvailable =>
       settingsRepository != null &&
@@ -318,6 +407,7 @@ class DesktopBrowserAutofillRevealBridgeService {
     _bridgeGeneration = null;
     _token = null;
     _credentials = const {};
+    _cancelledPasskeyRequests.clear();
     _sessionEpoch += 1;
     _generateWindowStartMs = 0;
     _generateWindowCount = 0;
@@ -367,6 +457,7 @@ class DesktopBrowserAutofillRevealBridgeService {
               request.uri.path != '/generate-pending' &&
               request.uri.path != '/passkey-assert' &&
               request.uri.path != '/passkey-create' &&
+              request.uri.path != '/passkey-cancel' &&
               request.uri.path != '/status')) {
         await _writeError(request, HttpStatus.notFound, 'not_found');
         return;
@@ -397,7 +488,12 @@ class DesktopBrowserAutofillRevealBridgeService {
         return;
       }
 
-      final payload = await _readJsonPayload(request);
+      final payload = await _readJsonPayload(
+        request,
+        maxBytes: request.uri.path.startsWith('/passkey-')
+            ? _maxPasskeyRequestBytes
+            : _maxRevealRequestBytes,
+      );
       if (payload == null) {
         await _writeError(request, HttpStatus.badRequest, 'invalid_request');
         return;
@@ -420,6 +516,11 @@ class DesktopBrowserAutofillRevealBridgeService {
 
       if (request.uri.path == '/passkey-create') {
         await _handlePasskeyCreate(request, payload);
+        return;
+      }
+
+      if (request.uri.path == '/passkey-cancel') {
+        await _handlePasskeyCancel(request, payload);
         return;
       }
 
@@ -594,6 +695,7 @@ class DesktopBrowserAutofillRevealBridgeService {
     Map<String, Object?> payload,
   ) async {
     final epochAtEntry = _sessionEpoch;
+    final elapsed = Stopwatch()..start();
     final confirm = confirmPasskeyAssertion;
     if (confirm == null) {
       await _writePasskeyRefusal(request, 'declined');
@@ -607,13 +709,19 @@ class DesktopBrowserAutofillRevealBridgeService {
     )?.trim().toLowerCase();
     final origin = browserExactOriginOrNull(payload['origin']);
     final challenge = _safeString(payload['challenge'], maxLength: 2048);
+    final frame = _passkeyFrame(payload, origin: origin);
+    // An empty list means "any passkey for this site", so a list that cannot
+    // be honoured in full is refused, never shortened.
+    final allowCredentials = _credentialIdsOrNull(payload['allowCredentials']);
     if (databaseId == null ||
         databaseId != _databaseId ||
         rpId == null ||
         rpId.isEmpty ||
         origin == null ||
         challenge == null ||
-        challenge.isEmpty) {
+        challenge.isEmpty ||
+        frame == null ||
+        allowCredentials == null) {
       await _writeError(request, HttpStatus.badRequest, 'invalid_request');
       return;
     }
@@ -627,12 +735,6 @@ class DesktopBrowserAutofillRevealBridgeService {
       return;
     }
 
-    final allowCredentials = _stringList(
-      payload['allowCredentials'],
-      maxItems: 32,
-      maxLength: 512,
-    );
-
     final matches = _findPasskeys(
       rpId: rpId,
       allowCredentials: allowCredentials,
@@ -644,26 +746,50 @@ class DesktopBrowserAutofillRevealBridgeService {
     // FR-015: the user authorises this signature, every time, in the app —
     // the page asked, the app asks back. Awaited outside every lookup so a
     // vault switch during the prompt is caught by the binding check below.
-    final chosen = await confirm(
-      PasskeyAssertionPrompt(
-        relyingPartyId: rpId,
-        origin: origin,
-        accounts: [
-          for (final (credential, passkey) in matches)
-            PasskeyAssertionAccount(
-              entryTitle: credential.title,
-              username: passkey.username.trim().isEmpty
-                  ? credential.username
-                  : passkey.username,
-            ),
-        ],
-      ),
+    final needsVerification = await _needsVerification(payload);
+    if (needsVerification == null) {
+      await _writePasskeyRefusal(request, 'verification_unavailable');
+      return;
+    }
+    final requestKey = _passkeyRequestKey(payload, origin: origin);
+    final prompt = PasskeyAssertionPrompt(
+      relyingPartyId: rpId,
+      origin: origin,
+      topOrigin: frame.promptTopOrigin,
+      sequence: _sequence(payload),
+      accounts: [
+        for (final (credential, passkey) in matches)
+          PasskeyAssertionAccount(
+            entryTitle: credential.title,
+            username: passkey.username.trim().isEmpty
+                ? credential.username
+                : passkey.username,
+          ),
+      ],
     );
+    final int? chosen;
+    try {
+      chosen = await _askPasskey(requestKey, prompt, () => confirm(prompt));
+    } on PasskeyPromptSuperseded {
+      await _writePasskeyRefusal(request, 'superseded');
+      return;
+    }
     if (chosen == null || chosen < 0 || chosen >= matches.length) {
       await _writePasskeyRefusal(request, 'declined');
       return;
     }
     final (_, passkey) = matches[chosen];
+
+    final userVerified = needsVerification;
+    if (userVerified &&
+        !await _verifyUser(
+          key: requestKey,
+          reason: 'sign in to $rpId with your passkey',
+          elapsed: elapsed.elapsed,
+        )) {
+      await _writePasskeyRefusal(request, 'not_verified');
+      return;
+    }
 
     // SR-4, as the overlay reveal does it: a lock, a vault switch or a
     // republish that landed while the prompt was open invalidates this
@@ -684,6 +810,9 @@ class DesktopBrowserAutofillRevealBridgeService {
         passkey: passkey,
         challenge: challenge,
         origin: origin,
+        userVerified: userVerified,
+        crossOrigin: frame.crossOrigin,
+        topOrigin: frame.topOrigin,
       );
     } on DesktopPasskeySignException {
       // A key that will not parse cannot sign; the page falls through to the
@@ -718,6 +847,7 @@ class DesktopBrowserAutofillRevealBridgeService {
     Map<String, Object?> payload,
   ) async {
     final epochAtEntry = _sessionEpoch;
+    final elapsed = Stopwatch()..start();
     final confirm = confirmPasskeyCreation;
     final write = writePasskey;
     if (confirm == null || write == null) {
@@ -740,13 +870,19 @@ class DesktopBrowserAutofillRevealBridgeService {
     final userHandle = _base64UrlBytesOrNull(
       _safeString(payload['userHandle'], maxLength: 88),
     );
+    final frame = _passkeyFrame(payload, origin: origin);
+    final excludeCredentials = _credentialIdsOrNull(
+      payload['excludeCredentials'],
+    );
     if (databaseId == null ||
         databaseId != _databaseId ||
         rpId == null ||
         rpId.isEmpty ||
         origin == null ||
         challenge == null ||
-        challenge.isEmpty) {
+        challenge.isEmpty ||
+        frame == null ||
+        excludeCredentials == null) {
       await _writeError(request, HttpStatus.badRequest, 'invalid_request');
       return;
     }
@@ -758,16 +894,49 @@ class DesktopBrowserAutofillRevealBridgeService {
       return;
     }
 
-    final decision = await confirm(
-      PasskeyCreationPrompt(
-        relyingPartyId: rpId,
-        origin: origin,
-        username: username,
-        candidateEntries: _creationCandidates(rpId: rpId, origin: origin),
-      ),
+    final excluded = excludeCredentials.isEmpty
+        ? null
+        : _findPasskeys(
+            rpId: rpId,
+            allowCredentials: excludeCredentials,
+          ).firstOrNull?.$1;
+    final needsVerification = await _needsVerification(payload);
+    if (needsVerification == null) {
+      await _writePasskeyRefusal(request, 'verification_unavailable');
+      return;
+    }
+    final requestKey = _passkeyRequestKey(payload, origin: origin);
+    final prompt = PasskeyCreationPrompt(
+      relyingPartyId: rpId,
+      origin: origin,
+      topOrigin: frame.promptTopOrigin,
+      sequence: _sequence(payload),
+      username: username,
+      candidateEntries: _creationCandidates(rpId: rpId, origin: origin),
+      excludedBy: excluded?.title,
     );
+    final PasskeyCreationDecision? decision;
+    try {
+      decision = await _askPasskey(requestKey, prompt, () => confirm(prompt));
+    } on PasskeyPromptSuperseded {
+      await _writePasskeyRefusal(request, 'superseded');
+      return;
+    }
     if (decision == null) {
       await _writePasskeyRefusal(request, 'declined');
+      return;
+    }
+
+    // Nothing is created for an excluded passkey, so there is nothing to
+    // verify.
+    final userVerified = excluded == null && needsVerification;
+    if (userVerified &&
+        !await _verifyUser(
+          key: requestKey,
+          reason: 'create a passkey for $rpId',
+          elapsed: elapsed.elapsed,
+        )) {
+      await _writePasskeyRefusal(request, 'not_verified');
       return;
     }
 
@@ -783,12 +952,20 @@ class DesktopBrowserAutofillRevealBridgeService {
       return;
     }
 
+    // Told only now, after the user agreed: before that, any page could probe
+    // which accounts this vault holds.
+    if (excluded != null) {
+      await _writePasskeyRefusal(request, 'excluded');
+      return;
+    }
+
     final outcome = await write(
       entryId: decision.entryId,
       relyingPartyId: rpId,
       username: username,
       userHandle: userHandle,
       replaceExisting: decision.replaceExisting,
+      userVerified: userVerified,
     );
     if (!outcome.ok) {
       await _writePasskeyRefusal(request, outcome.reason!);
@@ -806,14 +983,119 @@ class DesktopBrowserAutofillRevealBridgeService {
             challenge: challenge,
             origin: origin,
             type: 'webauthn.create',
+            crossOrigin: frame.crossOrigin,
+            topOrigin: frame.topOrigin,
           ),
         ),
       },
     });
   }
 
-  /// Records whose site already matches, so the user can attach the new
+  /// Withdraws the prompt one page opened. Whether there was one is not said.
+  Future<void> _handlePasskeyCancel(
+    HttpRequest request,
+    Map<String, Object?> payload,
+  ) async {
+    final databaseId = _safeString(payload['databaseId'], maxLength: 128);
+    final origin = browserExactOriginOrNull(payload['origin']);
+    final key = origin == null
+        ? null
+        : _passkeyRequestKey(payload, origin: origin);
+    if (databaseId == null || databaseId != _databaseId || key == null) {
+      await _writeError(request, HttpStatus.badRequest, 'invalid_request');
+      return;
+    }
+    final prompt = _openPasskeyPrompts[key];
+    if (prompt != null) {
+      cancelPasskeyPrompt?.call(prompt);
+    } else {
+      _cancelledPasskeyRequests.add(key);
+      if (_cancelledPasskeyRequests.length > _maxCancelledPasskeyRequests) {
+        _cancelledPasskeyRequests.remove(_cancelledPasskeyRequests.first);
+      }
+    }
+    await _writeJson(request, HttpStatus.ok, {
+      'ok': true,
+      'data': const <String, Object?>{},
+    });
+  }
+
+  /// Whether [payload] gets the system check, or null when it cannot be
+  /// answered: a site that requires user verification goes to the browser when
+  /// this system has no way to do it.
+  ///
+  /// "preferred" is checked wherever that is possible, and otherwise signed as
+  /// not verified. So is a request that does not say, from an extension or a
+  /// host that predates the field: "preferred" is WebAuthn's own default, and
+  /// the signed flag is true either way.
+  Future<bool?> _needsVerification(Map<String, Object?> payload) async {
+    final asked = payload['userVerification'];
+    if (asked == 'discouraged') return false;
+    if (verifyUser != null && (await canVerifyUser?.call() ?? false)) {
+      return true;
+    }
+    return asked == 'required' ? null : false;
+  }
+
+  /// The system check for one request, after the user chose the credential.
+  ///
+  /// The answer belongs to this call: it is returned to the handler holding the
+  /// request, its origin and the chosen credential, and is stored nowhere, so
+  /// there is nothing another request could pick up.
+  Future<bool> _verifyUser({
+    required String? key,
+    required String reason,
+    required Duration elapsed,
+  }) async {
+    final remaining = passkeyRequestBudget - elapsed;
+    if (_verifying || remaining <= Duration.zero) return false;
+    _verifying = true;
+    final check = _runVerification(reason);
+    final verified = await check.timeout(remaining, onTimeout: () => false);
+    // The page may have aborted while the dialog was open.
+    return !_cancelledPasskeyRequests.remove(key) && verified;
+  }
+
+  Future<bool> _runVerification(String reason) async {
+    try {
+      return await verifyUser!(reason);
+    } catch (_) {
+      return false;
+    } finally {
+      _verifying = false;
+    }
+  }
+
+  /// Runs [ask] so that a cancel for [key] can reach [prompt].
+  ///
+  /// [key] is null for an extension that sends no request id: its prompts
+  /// cannot be cancelled, only answered, replaced or left to expire.
+  Future<T?> _askPasskey<T>(
+    String? key,
+    Object prompt,
+    Future<T?> Function() ask,
+  ) async {
+    if (_verifying) return null;
+    if (key == null) return ask();
+    if (_cancelledPasskeyRequests.remove(key)) return null;
+    _openPasskeyPrompts[key] = prompt;
+    try {
+      return await ask();
+    } finally {
+      if (identical(_openPasskeyPrompts[key], prompt)) {
+        _openPasskeyPrompts.remove(key);
+      }
+    }
+  }
+
+  /// Records that belong to the relying party, so the user can attach the new
   /// credential to one instead of growing a duplicate.
+  ///
+  /// Wider than any fill rule, and only for this: it decides which records the
+  /// user may pick to *store* a passkey on, and gives the page nothing. A
+  /// relying party covers its whole domain, so a record for
+  /// `login.example.com`, or for a bare `example.com` with no scheme, is a
+  /// place for a passkey of `example.com`.
   List<PasskeyCreationCandidate> _creationCandidates({
     required String rpId,
     required String origin,
@@ -825,6 +1107,7 @@ class DesktopBrowserAutofillRevealBridgeService {
             serviceIdentifiers: credential.serviceIdentifiers,
             origin: origin,
           ) ||
+          credential.hosts.any((host) => _isHostWithin(host, rpId)) ||
           credential.passkeys.any(
             (passkey) => passkey.relyingPartyId.toLowerCase() == rpId,
           );
@@ -1027,11 +1310,14 @@ class DesktopBrowserAutofillRevealBridgeService {
     return _constantTimeEquals(header.substring(7), token);
   }
 
-  Future<Map<String, Object?>?> _readJsonPayload(HttpRequest request) async {
+  Future<Map<String, Object?>?> _readJsonPayload(
+    HttpRequest request, {
+    required int maxBytes,
+  }) async {
     final builder = BytesBuilder(copy: false);
     await for (final chunk in request) {
       builder.add(chunk);
-      if (builder.length > _maxRevealRequestBytes) {
+      if (builder.length > maxBytes) {
         return null;
       }
     }
@@ -1088,6 +1374,7 @@ class _DesktopBrowserRevealCredential {
     required this.password,
     required this.title,
     required this.serviceIdentifiers,
+    this.hosts = const {},
     this.passkeys = const [],
   });
 
@@ -1117,6 +1404,18 @@ class _DesktopBrowserRevealCredential {
       password: entry.password,
       title: metadata.title,
       serviceIdentifiers: metadata.serviceIdentifiers,
+      hosts: {
+        // The website as written: the identifiers drop a leading `www.`.
+        ?DesktopBrowserAutofillMetadataMapper.normalizedHost(
+          entry.url,
+          stripPrefixes: false,
+        ),
+        for (final identifier in metadata.serviceIdentifiers)
+          ?DesktopBrowserAutofillMetadataMapper.normalizedHost(
+            identifier.value,
+            stripPrefixes: false,
+          ),
+      },
       passkeys: passkeys,
     );
   }
@@ -1126,6 +1425,10 @@ class _DesktopBrowserRevealCredential {
   final String password;
   final String title;
   final List<DesktopBrowserAutofillServiceIdentifier> serviceIdentifiers;
+
+  /// Every host the record names, whatever scheme or port it was written with.
+  /// For choosing where a new passkey goes, never for filling.
+  final Set<String> hosts;
 
   /// spec 023 — usable passkeys only. The PEM lives here, in this process,
   /// and leaves it only as a signature (FR-013a).
@@ -1172,20 +1475,66 @@ String? _canonicalBrowserOrigin(Object? rawValue) {
   ).toString();
 }
 
-/// A bounded list of strings out of an untrusted payload. Anything that is
-/// not a list of sane strings becomes the empty list — which, for
-/// `allowCredentials`, means "any credential for this site", exactly as
-/// WebAuthn defines an absent list.
-List<String> _stringList(
-  Object? value, {
-  required int maxItems,
-  required int maxLength,
+/// The credential ids of an untrusted payload, or null when the list cannot be
+/// taken whole. An absent list is an empty one, as WebAuthn defines it.
+List<String>? _credentialIdsOrNull(Object? value) {
+  if (value == null) return const [];
+  if (value is! List || value.length > _maxPasskeyCredentialIds) return null;
+  final ids = <String>[];
+  for (final item in value) {
+    if (item is! String ||
+        item.isEmpty ||
+        item.length > _maxPasskeyCredentialIdLength) {
+      return null;
+    }
+    ids.add(item);
+  }
+  return ids;
+}
+
+/// Names one request of one page, or null when the extension sent no id.
+String? _passkeyRequestKey(
+  Map<String, Object?> payload, {
+  required String origin,
 }) {
-  if (value is! List) return const [];
-  return [
-    for (final item in value.take(maxItems))
-      if (item is String && item.isNotEmpty && item.length <= maxLength) item,
-  ];
+  final id = payload['requestId'];
+  return id is String && id.isNotEmpty && id.length <= 64
+      ? '$origin $id'
+      : null;
+}
+
+int? _sequence(Map<String, Object?> payload) {
+  final value = payload['sequence'];
+  return value is int ? value : null;
+}
+
+typedef _PasskeyFrame = ({
+  bool crossOrigin,
+  String? topOrigin,
+  String? promptTopOrigin,
+});
+
+/// Where the asking frame sits, from what the browser told the extension.
+///
+/// An extension that predates the fields sends neither, and its requests are
+/// signed as before. Null when the fields are there and make no sense.
+_PasskeyFrame? _passkeyFrame(
+  Map<String, Object?> payload, {
+  required String? origin,
+}) {
+  final rawTopOrigin = payload['topOrigin'];
+  if (rawTopOrigin == null) {
+    return payload['crossOrigin'] == true
+        ? null
+        : (crossOrigin: false, topOrigin: null, promptTopOrigin: null);
+  }
+  final topOrigin = browserExactOriginOrNull(rawTopOrigin);
+  if (topOrigin == null) return null;
+  return (
+    crossOrigin: topOrigin != origin || payload['crossOrigin'] == true,
+    topOrigin: topOrigin,
+    promptTopOrigin: topOrigin == origin ? null : topOrigin,
+  );
 }
 
 String _base64UrlUnpadded(Uint8List bytes) =>
@@ -1209,13 +1558,23 @@ Uint8List? _base64UrlBytesOrNull(String? value) {
 /// WebAuthn's relying-party rule: the id is the page's own registrable
 /// domain or a parent of it.
 ///
-/// The `.` in the suffix test is what keeps `notexample.com` from claiming
-/// `example.com` — a bare `endsWith` would let it.
+/// A parent that is a public suffix (`co.uk`, `github.io`) is nobody's domain,
+/// so `evil.github.io` may not claim it. The page's own full host always may
+/// be the id, as in the browser, even when it is on that list. An IP address
+/// has no parent.
 bool _isRelyingPartyOfOrigin({required String rpId, required String origin}) {
   final host = Uri.tryParse(origin)?.host.toLowerCase();
   if (host == null || host.isEmpty) return false;
-  return host == rpId || host.endsWith('.$rpId');
+  return host == rpId ||
+      (InternetAddress.tryParse(host) == null &&
+          _isHostWithin(host, rpId) &&
+          !isPublicSuffixRpId(rpId));
 }
+
+/// Whether [host] is [domain] or below it. The `.` is what keeps
+/// `notexample.com` out of `example.com`.
+bool _isHostWithin(String host, String domain) =>
+    host == domain || host.endsWith('.$domain');
 
 String? _safeString(Object? value, {required int maxLength}) {
   if (value is! String) {

@@ -118,6 +118,7 @@ class DesktopBrowserAutofillCoordinator
     final approvals = passkeyApprovals;
     final coordinator = passkeyCoordinator;
     revealBridge.confirmPasskeyAssertion = approvals?.request;
+    revealBridge.cancelPasskeyPrompt = approvals?.cancel;
     if (approvals == null || coordinator == null) {
       revealBridge.confirmPasskeyCreation = null;
       revealBridge.writePasskey = null;
@@ -126,11 +127,12 @@ class DesktopBrowserAutofillCoordinator
     revealBridge.confirmPasskeyCreation = approvals.requestCreation;
     revealBridge.writePasskey =
         ({
-          required String entryId,
+          required String? entryId,
           required String relyingPartyId,
           required String username,
           required Uint8List? userHandle,
           required bool replaceExisting,
+          required bool userVerified,
         }) async {
           final result = await coordinator.createPasskey(
             databasePath: databasePath,
@@ -140,6 +142,7 @@ class DesktopBrowserAutofillCoordinator
             username: username,
             userHandle: userHandle,
             replaceExisting: replaceExisting,
+            userVerified: userVerified,
           );
           final created = result.created;
           if (created == null) {
@@ -170,6 +173,7 @@ class DesktopBrowserAutofillCoordinator
 
   void _unbindPasskeyHooks() {
     revealBridge.confirmPasskeyAssertion = null;
+    revealBridge.cancelPasskeyPrompt = null;
     revealBridge.confirmPasskeyCreation = null;
     revealBridge.writePasskey = null;
     passkeyApprovals?.declineAll();

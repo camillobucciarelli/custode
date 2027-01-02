@@ -200,22 +200,30 @@ test("023 T503: a missing or oversize field never reaches the app", async () => 
   assert.deepEqual(native.callsOf("passkeyAssert"), []);
 });
 
-test("023 T503: allowCredentials is bounded and filtered, not rejected", async () => {
+test("a credential list goes through whole or not at all", async () => {
   const { native, router } = harness();
+  const sender = contentScriptSender({ frameUrl: PAGE_URL });
 
-  await router.dispatch(
-    request({
-      allowCredentials: ["AQIDBAU", 7, "", "x".repeat(513), "Ynk"],
-    }),
-    contentScriptSender({ frameUrl: PAGE_URL })
+  const full = Array.from({ length: 32 }, (_, i) => `id${i}`);
+  await router.dispatch(request({ allowCredentials: full }), sender);
+  assert.deepEqual(
+    native.callsOf("passkeyAssert")[0].payload.allowCredentials,
+    full
   );
 
-  // A malformed hint must not become a signing failure the site cannot
-  // explain: the usable ids go through and the rest are dropped.
-  assert.deepEqual(native.callsOf("passkeyAssert")[0].payload.allowCredentials, [
-    "AQIDBAU",
-    "Ynk",
-  ]);
+  // Dropping an id changes what the site asked for, and an emptied list would
+  // mean "any passkey". The browser takes these requests instead.
+  for (const list of [[...full, "id32"], ["x".repeat(513)], ["ok", 7], ["ok", ""], "ok"]) {
+    assert.deepEqual(
+      await router.dispatch(request({ allowCredentials: list }), sender),
+      { ok: false }
+    );
+    assert.deepEqual(
+      await router.dispatch(createRequest({ excludeCredentials: list }), sender),
+      { ok: false }
+    );
+  }
+  assert.equal(native.calls.length, 1);
 });
 
 test("023 T503: passkeyGet is not one of the overlay's content routes", () => {
@@ -354,4 +362,135 @@ test("023 US3: an extension page cannot create a passkey", async () => {
 test("023 US3: passkeyCreate is not one of the overlay's content routes", () => {
   assert.equal(routes.CONTENT_ROUTES.has("passkeyCreate"), false);
   assert.equal(routes.EXTENSION_PAGE_ROUTES.has("passkeyCreate"), false);
+});
+
+// ---------------------------------------------------------------------------
+// Frames, withdrawal and the two answers a page may act on.
+// ---------------------------------------------------------------------------
+
+const EMBEDDED = Object.freeze({
+  frameUrl: "https://login.example.com/frame",
+  topUrl: "https://shop.example/checkout",
+  frameId: 3,
+});
+
+test("an embedded site is reported with the top page the browser names", async () => {
+  const { native, router } = harness();
+
+  for (const [message, type] of [
+    [request({ topOrigin: "https://forged.example" }), "passkeyAssert"],
+    [createRequest({ topOrigin: "https://forged.example" }), "passkeyCreate"],
+  ]) {
+    await router.dispatch(message, contentScriptSender(EMBEDDED));
+    const { payload } = native.callsOf(type)[0];
+    assert.equal(payload.origin, "https://login.example.com");
+    assert.equal(payload.topOrigin, "https://shop.example");
+    assert.equal(payload.crossOrigin, true);
+  }
+});
+
+test("a top page is not cross-origin; a frame between two of its own is", async () => {
+  const { native, router } = harness();
+
+  await router.dispatch(request(), contentScriptSender({ frameUrl: PAGE_URL }));
+  await router.dispatch(
+    request({ crossOrigin: true }),
+    contentScriptSender({ frameUrl: PAGE_URL, frameId: 2 })
+  );
+
+  assert.deepEqual(
+    native.callsOf("passkeyAssert").map((call) => call.payload.crossOrigin),
+    [false, true]
+  );
+});
+
+test("a frame whose top page the browser does not name is refused", async () => {
+  const { native, router } = harness();
+  const sender = contentScriptSender({ ...EMBEDDED, topUrl: "chrome://newtab/" });
+
+  assert.deepEqual(await router.dispatch(request(), sender), { ok: false });
+  assert.deepEqual(await router.dispatch(createRequest(), sender), { ok: false });
+  assert.deepEqual(native.calls, []);
+});
+
+const REQUEST_ID = "0b6b5a5e-6f0e-4c0e-9c50-0d8f3a0f9a11";
+
+test("requests carry the order the worker saw them in", async () => {
+  const { native, router } = harness();
+  const sender = contentScriptSender({ frameUrl: PAGE_URL });
+
+  await Promise.all([
+    router.dispatch(request(), sender),
+    router.dispatch(createRequest(), sender),
+    router.dispatch(request(), sender),
+  ]);
+
+  const [first, second] = native.callsOf("passkeyAssert");
+  const [between] = native.callsOf("passkeyCreate");
+  assert.ok(first.payload.sequence < between.payload.sequence);
+  assert.ok(between.payload.sequence < second.payload.sequence);
+});
+
+test("a cancel names the sender's own origin and a well-formed id", async () => {
+  const { native, router } = harness();
+  const sender = contentScriptSender({ frameUrl: PAGE_URL });
+
+  await router.dispatch(request({ requestId: REQUEST_ID }), sender);
+  assert.equal(native.calls[0].payload.requestId, REQUEST_ID);
+
+  await router.dispatch(
+    { type: "passkeyCancel", requestId: REQUEST_ID, origin: "https://bank.example" },
+    sender
+  );
+  assert.deepEqual(native.callsOf("passkeyCancel"), [
+    { type: "passkeyCancel", payload: { origin: ORIGIN, requestId: REQUEST_ID } },
+  ]);
+
+  for (const requestId of [undefined, 7, "", "x".repeat(36)]) {
+    await router.dispatch({ type: "passkeyCancel", requestId }, sender);
+  }
+  await router.dispatch(
+    { type: "passkeyCancel", requestId: REQUEST_ID },
+    extensionPageSender()
+  );
+  assert.equal(native.callsOf("passkeyCancel").length, 1);
+});
+
+test("only a confirmed exclusion, a takeover and a failed check differ from no", async () => {
+  const { native, router } = harness();
+  const sender = contentScriptSender({ frameUrl: PAGE_URL });
+  const reasons = {
+    excluded: { ok: false, excluded: true },
+    superseded: { ok: false, notAllowed: true },
+    not_verified: { ok: false, notAllowed: true },
+    verification_unavailable: { ok: false },
+    declined: { ok: false },
+    no_credential: { ok: false },
+  };
+
+  for (const [reason, expected] of Object.entries(reasons)) {
+    native.response = native.createResponse = { ok: true, data: { reason } };
+    assert.deepEqual(await router.dispatch(createRequest(), sender), expected);
+    if (reason === "excluded") continue;
+    assert.deepEqual(await router.dispatch(request(), sender), expected);
+  }
+});
+
+test("userVerification is carried, and nothing is made up for it", async () => {
+  const { native, router } = harness();
+  const sender = contentScriptSender({ frameUrl: PAGE_URL });
+
+  for (const value of ["required", "preferred", "discouraged", undefined, "yes", 1]) {
+    await router.dispatch(request({ userVerification: value }), sender);
+    await router.dispatch(createRequest({ userVerification: value }), sender);
+  }
+
+  // Null is "not said", which the app treats as preferred.
+  const expected = ["required", "preferred", "discouraged", null, null, null];
+  for (const type of ["passkeyAssert", "passkeyCreate"]) {
+    assert.deepEqual(
+      native.callsOf(type).map((call) => call.payload.userVerification),
+      expected
+    );
+  }
 });

@@ -46,13 +46,18 @@ class DesktopPasskeySigner {
   static const _flagBackupState = 0x10;
 
   /// `rpIdHash ‖ flags ‖ signCount(0)` — 37 bytes.
+  ///
+  /// [userVerified] sets the UV flag. It is a statement to the site that the
+  /// system checked who the user is, for this very request.
   static Uint8List authenticatorData({
     required String rpId,
     required bool backupEligible,
     required bool backupState,
+    required bool userVerified,
   }) {
     final hash = SHA256Digest().process(Uint8List.fromList(utf8.encode(rpId)));
-    var flags = _flagUserPresent | _flagUserVerified;
+    var flags = _flagUserPresent;
+    if (userVerified) flags |= _flagUserVerified;
     if (backupEligible) flags |= _flagBackupEligible;
     if (backupState) flags |= _flagBackupState;
     return Uint8List.fromList([...hash, flags, 0, 0, 0, 0]);
@@ -64,17 +69,23 @@ class DesktopPasskeySigner {
   /// [type] is `webauthn.get` for a sign-in and `webauthn.create` for a
   /// registration (spec 023 US3); a relying party checks it and rejects the
   /// other one.
+  ///
+  /// [crossOrigin] and [topOrigin] say where an embedded site was embedded, in
+  /// the order the browser itself writes them.
   static Uint8List clientDataJson({
     required String challenge,
     required String origin,
     String type = 'webauthn.get',
+    bool crossOrigin = false,
+    String? topOrigin,
   }) => Uint8List.fromList(
     utf8.encode(
       jsonEncode({
         'type': type,
         'challenge': challenge,
         'origin': origin,
-        'crossOrigin': false,
+        'crossOrigin': crossOrigin,
+        if (crossOrigin) 'topOrigin': ?topOrigin,
       }),
     ),
   );
@@ -83,6 +94,9 @@ class DesktopPasskeySigner {
     required VaultPasskey passkey,
     required String challenge,
     required String origin,
+    required bool userVerified,
+    bool crossOrigin = false,
+    String? topOrigin,
   }) {
     if (!passkey.usable) {
       throw DesktopPasskeySignException(passkey.unusableReason!);
@@ -91,8 +105,14 @@ class DesktopPasskeySigner {
       rpId: passkey.relyingPartyId,
       backupEligible: passkey.backupEligible,
       backupState: passkey.backupState,
+      userVerified: userVerified,
     );
-    final clientData = clientDataJson(challenge: challenge, origin: origin);
+    final clientData = clientDataJson(
+      challenge: challenge,
+      origin: origin,
+      crossOrigin: crossOrigin,
+      topOrigin: topOrigin,
+    );
     final clientDataHash = SHA256Digest().process(clientData);
     final message = Uint8List.fromList([...authData, ...clientDataHash]);
 

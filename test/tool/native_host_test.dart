@@ -2010,16 +2010,91 @@ void main() {
       expect((response['data']! as Map<String, Object?>)['reason'], 'declined');
     });
 
-    test('allowCredentials is forwarded, bounded, and filtered', () async {
+    test('allowCredentials is forwarded whole or not at all', () async {
+      final full = [for (var i = 0; i < 32; i++) 'id$i'];
       await handleNativeHostRequest(
-        request(allowCredentials: ['AQIDBAU', 42, '', true]),
+        request(allowCredentials: full),
         store: store,
       );
+      expect(bridge.lastPayload!['allowCredentials'], full);
 
-      // Non-strings are dropped rather than rejecting the whole request: an
-      // allow list is a hint, and a malformed one must not become a signing
-      // failure the page cannot explain.
-      expect(bridge.lastPayload!['allowCredentials'], ['AQIDBAU']);
+      // A shortened list asks for something else, and an emptied one for any
+      // passkey at all.
+      for (final list in [
+        [...full, 'id32'],
+        ['AQIDBAU', 42],
+        ['AQIDBAU', ''],
+        ['x' * 513],
+      ]) {
+        final response = await handleNativeHostRequest(
+          request(allowCredentials: list),
+          store: store,
+        );
+        expect(response['ok'], isFalse, reason: '$list');
+      }
+      expect(bridge.requestCount, 1);
+    });
+
+    test('the frame fields are carried, and absent when not sent', () async {
+      const frame = {
+        'requestId': 'r-1',
+        'topOrigin': 'https://shop.example',
+        'crossOrigin': true,
+        'sequence': 7,
+        'userVerification': 'required',
+      };
+      Future<Map<String, Object?>> send(Map<String, Object?> extra) {
+        final message = request();
+        return handleNativeHostRequest({
+          ...message,
+          'payload': {...message['payload']! as Map<String, Object?>, ...extra},
+        }, store: store);
+      }
+
+      await send(frame);
+      expect({
+        for (final key in frame.keys) key: bridge.lastPayload![key],
+      }, frame);
+
+      // An older extension sends none, and the app must be able to tell.
+      await send(const {});
+      expect(frame.keys.any(bridge.lastPayload!.containsKey), isFalse);
+
+      expect((await send({'crossOrigin': 'yes'}))['ok'], isFalse);
+      expect((await send({'userVerification': true}))['ok'], isFalse);
+      expect((await send({'topOrigin': 'x' * 513}))['ok'], isFalse);
+      expect(bridge.requestCount, 2);
+    });
+
+    test('a cancel reaches the app, and an older app refuses it', () async {
+      Map<String, Object?> cancel({Object? requestId = 'r-1'}) => {
+        'version': nativeProtocolVersion,
+        'id': 'pk-cancel',
+        'type': 'passkeyCancel',
+        'payload': {'origin': 'https://example.com', 'requestId': ?requestId},
+      };
+      expect(
+        (await handleNativeHostRequest(cancel(), store: store))['ok'],
+        isTrue,
+      );
+      expect(bridge.lastPayload, {
+        'databaseId': 'db-a',
+        'origin': 'https://example.com',
+        'requestId': 'r-1',
+      });
+      expect(
+        (await handleNativeHostRequest(
+          cancel(requestId: null),
+          store: store,
+        ))['ok'],
+        isFalse,
+      );
+
+      bridge.servesCancel = false;
+      expect(
+        (await handleNativeHostRequest(cancel(), store: store))['ok'],
+        isFalse,
+      );
     });
 
     test('allowCredentials that is not a list is refused', () async {
@@ -2854,6 +2929,9 @@ class _FakePasskeyBridge {
   String? refusalReason;
   Map<String, Object?> Function(Map<String, Object?> payload)? overrideData;
 
+  /// False for an app that predates `/passkey-cancel`.
+  bool servesCancel = true;
+
   DesktopBrowserAutofillBridgeDescriptor descriptor({
     List<String> appCapabilities = const [
       desktopBrowserPasskeyAssertCapability,
@@ -2878,7 +2956,9 @@ class _FakePasskeyBridge {
     request.response.headers.contentType = ContentType.json;
     final path = request.uri.path;
     if (request.method != 'POST' ||
-        (path != '/passkey-assert' && path != '/passkey-create')) {
+        (path != '/passkey-assert' &&
+            path != '/passkey-create' &&
+            !(servesCancel && path == '/passkey-cancel'))) {
       request.response.statusCode = HttpStatus.notFound;
       request.response.write(
         jsonEncode({

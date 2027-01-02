@@ -1,9 +1,11 @@
 import 'dart:typed_data';
 
+import '../../../../core/utils/display_text.dart';
 import '../../data/services/passkey_generator.dart';
 import '../../data/services/vault_kdbx_service.dart';
 import '../../domain/errors/passkey_errors.dart';
 import '../../domain/repositories/database_file_repository.dart';
+import '../../domain/services/host_identity.dart' show isPlainHostname;
 import 'dated_backup_path.dart';
 import 'session_secret_holder.dart';
 
@@ -73,18 +75,29 @@ class PasskeyCoordinator {
   /// [replaceExisting] is false by default, so a clash comes back as
   /// [PasskeyOutcome.alreadyExists] for the caller to warn about rather than
   /// overwriting a key silently (FR-019).
+  ///
+  /// [userVerified] goes into the attestation as the UV flag: true only when
+  /// the system verified the user for this registration.
+  ///
+  /// A null [entryId] makes a new record for the site, in the root group, in
+  /// the same write as its passkey.
   Future<PasskeyCreateResult> createPasskey({
     required String databasePath,
     String? keyFilePath,
-    required String entryId,
+    required String? entryId,
     required String relyingPartyId,
     required String username,
     Uint8List? userHandle,
     bool replaceExisting = false,
+    bool userVerified = false,
   }) async {
     if (!sessionSecretHolder.hasSecret) {
       return const PasskeyCreateResult(PasskeyOutcome.vaultLocked);
     }
+    if (!isPlainHostname(relyingPartyId)) {
+      return const PasskeyCreateResult(PasskeyOutcome.failed);
+    }
+    username = siteFieldText(username);
     final backupPath = datedBackupPath(
       databasePath,
       suffix: 'pre-create-passkey',
@@ -103,16 +116,35 @@ class PasskeyCoordinator {
       username: username,
       userHandle: userHandle,
       createdAt: DateTime.now(),
+      userVerified: userVerified,
     );
     try {
-      await vaultKdbxService.createPasskey(
-        databasePath: databasePath,
-        password: sessionSecretHolder.read(),
-        keyFilePath: keyFilePath,
-        entryId: entryId,
-        passkey: created.passkey,
-        replaceExisting: replaceExisting,
-      );
+      if (entryId == null) {
+        final snapshot = await vaultKdbxService.loadVault(
+          databasePath: databasePath,
+          password: sessionSecretHolder.read(),
+          keyFilePath: keyFilePath,
+        );
+        await vaultKdbxService.createEntryWithPasskey(
+          databasePath: databasePath,
+          password: sessionSecretHolder.read(),
+          keyFilePath: keyFilePath,
+          groupId: snapshot.rootGroupId,
+          title: relyingPartyId,
+          username: username,
+          url: 'https://$relyingPartyId',
+          passkey: created.passkey,
+        );
+      } else {
+        await vaultKdbxService.createPasskey(
+          databasePath: databasePath,
+          password: sessionSecretHolder.read(),
+          keyFilePath: keyFilePath,
+          entryId: entryId,
+          passkey: created.passkey,
+          replaceExisting: replaceExisting,
+        );
+      }
       return PasskeyCreateResult(
         PasskeyOutcome.done,
         created: created,

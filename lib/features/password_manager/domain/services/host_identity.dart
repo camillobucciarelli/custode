@@ -60,6 +60,17 @@ String? cleanHost(String? rawHost, {bool stripPrefixes = true}) {
   return host;
 }
 
+/// Whether [value] is a hostname and nothing more: no scheme, port, path,
+/// space or brace. ASCII only, so an internationalised name is in punycode.
+///
+/// A relying-party id is checked with this and never cleaned up: it is what the
+/// passkey is bound to. The native providers apply the same rule
+/// (`PasskeyProviderLogic.isHostname`).
+bool isPlainHostname(String value) =>
+    value.length <= 253 && _plainHostname.hasMatch(value);
+
+final _plainHostname = RegExp(r'^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$');
+
 bool isNativeAppValue(String value) {
   final normalized = value.trim().toLowerCase();
   return normalized.startsWith('androidapp:') ||

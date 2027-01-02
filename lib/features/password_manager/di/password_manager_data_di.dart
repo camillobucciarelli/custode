@@ -170,6 +170,9 @@ void registerPasswordManagerDataDependencies(
       // `DesktopBrowserAutofillCoordinator`, which is the only place that
       // knows which database is open. Binding them here would let a write land
       // in a vault the user has switched away from.
+      canVerifyUser: () => sl<BiometricDataSource>().isDeviceAuthSupported(),
+      verifyUser: (reason) => sl<BiometricDataSource>()
+          .authenticateWithDeviceCredential(reason: reason),
     ),
   );
   sl.registerLazySingleton<AppleAutofillV2Client>(
