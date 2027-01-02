@@ -367,7 +367,10 @@ class DesktopBrowserAutofillRevealBridgeService {
       return;
     }
 
-    await stop();
+    final stopped = stop();
+    // Any later stop, or start, takes this one's place.
+    final epoch = _sessionEpoch;
+    await stopped;
 
     // Migration (fix/macos-autofill-store-location): the store moved out of
     // the shared app group container; delete the old macOS store so its
@@ -391,6 +394,10 @@ class DesktopBrowserAutofillRevealBridgeService {
     final credentials = _credentialsFromEntries(entries);
     final token = _newBridgeToken();
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    if (epoch != _sessionEpoch) {
+      await server.close(force: true);
+      return;
+    }
 
     _server = server;
     _databaseId = databaseId;
@@ -435,7 +442,7 @@ class DesktopBrowserAutofillRevealBridgeService {
         ),
       );
     } catch (_) {
-      await stop();
+      if (identical(_server, server)) await stop();
       rethrow;
     }
 

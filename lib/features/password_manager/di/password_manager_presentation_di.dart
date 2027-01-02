@@ -66,6 +66,7 @@ void registerPasswordManagerPresentationDependencies(GetIt sl) {
         // up while this one is being constructed would be a cycle.
         currentKeyFilePath: () =>
             sl<VaultSessionCoordinator>().getSelectedKeyFilePath(),
+        settingsChange: () => sl<VaultSessionCoordinator>().settingsChange,
       ),
     ]),
   );

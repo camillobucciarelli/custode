@@ -29,6 +29,8 @@ class DesktopBrowserAutofillCoordinator
     this.vaultKdbxService,
     this.sessionSecretHolder,
     this.currentKeyFilePath,
+    this.settingsChange,
+    this.settingsWait = const Duration(seconds: 10),
     this.refreshNativeHost,
   });
 
@@ -66,10 +68,20 @@ class DesktopBrowserAutofillCoordinator
   /// user has already confirmed.
   final Future<String?> Function()? currentKeyFilePath;
 
+  /// A settings change under way, null when there is none. A login saved during
+  /// a re-key waits for it, for [settingsWait] at most at each of its two steps:
+  /// under the native host's 30 s, so the browser still hears how it ended.
+  final Future<void>? Function()? settingsChange;
+  final Duration settingsWait;
+
   /// Brings the installed native host up to this app's version. It never
   /// throws, and it runs once per app start, at the first publish.
   final Future<bool> Function()? refreshNativeHost;
   bool _nativeHostRefreshed = false;
+
+  /// Counts the clears, so that a publish one overtook stops there instead of
+  /// touching what a newer session has published.
+  int _clears = 0;
 
   /// The vault of the last publish: pending generated secrets belong to it.
   String? _publishedDatabasePath;
@@ -89,11 +101,14 @@ class DesktopBrowserAutofillCoordinator
       _nativeHostRefreshed = true;
       if (refreshNativeHost case final refresh?) unawaited(refresh());
     }
+    final clears = _clears;
     var metadataPublished = false;
     try {
       await store.writeMetadataCache(
         mapper.mapVault(databasePath: databasePath, entries: entries),
       );
+      // That clear was queued behind the write, and removed it.
+      if (clears != _clears) return;
       metadataPublished = true;
       // spec 023: the bridge's passkey hooks are bound per session, because
       // both need the path of the vault that is open right now. Rebinding on
@@ -103,6 +118,7 @@ class DesktopBrowserAutofillCoordinator
       _bindSaves(databasePath, entries);
       await revealBridge.start(databasePath: databasePath, entries: entries);
     } catch (e, st) {
+      if (clears != _clears) return;
       await _cleanupAfterPublishFailure(metadataPublished: metadataPublished);
       logWarning('Desktop browser Autofill cache publish failed.', e, st);
     }
@@ -199,11 +215,14 @@ class DesktopBrowserAutofillCoordinator
       databasePath: databasePath,
       vault: (
         entries: entries,
-        loadEntries: () async => vault.loadAllEntries(
-          databasePath: databasePath,
-          password: session.read(),
-          keyFilePath: await currentKeyFilePath?.call(),
-        ),
+        loadEntries: () async {
+          final keyFilePath = await _settledKeyFilePath();
+          return vault.loadAllEntries(
+            databasePath: databasePath,
+            password: session.read(),
+            keyFilePath: keyFilePath,
+          );
+        },
         write:
             ({
               required String? entryId,
@@ -213,7 +232,7 @@ class DesktopBrowserAutofillCoordinator
               required bool Function(List<VaultEntry> now) isAgreed,
               required bool Function() isOpen,
             }) async {
-              final keyFilePath = await currentKeyFilePath?.call();
+              final keyFilePath = await _settledKeyFilePath();
               final written = entryId == null
                   ? await vault.createEntryIf(
                       databasePath: databasePath,
@@ -246,6 +265,22 @@ class DesktopBrowserAutofillCoordinator
     );
   }
 
+  /// The key file once no re-key is under way; the session's secret is right
+  /// then too. One that starts later queues behind the caller's own access.
+  Future<String?> _settledKeyFilePath() async {
+    final waited = Stopwatch()..start();
+    while (true) {
+      await settingsChange?.call()?.timeout(
+        settingsWait - waited.elapsed,
+        onTimeout: () {},
+      );
+      final path = await currentKeyFilePath?.call();
+      if (settingsChange?.call() == null || waited.elapsed >= settingsWait) {
+        return path;
+      }
+    }
+  }
+
   void _unbindPasskeyHooks() {
     revealBridge.confirmPasskeyAssertion = null;
     revealBridge.cancelPasskeyPrompt = null;
@@ -259,6 +294,7 @@ class DesktopBrowserAutofillCoordinator
 
   @override
   Future<void> clearCredentials({String? databasePath}) async {
+    _clears++;
     _publishedDatabasePath = null;
     pendingGeneration?.clearAll();
     _unbindPasskeyHooks();
@@ -361,7 +397,7 @@ class CompositeAutofillV2Coordinator
       // undoes whatever it wrote after the clear instead.
       if (clears != _clears) {
         try {
-          await _clearAll(null);
+          await _clearAll(null, overtaken: true);
         } on AutofillClearException {
           // Best effort, and already logged: publishing never throws.
         }
@@ -376,19 +412,22 @@ class CompositeAutofillV2Coordinator
     return _clearAll(databasePath);
   }
 
-  Future<void> _clearAll(String? databasePath) async {
+  /// [overtaken]: undoes a publish. The desktop one stops by itself, and its
+  /// clear would drop the logins waiting in a newer session.
+  Future<void> _clearAll(String? databasePath, {bool overtaken = false}) async {
     var failed = false;
     // Started together: a clear that hangs must not leave the others to run
     // late, over what a newer session published.
     await Future.wait([
       for (final coordinator in coordinators)
-        () async {
-          try {
-            await coordinator.clearCredentials(databasePath: databasePath);
-          } catch (_) {
-            failed = true;
-          }
-        }(),
+        if (!overtaken || coordinator is! DesktopBrowserAutofillCoordinator)
+          () async {
+            try {
+              await coordinator.clearCredentials(databasePath: databasePath);
+            } catch (_) {
+              failed = true;
+            }
+          }(),
     ]);
     if (failed) throw const AutofillClearException();
   }
