@@ -4,6 +4,7 @@ import 'dart:math';
 import 'package:loggy/loggy.dart';
 import 'package:path/path.dart' as p;
 
+import '../../domain/usecases/store_master_password.dart';
 import '../../domain/entities/database_record.dart';
 import '../../domain/entities/database_security_profile.dart';
 import '../../domain/errors/database_access_failure.dart';
@@ -1029,14 +1030,13 @@ class DatabaseSessionCoordinator {
       // failure no longer fails the creation: the flag is withdrawn so the
       // profile never claims protection with no credential behind it.
       if (biometricProtectionEnabled && record != null) {
-        if (!await _storeBiometricCredential(record.databaseId, password)) {
+        if (!await _storeOrNote(record.databaseId, password, notices)) {
           notices.add(biometricsNotEnabledNotice);
           await _saveSecurityProfile(
             path: result.path!,
             keyFilePath: created.keyFilePath,
             biometricProtectionEnabled: false,
           );
-          await _clearCredentialBestEffort(record.databaseId);
         }
       }
 
@@ -1358,11 +1358,20 @@ class DatabaseSessionCoordinator {
               biometricProtectionEnabled: enabled,
               updatedAt: DateTime.now(),
             );
+    if (!enabled) {
+      // Before the flag too, so a crash in between leaves nothing stored
+      // behind it. A failure is left to the clear below.
+      try {
+        await databaseSessionRepository.clearMasterPassword(record.databaseId);
+      } catch (_) {}
+    }
     await databaseSecurityRepository.saveProfile(profile);
     if (!enabled) {
       // spec-011 FR-5: turning biometric protection off deletes the stored
       // credential in the same operation that persists the profile.
-      await databaseSessionRepository.clearMasterPassword(record.databaseId);
+      await clearStoredMasterPassword(
+        () => databaseSessionRepository.clearMasterPassword(record.databaseId),
+      );
       return true;
     }
     // spec 025 FR-U7: the user has just proved the password, so the credential
@@ -1372,35 +1381,69 @@ class DatabaseSessionCoordinator {
     if (!sessionSecretHolder.hasSecret || sessionSecretHolder.read().isEmpty) {
       return true;
     }
-    final stored = await _storeBiometricCredential(
-      record.databaseId,
-      sessionSecretHolder.read(),
-    );
-    if (!stored) {
-      await databaseSecurityRepository.saveProfile(
-        profile.copyWith(
-          biometricProtectionEnabled:
-              existing?.biometricProtectionEnabled ?? false,
-          updatedAt: DateTime.now(),
-        ),
+    var stored = false;
+    StoredPasswordMayRemainException? mayRemain;
+    try {
+      stored = await _storeBiometricCredential(
+        record.databaseId,
+        sessionSecretHolder.read(),
       );
-      if (existing?.biometricProtectionEnabled != true) {
-        await _clearCredentialBestEffort(record.databaseId);
+    } on StoredPasswordMayRemainException catch (e) {
+      mayRemain = e;
+    }
+    if (!stored && existing?.biometricProtectionEnabled != true) {
+      // Withdraw the flag only where it is still the one written above: not
+      // over a newer profile, and not into a removed record.
+      final current = await databaseSecurityRepository.getProfile(
+        record.databaseId,
+      );
+      if (current != null &&
+          current.biometricProtectionEnabled &&
+          await _findRecordByPath(databasePath) != null) {
+        await databaseSecurityRepository.saveProfile(
+          current.copyWith(
+            biometricProtectionEnabled: false,
+            updatedAt: DateTime.now(),
+          ),
+        );
       }
     }
+    if (mayRemain != null) throw mayRemain;
     return stored;
   }
 
   /// A keystore failure must never read as a failed unlock, so it is reported
   /// as a value. Only the exception type is logged: the secret stays out of
   /// logs (spec-011).
+  /// [_storeBiometricCredential] for a flow that must not fail over it.
+  Future<bool> _storeOrNote(
+    String databaseId,
+    String secret,
+    List<String> notices,
+  ) async {
+    try {
+      return await _storeBiometricCredential(databaseId, secret);
+    } on StoredPasswordMayRemainException catch (e) {
+      notices.add(e.message);
+      return false;
+    }
+  }
+
   Future<bool> _storeBiometricCredential(
     String databaseId,
     String secret,
   ) async {
     try {
-      await databaseSessionRepository.saveMasterPassword(databaseId, secret);
-      return true;
+      return await storeMasterPasswordIfAllowed(
+        databaseId: databaseId,
+        registry: databaseRegistryRepository,
+        security: databaseSecurityRepository,
+        save: () =>
+            databaseSessionRepository.saveMasterPassword(databaseId, secret),
+        clear: () => databaseSessionRepository.clearMasterPassword(databaseId),
+      );
+    } on StoredPasswordMayRemainException {
+      rethrow;
     } catch (e, st) {
       logWarning(
         'Biometric credential could not be stored (${e.runtimeType}).',
@@ -1409,12 +1452,6 @@ class DatabaseSessionCoordinator {
       );
       return false;
     }
-  }
-
-  Future<void> _clearCredentialBestEffort(String databaseId) async {
-    try {
-      await databaseSessionRepository.clearMasterPassword(databaseId);
-    } catch (_) {}
   }
 
   /// FR-U6: whether to show the one-time biometric offer after a manual
@@ -1516,7 +1553,7 @@ class DatabaseSessionCoordinator {
       if (record != null &&
           password.isNotEmpty &&
           await _biometricEnabledFor(record.databaseId) &&
-          !await _storeBiometricCredential(record.databaseId, password)) {
+          !await _storeOrNote(record.databaseId, password, notices)) {
         notices.add(biometricsNotEnabledNotice);
       }
       await _saveSecurityProfile(

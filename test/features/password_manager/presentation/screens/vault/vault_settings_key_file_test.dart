@@ -32,9 +32,11 @@ void main() {
     WidgetTester tester, {
     String? persistedKey,
     bool refuse = false,
+    bool kept = false,
     VaultKdbxService? vault,
   }) async {
-    final coordinator = _RecordingCoordinator(persistedKey, refuse: refuse);
+    final coordinator = _RecordingCoordinator(persistedKey, refuse: refuse)
+      ..kept = kept;
     final widget = await pumpableVaultShell(
       vaultSessionCoordinator: coordinator,
       vaultKdbxService: vault,
@@ -167,6 +169,49 @@ void main() {
     expect(vault.opened.last.keyFilePath, _keyPath);
   });
 
+  testWidgets('a kept master password says so and is the one the vault uses', (
+    tester,
+  ) async {
+    final vault = _CredentialRecordingVault();
+    await openSettings(tester, vault: vault, kept: true);
+    final row = find.text('Change master password');
+    await tester.ensureVisible(row);
+    await tester.tap(row);
+    await tester.pumpAndSettle();
+    final fields = find.byType(TextField);
+    await tester.enterText(fields.at(0), 'old-master');
+    await tester.enterText(fields.at(1), 'New-Master-7-long!');
+    await tester.enterText(fields.at(2), 'New-Master-7-long!');
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Save changes'));
+    await tester.tap(find.text('Save changes'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Confirm and apply'));
+    await tester.pumpAndSettle();
+
+    expect(find.text(const CredentialKeptException().message), findsOneWidget);
+    expect(find.text('Confirm new password'), findsNothing);
+    expect(vault.opened.last.password, 'New-Master-7-long!');
+  });
+
+  testWidgets('a kept key file says so and is the one the vault uses', (
+    tester,
+  ) async {
+    final vault = _CredentialRecordingVault();
+    await openSettings(tester, vault: vault, kept: true);
+    final row = find.text('Add a key file');
+    await tester.ensureVisible(row);
+
+    await tester.tap(row);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Select'));
+    await tester.pumpAndSettle();
+
+    expect(find.text(const CredentialKeptException().message), findsOneWidget);
+    expect(find.text('personal.key'), findsOneWidget);
+    expect(vault.opened.last.keyFilePath, _keyPath);
+  });
+
   testWidgets('a refused removal (last credential) restores the row', (
     tester,
   ) async {
@@ -214,6 +259,7 @@ class _RecordingCoordinator implements VaultSessionCoordinator {
 
   final String? _persistedKey;
   final bool refuse;
+  bool kept = false;
   final requests = <DatabaseSettingsUpdateRequest>[];
   final secrets = SessionSecretHolder()..set('old-master');
 
@@ -247,6 +293,7 @@ class _RecordingCoordinator implements VaultSessionCoordinator {
     if (request.changePassword) {
       secrets.set(request.newPassword!);
     }
+    if (kept) throw const CredentialKeptException();
     return DatabaseSettingsUpdateResult(
       databasePath: request.currentDatabasePath,
       passwordChanged: false,

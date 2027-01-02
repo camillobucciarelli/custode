@@ -63,6 +63,7 @@ import '../../data/services/desktop_browser_save_service.dart';
 import '../../data/services/desktop_passkey_approval_service.dart';
 import '../../data/services/vault_csv_import_service.dart';
 import '../../data/services/vault_duplicate_service.dart';
+import '../../domain/usecases/store_master_password.dart';
 import '../../domain/models/database_sync_mapping.dart';
 import '../../domain/models/duplicate_group.dart';
 import '../../domain/models/merge_preview.dart';

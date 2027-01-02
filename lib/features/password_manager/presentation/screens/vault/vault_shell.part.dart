@@ -133,8 +133,13 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
   // A rename under way: a full lock must send the user to the renamed file.
   // Null if it failed.
   Future<String?>? _renaming;
-  // A full lock under way: covered until the unlock screen replaces the shell.
-  bool _fullLock = false;
+  // Set while a full lock or a close is under way: what its cover says. It
+  // stays until the next screen replaces the shell.
+  String? _leavingMessage;
+  // For the whole cleanup, past the coordinator's own wait for a change: what
+  // never returns must not keep the next screen away.
+  static final _leaveLimit =
+      VaultSessionCoordinator.settingsChangeWait + const Duration(seconds: 10);
   bool get _isLocked => _session.isLocked;
   set _isLocked(bool value) => _session.isLocked = value;
   // spec-006 T4: when the lock overlay engaged, so it can render "locked
@@ -539,25 +544,37 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
     final messenger = ScaffoldMessenger.of(context);
     // Before any await: a busy handler keeps the vault's state alive, and the
     // wait below can be long.
-    _fullLock = true;
+    _leavingMessage = 'Locking the vault…';
     _syncCover();
+    final rename = _renaming;
     // Timed from now, beside the coordinator's own wait rather than after it.
-    final renaming = _renaming?.timeout(
+    final renamedInTime = rename?.timeout(
       VaultSessionCoordinator.settingsChangeWait,
       onTimeout: () => null,
     );
     var path = databasePath;
     var failed = false;
     try {
-      await di.sl<VaultSessionCoordinator>().lockVault(
-        currentDatabasePath: path,
-      );
+      await di
+          .sl<VaultSessionCoordinator>()
+          .lockVault(currentDatabasePath: path)
+          .timeout(_leaveLimit);
     } catch (_) {
       failed = true;
     }
-    if (renaming != null) path = await renaming ?? path;
+    if (renamedInTime != null) path = await renamedInTime ?? path;
     // The session is over either way: fail towards the unlock screen.
-    _leaveFor(DatabaseUnlockScreen(databasePath: path));
+    _leaveFor(
+      rename == null
+          ? DatabaseUnlockScreen(databasePath: path)
+          // A rename that lands later takes the screen to the new file.
+          : FutureBuilder<String?>(
+              future: rename,
+              initialData: path,
+              builder: (_, renamed) =>
+                  DatabaseUnlockScreen(databasePath: renamed.data ?? path),
+            ),
+    );
     if (failed) {
       messenger.showSnackBar(
         const SnackBar(
@@ -608,9 +625,9 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
   /// Puts up or takes down what covers the app, from [_isLocked] and
   /// [_isBackground].
   void _syncCover() {
-    _passkeyApprovals?.locked = _isLocked || _fullLock;
-    if (_fullLock) {
-      _cover.show(this, const PrivacyOverlay(), blocks: true);
+    _passkeyApprovals?.locked = _isLocked || _leavingMessage != null;
+    if (_leavingMessage case final message?) {
+      _cover.show(this, PrivacyOverlay(message: message), blocks: true);
     } else if (_isLocked) {
       _cover.show(this, _lockCover(), blocks: true);
     } else if (_isBackground) {
@@ -938,11 +955,15 @@ class _VaultViewState extends State<_VaultView> with WidgetsBindingObserver {
     if (!_beginLeavingVault()) return;
     // The app's messenger, not this route's: its SnackBar outlives the shell.
     final messenger = ScaffoldMessenger.of(context);
+    // It waits for a settings change too: nothing beneath stays in reach.
+    _leavingMessage = 'Closing the database…';
+    _syncCover();
     String? warning;
     try {
-      await di.sl<VaultSessionCoordinator>().changeDatabase(
-        currentDatabasePath: databasePath,
-      );
+      await di
+          .sl<VaultSessionCoordinator>()
+          .changeDatabase(currentDatabasePath: databasePath)
+          .timeout(_leaveLimit);
     } catch (e) {
       warning = switch (e) {
         DatabaseCloseException(autofillCleared: true) =>

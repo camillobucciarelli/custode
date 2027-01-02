@@ -264,11 +264,12 @@ class DesktopBrowserAutofillCoordinator
     _unbindPasskeyHooks();
     saveService?.unbind();
     try {
-      await revealBridge.stop();
-      if (store.directory == null) {
-        return;
-      }
-      await store.clearCredentials();
+      // Queued together: a delete that waited for the bridge could remove what
+      // a newer session has published meanwhile.
+      await Future.wait([
+        revealBridge.stop(),
+        if (store.directory != null) store.clearCredentials(),
+      ]);
     } catch (e, st) {
       logWarning('Desktop browser Autofill cache clear failed.', e, st);
       throw const AutofillClearException();
@@ -377,14 +378,18 @@ class CompositeAutofillV2Coordinator
 
   Future<void> _clearAll(String? databasePath) async {
     var failed = false;
-    for (final coordinator in coordinators) {
-      try {
-        await coordinator.clearCredentials(databasePath: databasePath);
-      } catch (_) {
-        // Already logged. The others must still be cleared.
-        failed = true;
-      }
-    }
+    // Started together: a clear that hangs must not leave the others to run
+    // late, over what a newer session published.
+    await Future.wait([
+      for (final coordinator in coordinators)
+        () async {
+          try {
+            await coordinator.clearCredentials(databasePath: databasePath);
+          } catch (_) {
+            failed = true;
+          }
+        }(),
+    ]);
     if (failed) throw const AutofillClearException();
   }
 
