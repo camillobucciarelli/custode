@@ -315,9 +315,17 @@ test("a login in a frame waits while that frame still shows its form", async (t)
   }
   // Each question starts a process: a page cannot ask for any number of them.
   native.calls.length = 0;
-  frames = Object.fromEntries([1, 2, 3, 4, 5].map((n) => [n, `https://h${n}.example.com`]));
+  frames = Object.fromEntries([11, 12, 13, 14, 15].map((n) => [n, `https://h${n}.example.com`]));
   assert.equal(await waiting(), true);
   assert.equal(native.of("saveOffer").length, 1);
+
+  // Its own frame on the login's origin answers alone.
+  native.calls.length = 0;
+  field.remove();
+  frames = { 3: ORIGIN, ...frames };
+  assert.equal(await waiting(), undefined, "beside more than four other hosts");
+  assert.equal(native.of("saveOffer").length, 1);
+  frame.document.body.appendChild(field);
 
   frames = { 7: ORIGIN };
   run = () => {

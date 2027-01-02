@@ -1065,14 +1065,14 @@ class OverlayRouter {
         },
       });
       const frames = listed.filter(({ frameId }) => frameId !== 0);
-      const sites = await this._sameSiteOrigins(
+      // Its own frame first: while that is on the site, no other host counts.
+      let onSite = await this._onSite(
         offer,
-        new Set(frames.map(({ result }) => result))
+        frames.filter(({ frameId }) => frameId === offer.frameId)
       );
-      const onSite = frames.filter(({ result }) => sites.has(result));
-      const own = onSite.filter(({ frameId }) => frameId === offer.frameId);
+      if (onSite.length === 0) onSite = await this._onSite(offer, frames);
       const answers = await Promise.all(
-        (own.length > 0 ? own : onSite).map(({ frameId }) =>
+        onSite.map(({ frameId }) =>
           this._scripting.executeScript({
             target: { tabId, frameIds: [frameId] },
             func: (about) =>
@@ -1095,14 +1095,14 @@ class OverlayRouter {
   }
 
   /**
-   * Those of `origins` on the same site as the login. The app decides, as it
+   * Those of `frames` on the same site as the login. The app decides, as it
    * does for the page that shows the banner: it has the public suffix list.
    * Each question starts a process, so hosts that differ in their last two
    * labels, which are never one site, are left out first.
    */
-  async _sameSiteOrigins({ id, origin }, origins) {
+  async _onSite({ id, origin }, frames) {
     const ending = (url) => new URL(url).hostname.split(".").slice(-2).join(".");
-    const others = [...origins].filter(
+    const others = [...new Set(frames.map(({ result }) => result))].filter(
       (other) =>
         other !== origin &&
         typeof other === "string" &&
@@ -1115,11 +1115,12 @@ class OverlayRouter {
         this._native("saveOffer", { origin, proposalId: id, pageOrigin })
       )
     );
-    return new Set([
+    const sites = new Set([
       origin,
       // Only a plain no is one: without an answer it may be the same site.
       ...others.filter((_, i) => answers[i]?.error?.code !== "forbidden"),
     ]);
+    return frames.filter(({ result }) => sites.has(result));
   }
 
   async _offers() {
